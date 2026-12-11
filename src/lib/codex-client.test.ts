@@ -1,0 +1,368 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { CodexClient } from "./codex-client";
+
+// ── Mock WebSocket ──────────────────────────────────────────────────────
+
+type WsEventListener = ((event: unknown) => void) | null;
+
+interface MockWebSocket {
+  url: string;
+  onopen: WsEventListener;
+  onclose: WsEventListener;
+  onerror: WsEventListener;
+  onmessage: WsEventListener;
+  readyState: number;
+  send: ReturnType<typeof vi.fn>;
+  close: ReturnType<typeof vi.fn>;
+  _open: () => void;
+  _close: (code?: number, reason?: string) => void;
+  _error: () => void;
+  _message: (data: string) => void;
+}
+
+function createMockWebSocket(url: string): MockWebSocket {
+  const ws: MockWebSocket = {
+    url,
+    onopen: null,
+    onclose: null,
+    onerror: null,
+    onmessage: null,
+    readyState: 0, // CONNECTING
+    send: vi.fn(),
+    close: vi.fn(() => {
+      ws.readyState = 3; // CLOSED
+      if (ws.onclose) ws.onclose({ code: 1000, reason: "", wasClean: true });
+    }),
+    _open: () => {
+      ws.readyState = 1; // OPEN
+      if (ws.onopen) ws.onopen({});
+    },
+    _close: (code = 1000, reason = "") => {
+      ws.readyState = 3; // CLOSED
+      if (ws.onclose) ws.onclose({ code, reason, wasClean: true });
+    },
+    _error: () => {
+      ws.readyState = 3; // CLOSED
+      if (ws.onerror) ws.onerror({});
+    },
+    _message: (data: string) => {
+      if (ws.onmessage) ws.onmessage({ data });
+    },
+  };
+  return ws;
+}
+
+let mockWs: MockWebSocket | null = null;
+
+function completeHandshake() {
+  if (!mockWs) throw new Error("mockWs not created");
+  // The client automatically sends initialize request on open
+  const initCall = mockWs.send.mock.calls.find(
+    (call) => JSON.parse(call[0]).method === "initialize",
+  );
+  if (!initCall) throw new Error("initialize request not sent");
+  const initReq = JSON.parse(initCall[0]);
+  mockWs._message(
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id: initReq.id,
+      result: {
+        userAgent: "test/0.1.0",
+        codexHome: "/test",
+        platformFamily: "unix",
+        platformOs: "linux",
+      },
+    }),
+  );
+}
+
+beforeEach(() => {
+  mockWs = null;
+  vi.useFakeTimers();
+
+  // Mock global WebSocket with a constructible function
+  vi.stubGlobal(
+    "WebSocket",
+    function MockWebSocketConstructor(this: MockWebSocket, url: string) {
+      mockWs = createMockWebSocket(url);
+      return mockWs;
+    },
+  );
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  mockWs = null;
+});
+
+// ── Tests ────────────────────────────────────────────────────────────────
+
+describe("CodexClient", () => {
+  describe("connect", () => {
+    it("resolves when WebSocket opens", async () => {
+      const client = new CodexClient("ws://test:1234/ws");
+      const connectPromise = client.connect();
+
+      // Simulate successful open
+      mockWs!._open();
+      completeHandshake();
+
+      await expect(connectPromise).resolves.toBeUndefined();
+      expect(client.connectionState).toBe("open");
+      expect(client.isInitialized).toBe(true);
+    });
+
+    it("rejects with error on WebSocket error event", async () => {
+      const client = new CodexClient("ws://test:1234/ws");
+      const connectPromise = client.connect();
+
+      mockWs!._error();
+
+      await expect(connectPromise).rejects.toThrow("WebSocket connection failed");
+    });
+
+    it("returns early if already connected", async () => {
+      const client = new CodexClient("ws://test:1234/ws");
+      const connectPromise = client.connect();
+      mockWs!._open();
+      completeHandshake();
+      await connectPromise;
+
+      // Connect again
+      const p2 = client.connect();
+      // Should resolve immediately without creating a new WebSocket
+      await expect(p2).resolves.toBeUndefined();
+    });
+  });
+
+  describe("request/response cycle", () => {
+    it("sends a JSON-RPC request and resolves with the response", async () => {
+      const client = new CodexClient("ws://test:1234/ws");
+      const connectPromise = client.connect();
+      mockWs!._open();
+      completeHandshake();
+      await connectPromise;
+
+      const resultPromise = client.request("test/method", { foo: "bar" });
+
+      // Check the sent message (after handshake)
+      const calls = mockWs!.send.mock.calls.map((c) => JSON.parse(c[0]));
+      const sent = calls.find((c) => c.method === "test/method");
+      expect(sent).toBeDefined();
+      expect(sent.jsonrpc).toBe("2.0");
+      expect(sent.params).toEqual({ foo: "bar" });
+      expect(sent.id).toBeDefined();
+
+      // Respond
+      mockWs!._message(
+        JSON.stringify({ jsonrpc: "2.0", id: sent.id, result: { ok: true } }),
+      );
+
+      await expect(resultPromise).resolves.toEqual({ ok: true });
+    });
+
+    it("rejects on error response", async () => {
+      const client = new CodexClient("ws://test:1234/ws");
+      const connectPromise = client.connect();
+      mockWs!._open();
+      completeHandshake();
+      await connectPromise;
+
+      const resultPromise = client.request("test/method");
+      const calls = mockWs!.send.mock.calls.map((c) => JSON.parse(c[0]));
+      const sent = calls.find((c) => c.method === "test/method");
+
+      mockWs!._message(
+        JSON.stringify({ jsonrpc: "2.0", id: sent!.id, error: { code: -1, message: "Something went wrong" } }),
+      );
+
+      await expect(resultPromise).rejects.toThrow("Something went wrong");
+    });
+
+    it("rejects with 'Not connected' if not connected", async () => {
+      const client = new CodexClient("ws://test:1234/ws");
+      await expect(client.request("test/method")).rejects.toThrow("Not connected");
+    });
+  });
+
+  describe("notifications", () => {
+    it("receives server notifications", async () => {
+      const client = new CodexClient("ws://test:1234/ws");
+      const connectPromise = client.connect();
+      mockWs!._open();
+      completeHandshake();
+      await connectPromise;
+
+      const handler = vi.fn();
+      client.onNotification(handler);
+
+      mockWs!._message(
+        JSON.stringify({ jsonrpc: "2.0", method: "item/started", params: { id: "abc" } }),
+      );
+
+      expect(handler).toHaveBeenCalledWith("item/started", { id: "abc" });
+    });
+
+    it("can unsubscribe from notifications", async () => {
+      const client = new CodexClient("ws://test:1234/ws");
+      const connectPromise = client.connect();
+      mockWs!._open();
+      completeHandshake();
+      await connectPromise;
+
+      const handler = vi.fn();
+      const unsub = client.onNotification(handler);
+      unsub();
+
+      mockWs!._message(
+        JSON.stringify({ jsonrpc: "2.0", method: "item/started", params: {} }),
+      );
+
+      expect(handler).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("server requests", () => {
+    it("handles server requests (approval prompts)", async () => {
+      const client = new CodexClient("ws://test:1234/ws");
+      const connectPromise = client.connect();
+      mockWs!._open();
+      completeHandshake();
+      await connectPromise;
+
+      const handler = vi.fn();
+      client.onServerRequest(handler);
+
+      mockWs!._message(
+        JSON.stringify({ jsonrpc: "2.0", method: "execCommandApproval", id: 42, params: { command: "rm -rf /" } }),
+      );
+
+      expect(handler).toHaveBeenCalledWith("execCommandApproval", 42, { command: "rm -rf /" });
+    });
+  });
+
+  describe("respondToServer", () => {
+    it("sends a response for a server request", async () => {
+      const client = new CodexClient("ws://test:1234/ws");
+      const connectPromise = client.connect();
+      mockWs!._open();
+      completeHandshake();
+      await connectPromise;
+
+      client.respondToServer(42, { decision: "accept" });
+
+      expect(mockWs!.send).toHaveBeenCalledWith(
+        JSON.stringify({ jsonrpc: "2.0", id: 42, result: { decision: "accept" } }),
+      );
+    });
+  });
+
+  describe("v2 protocol methods", () => {
+    it("sends thread/resume, turn/interrupt with turnId, turn/steer, and model/list", async () => {
+      const client = new CodexClient("ws://test:1234/ws");
+      const connectPromise = client.connect();
+      mockWs!._open();
+      completeHandshake();
+      await connectPromise;
+
+      const resumePromise = client.resumeThread("thread-abc");
+      const steerPromise = client.steerTurn("thread-abc", "turn-1", "pivot now");
+      const interruptPromise = client.interruptTurn("thread-abc", "turn-1");
+      const modelsPromise = client.listModels();
+
+      const sentRequests = mockWs!.send.mock.calls.map((call) => JSON.parse(call[0]));
+      const resumeReq = sentRequests.find((entry) => entry.method === "thread/resume");
+      const steerReq = sentRequests.find((entry) => entry.method === "turn/steer");
+      const interruptReq = sentRequests.find((entry) => entry.method === "turn/interrupt");
+      const modelsReq = sentRequests.find((entry) => entry.method === "model/list");
+
+      expect(resumeReq?.params).toEqual({ threadId: "thread-abc" });
+      expect(steerReq?.params).toEqual({
+        threadId: "thread-abc",
+        expectedTurnId: "turn-1",
+        input: [{ type: "text", text: "pivot now", text_elements: [] }],
+      });
+      expect(interruptReq?.params).toEqual({ threadId: "thread-abc", turnId: "turn-1" });
+      expect(modelsReq?.params).toEqual({ includeHidden: false });
+
+      mockWs!._message(JSON.stringify({ jsonrpc: "2.0", id: resumeReq.id, result: { thread: { id: "thread-abc" } } }));
+      mockWs!._message(JSON.stringify({ jsonrpc: "2.0", id: steerReq.id, result: { turnId: "turn-1" } }));
+      mockWs!._message(JSON.stringify({ jsonrpc: "2.0", id: interruptReq.id, result: {} }));
+      mockWs!._message(JSON.stringify({ jsonrpc: "2.0", id: modelsReq.id, result: { data: [], nextCursor: null } }));
+
+      await expect(resumePromise).resolves.toMatchObject({ thread: { id: "thread-abc" } });
+      await expect(steerPromise).resolves.toEqual({ turnId: "turn-1" });
+      await expect(interruptPromise).resolves.toBeUndefined();
+      await expect(modelsPromise).resolves.toEqual({ data: [], nextCursor: null });
+    });
+
+    it("resets initialized flag when WebSocket closes unexpectedly", async () => {
+      const client = new CodexClient("ws://test:1234/ws");
+      const initStates: boolean[] = [];
+      client.onInitialized((_info, initialized) => initStates.push(initialized));
+
+      const connectPromise = client.connect();
+      mockWs!._open();
+      completeHandshake();
+      await connectPromise;
+
+      expect(client.isInitialized).toBe(true);
+      mockWs!._close(1006, "dropped");
+      expect(client.isInitialized).toBe(false);
+      expect(initStates).toContain(true);
+      expect(initStates[initStates.length - 1]).toBe(false);
+    });
+  });
+
+  describe("notify", () => {
+    it("sends a JSON-RPC notification without id", async () => {
+      const client = new CodexClient("ws://test:1234/ws");
+      const connectPromise = client.connect();
+      mockWs!._open();
+      completeHandshake();
+      await connectPromise;
+
+      client.notify("initialized", {});
+
+      const calls = mockWs!.send.mock.calls.map((c) => JSON.parse(c[0]));
+      const initializedCall = calls.find((c) => c.method === "initialized" && !("id" in c));
+      expect(initializedCall).toBeDefined();
+      expect(initializedCall).toEqual({ jsonrpc: "2.0", method: "initialized", params: {} });
+    });
+  });
+
+  describe("connectionState", () => {
+    it("starts as closed", () => {
+      const client = new CodexClient("ws://test:1234/ws");
+      expect(client.connectionState).toBe("closed");
+    });
+
+    it("tracks state changes", async () => {
+      const client = new CodexClient("ws://test:1234/ws");
+      const states: string[] = [];
+      client.onStatus((s) => states.push(s));
+
+      const connectPromise = client.connect();
+      mockWs!._open();
+      completeHandshake();
+      await connectPromise;
+
+      expect(states).toContain("connecting");
+      expect(states).toContain("open");
+    });
+
+    it("tracks error state", async () => {
+      const client = new CodexClient("ws://test:1234/ws");
+      const states: string[] = [];
+      client.onStatus((s) => states.push(s));
+
+      const connectPromise = client.connect();
+      mockWs!._error();
+      await expect(connectPromise).rejects.toThrow();
+
+      expect(states).toContain("connecting");
+      expect(states).toContain("error");
+    });
+  });
+});

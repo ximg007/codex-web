@@ -1,0 +1,100 @@
+export type { RequestId } from "./protocol/generated/RequestId";
+export type { ClientInfo } from "./protocol/generated/ClientInfo";
+export type { InitializeParams } from "./protocol/generated/InitializeParams";
+export type { InitializeResponse } from "./protocol/generated/InitializeResponse";
+export type { ReasoningEffort } from "./protocol/generated/ReasoningEffort";
+export type { ServerNotification as GeneratedServerNotification } from "./protocol/generated/ServerNotification";
+export type { ServerRequest as GeneratedServerRequest } from "./protocol/generated/ServerRequest";
+
+export type { AskForApproval } from "./protocol/generated/v2/AskForApproval";
+export type { SandboxMode } from "./protocol/generated/v2/SandboxMode";
+export type { SandboxPolicy } from "./protocol/generated/v2/SandboxPolicy";
+export type { Thread } from "./protocol/generated/v2/Thread";
+export type { ThreadStatus } from "./protocol/generated/v2/ThreadStatus";
+export type { Turn } from "./protocol/generated/v2/Turn";
+export type { TurnStatus } from "./protocol/generated/v2/TurnStatus";
+export type { TurnError } from "./protocol/generated/v2/TurnError";
+export type { UserInput } from "./protocol/generated/v2/UserInput";
+export type { ThreadItem } from "./protocol/generated/v2/ThreadItem";
+export type { CommandExecutionStatus } from "./protocol/generated/v2/CommandExecutionStatus";
+export type { CommandAction } from "./protocol/generated/v2/CommandAction";
+export type { FileUpdateChange } from "./protocol/generated/v2/FileUpdateChange";
+export type { PatchChangeKind } from "./protocol/generated/v2/PatchChangeKind";
+export type { PatchApplyStatus } from "./protocol/generated/v2/PatchApplyStatus";
+export type { ThreadStartParams } from "./protocol/generated/v2/ThreadStartParams";
+export type { ThreadStartResponse } from "./protocol/generated/v2/ThreadStartResponse";
+export type { ThreadResumeParams } from "./protocol/generated/v2/ThreadResumeParams";
+export type { ThreadResumeResponse } from "./protocol/generated/v2/ThreadResumeResponse";
+export type { ThreadForkParams } from "./protocol/generated/v2/ThreadForkParams";
+export type { ThreadForkResponse } from "./protocol/generated/v2/ThreadForkResponse";
+export type { ThreadListParams } from "./protocol/generated/v2/ThreadListParams";
+export type { ThreadListResponse } from "./protocol/generated/v2/ThreadListResponse";
+export type { ThreadReadParams } from "./protocol/generated/v2/ThreadReadParams";
+export type { ThreadReadResponse } from "./protocol/generated/v2/ThreadReadResponse";
+export type { TurnStartParams } from "./protocol/generated/v2/TurnStartParams";
+export type { TurnStartResponse } from "./protocol/generated/v2/TurnStartResponse";
+export type { TurnSteerParams } from "./protocol/generated/v2/TurnSteerParams";
+export type { TurnSteerResponse } from "./protocol/generated/v2/TurnSteerResponse";
+export type { TurnInterruptParams } from "./protocol/generated/v2/TurnInterruptParams";
+export type { Model } from "./protocol/generated/v2/Model";
+export type { ModelListResponse } from "./protocol/generated/v2/ModelListResponse";
+export type { ReasoningEffortOption } from "./protocol/generated/v2/ReasoningEffortOption";
+export type { ThreadTokenUsage } from "./protocol/generated/v2/ThreadTokenUsage";
+export type { TokenUsageBreakdown } from "./protocol/generated/v2/TokenUsageBreakdown";
+export type { TurnPlanStep } from "./protocol/generated/v2/TurnPlanStep";
+export type { TurnPlanStepStatus } from "./protocol/generated/v2/TurnPlanStepStatus";
+export type { CommandExecutionRequestApprovalParams } from "./protocol/generated/v2/CommandExecutionRequestApprovalParams";
+export type { CommandExecutionRequestApprovalResponse } from "./protocol/generated/v2/CommandExecutionRequestApprovalResponse";
+export type { CommandExecutionApprovalDecision } from "./protocol/generated/v2/CommandExecutionApprovalDecision";
+export type { FileChangeRequestApprovalParams } from "./protocol/generated/v2/FileChangeRequestApprovalParams";
+export type { FileChangeRequestApprovalResponse } from "./protocol/generated/v2/FileChangeRequestApprovalResponse";
+export type { FileChangeApprovalDecision } from "./protocol/generated/v2/FileChangeApprovalDecision";
+export type { PermissionsRequestApprovalParams } from "./protocol/generated/v2/PermissionsRequestApprovalParams";
+export type { PermissionsRequestApprovalResponse } from "./protocol/generated/v2/PermissionsRequestApprovalResponse";
+export type { ToolRequestUserInputParams } from "./protocol/generated/v2/ToolRequestUserInputParams";
+export type { ToolRequestUserInputQuestion } from "./protocol/generated/v2/ToolRequestUserInputQuestion";
+export type { ToolRequestUserInputResponse } from "./protocol/generated/v2/ToolRequestUserInputResponse";
+export type { ToolRequestUserInputAnswer } from "./protocol/generated/v2/ToolRequestUserInputAnswer";
+export type { ConfigReadResponse } from "./protocol/generated/v2/ConfigReadResponse";
+export type { GetAccountRateLimitsResponse } from "./protocol/generated/v2/GetAccountRateLimitsResponse";
+
+import type { RequestId } from "./protocol/generated/RequestId";
+
+export interface ClientRequestEnvelope {
+  jsonrpc: "2.0";
+  method: string;
+  id: RequestId;
+  params: unknown;
+}
+
+export interface ClientResponseEnvelope {
+  jsonrpc: "2.0";
+  id: RequestId;
+  result?: unknown;
+  error?: { code: number; message: string };
+}
+
+export interface ServerNotificationEnvelope {
+  jsonrpc: "2.0";
+  method: string;
+  params: unknown;
+}
+
+export interface ServerRequestEnvelope {
+  jsonrpc: "2.0";
+  method: string;
+  id: RequestId;
+  params: unknown;
+}
+
+export type ServerMessage =
+  | ServerNotificationEnvelope
+  | ServerRequestEnvelope
+  | ClientResponseEnvelope;
+
+export interface PendingServerRequest {
+  requestId: RequestId;
+  method: string;
+  params: unknown;
+  threadId?: string | null;
+}

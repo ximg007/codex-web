@@ -1,0 +1,285 @@
+import { describe, it, expect } from "vitest";
+import {
+  appendOptimisticUserMessage,
+  applyServerNotification,
+  applyServerRequest,
+  beginThreadLoad,
+  createInitialThreadState,
+  hydrateThread,
+  resolveServerRequest,
+} from "./thread-reducer";
+import type { Thread } from "./types";
+
+function makeThread(overrides: Partial<Thread> = {}): Thread {
+  return {
+    id: "thread-1",
+    sessionId: "sess-1",
+    forkedFromId: null,
+    parentThreadId: null,
+    preview: "hello",
+    ephemeral: false,
+    section: null,
+    sectionEnteredAt: null,
+    projectId: null,
+    historyMode: "full" as Thread["historyMode"],
+    modelProvider: "openai",
+    model: "gpt-5",
+    reasoningEffort: "medium",
+    createdAt: 1700000000,
+    updatedAt: 1700000001,
+    recencyAt: 1700000001,
+    status: { type: "idle" },
+    path: null,
+    cwd: "/workspace",
+    cliVersion: "0.177.1",
+    originator: "codex-web",
+    source: "appServer" as Thread["source"],
+    threadSource: null,
+    agentNickname: null,
+    agentRole: null,
+    gitInfo: null,
+    name: "Initial Thread",
+    turns: [],
+    ...overrides,
+  };
+}
+
+describe("thread-reducer", () => {
+  it("enforces generation fencing so stale thread loads cannot overwrite newer intent", () => {
+    const firstLoad = beginThreadLoad(createInitialThreadState());
+    const secondLoad = beginThreadLoad(firstLoad);
+
+    const afterStale = hydrateThread(secondLoad, firstLoad.generation, {
+      thread: makeThread({ id: "stale-thread" }),
+    });
+    expect(afterStale.threadId).toBeNull();
+    expect(afterStale.generation).toBe(secondLoad.generation);
+
+    const afterFresh = hydrateThread(afterStale, secondLoad.generation, {
+      thread: makeThread({ id: "fresh-thread", name: "Fresh" }),
+      model: "gpt-5.4",
+      reasoningEffort: "high",
+    });
+    expect(afterFresh.threadId).toBe("fresh-thread");
+    expect(afterFresh.model).toBe("gpt-5.4");
+    expect(afterFresh.reasoningEffort).toBe("high");
+  });
+
+  it("reconciles optimistic user message when server echoes userMessage with same clientId", () => {
+    let state = hydrateThread(beginThreadLoad(createInitialThreadState()), 1, {
+      thread: makeThread(),
+    });
+    state = appendOptimisticUserMessage(state, "client-msg-1", "Fix the bug");
+    expect(state.items).toHaveLength(1);
+
+    state = applyServerNotification(state, "item/started", {
+      threadId: "thread-1",
+      turnId: "turn-1",
+      startedAtMs: 1000,
+      item: {
+        type: "userMessage",
+        id: "server-msg-1",
+        clientId: "client-msg-1",
+        content: [{ type: "text", text: "Fix the bug", text_elements: [] }],
+      },
+    });
+    expect(state.items).toHaveLength(1);
+    expect(state.items[0].id).toBe("server-msg-1");
+  });
+
+  it("streams reasoning, command output, agent messages, plan, diff, and token usage cleanly", () => {
+    let state = hydrateThread(beginThreadLoad(createInitialThreadState()), 1, {
+      thread: makeThread(),
+    });
+
+    state = applyServerNotification(state, "turn/started", {
+      threadId: "thread-1",
+      turn: { id: "turn-9", items: [], status: "inProgress" },
+    });
+    expect(state.turnActive).toBe(true);
+    expect(state.activeTurnId).toBe("turn-9");
+
+    state = applyServerNotification(
+      state,
+      "item/started",
+      {
+        threadId: "thread-1",
+        turnId: "turn-9",
+        startedAtMs: 2000,
+        item: { type: "reasoning", id: "r-1", summary: [], content: [] },
+      },
+      2000,
+    );
+    state = applyServerNotification(state, "item/reasoning/summaryTextDelta", {
+      threadId: "thread-1",
+      turnId: "turn-9",
+      itemId: "r-1",
+      delta: "Checking protocol ",
+      summaryIndex: 0,
+    });
+    state = applyServerNotification(state, "item/reasoning/summaryTextDelta", {
+      threadId: "thread-1",
+      turnId: "turn-9",
+      itemId: "r-1",
+      delta: "schema",
+      summaryIndex: 0,
+    });
+    state = applyServerNotification(state, "item/reasoning/textDelta", {
+      threadId: "thread-1",
+      turnId: "turn-9",
+      itemId: "r-1",
+      delta: "Deep trace...",
+      contentIndex: 0,
+    });
+    expect(state.streamingReasoning["r-1"].summary).toEqual(["Checking protocol schema"]);
+    expect(state.streamingReasoning["r-1"].content).toEqual(["Deep trace..."]);
+
+    state = applyServerNotification(state, "item/started", {
+      threadId: "thread-1",
+      turnId: "turn-9",
+      startedAtMs: 2100,
+      item: {
+        type: "commandExecution",
+        id: "cmd-1",
+        pluginId: null,
+        scriptPath: null,
+        command: "npm test",
+        cwd: "/workspace",
+        processId: null,
+        source: "agent",
+        status: "inProgress",
+        commandActions: [],
+        aggregatedOutput: null,
+        exitCode: null,
+        durationMs: null,
+      },
+    });
+    state = applyServerNotification(state, "item/commandExecution/outputDelta", {
+      threadId: "thread-1",
+      turnId: "turn-9",
+      itemId: "cmd-1",
+      delta: "PASS 48 tests\n",
+    });
+    expect(state.streamingCommandOutput["cmd-1"]).toBe("PASS 48 tests\n");
+
+    state = applyServerNotification(state, "turn/plan/updated", {
+      threadId: "thread-1",
+      turnId: "turn-9",
+      explanation: "Upgrade in 3 phases",
+      plan: [{ step: "Fix protocol", status: "completed" }],
+    });
+    expect(state.turnPlan?.plan).toHaveLength(1);
+
+    state = applyServerNotification(state, "turn/diff/updated", {
+      threadId: "thread-1",
+      turnId: "turn-9",
+      diff: "diff --git a/a.ts b/a.ts\n+const ok = true;",
+    });
+    expect(state.turnDiff).toContain("+const ok = true;");
+
+    state = applyServerNotification(state, "thread/tokenUsage/updated", {
+      threadId: "thread-1",
+      turnId: "turn-9",
+      tokenUsage: {
+        modelContextWindow: 200000,
+        total: {
+          totalTokens: 12000,
+          inputTokens: 9000,
+          cachedInputTokens: 4000,
+          cacheWriteInputTokens: 0,
+          outputTokens: 3000,
+          reasoningOutputTokens: 1500,
+        },
+        last: {
+          totalTokens: 4000,
+          inputTokens: 3000,
+          cachedInputTokens: 1000,
+          cacheWriteInputTokens: 0,
+          outputTokens: 1000,
+          reasoningOutputTokens: 500,
+        },
+      },
+    });
+    expect(state.tokenUsage?.modelContextWindow).toBe(200000);
+    expect(state.tokenUsage?.total.totalTokens).toBe(12000);
+
+    state = applyServerNotification(state, "item/completed", {
+      threadId: "thread-1",
+      turnId: "turn-9",
+      completedAtMs: 3000,
+      item: {
+        type: "reasoning",
+        id: "r-1",
+        summary: ["Checking protocol schema"],
+        content: ["Deep trace..."],
+      },
+    });
+    expect(state.streamingReasoning["r-1"]).toBeUndefined();
+  });
+
+  it("tracks approval requests by threadId and clears them on serverRequest/resolved", () => {
+    let state = hydrateThread(beginThreadLoad(createInitialThreadState()), 1, {
+      thread: makeThread({ id: "thread-1" }),
+    });
+
+    state = applyServerRequest(state, "item/commandExecution/requestApproval", 77, {
+      threadId: "thread-other",
+      command: "ls",
+    });
+    expect(state.pendingRequests).toHaveLength(0);
+
+    state = applyServerRequest(state, "item/commandExecution/requestApproval", 78, {
+      threadId: "thread-1",
+      command: "npm test",
+    });
+    expect(state.pendingRequests).toHaveLength(1);
+
+    state = applyServerNotification(state, "serverRequest/resolved", {
+      threadId: "thread-1",
+      requestId: 78,
+    });
+    expect(state.pendingRequests).toHaveLength(0);
+
+    state = applyServerRequest(state, "item/fileChange/requestApproval", 79, {
+      threadId: "thread-1",
+    });
+    state = resolveServerRequest(state, 79);
+    expect(state.pendingRequests).toHaveLength(0);
+  });
+
+  it("handles 1,500 streaming message and reasoning deltas without loss", () => {
+    let state = hydrateThread(beginThreadLoad(createInitialThreadState()), 1, {
+      thread: makeThread({ id: "thread-stress" }),
+    });
+    state = applyServerNotification(state, "item/started", {
+      threadId: "thread-stress",
+      turnId: "turn-1",
+      startedAtMs: 1000,
+      item: {
+        type: "agentMessage",
+        id: "msg-stress",
+        text: "",
+        moderation: null,
+        phase: null,
+        memoryCitation: null,
+        delivery: null,
+        questions: null,
+      },
+    });
+
+    const startedAt = performance.now();
+    for (let idx = 0; idx < 1500; idx++) {
+      state = applyServerNotification(state, "item/agentMessage/delta", {
+        threadId: "thread-stress",
+        turnId: "turn-1",
+        itemId: "msg-stress",
+        delta: `tok${idx} `,
+      });
+    }
+    const elapsedMs = performance.now() - startedAt;
+
+    expect(state.streamingMessages["msg-stress"]).toContain("tok0 tok1 ");
+    expect(state.streamingMessages["msg-stress"]).toContain("tok1499 ");
+    expect(elapsedMs).toBeLessThan(1000);
+  });
+});

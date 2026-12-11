@@ -1,0 +1,260 @@
+import { useMemo, useState } from "react";
+import { Brain, ChevronDown, Cpu } from "lucide-react";
+import { cn } from "@/lib/utils";
+import { getKnownModels, customModelInfo, supportsReasoning, getProviderLabel } from "@/lib/models";
+import type { Model } from "@/lib/types";
+import type { ThreadModel } from "@/hooks/useThreadModel";
+
+interface ModelSelectorProps {
+  value: ThreadModel;
+  onChange: (model: ThreadModel) => void;
+  serverModels?: Model[];
+  effort?: string | null;
+  onEffortChange?: (effort: string | null) => void;
+  disabled?: boolean;
+}
+
+export default function ModelSelector({
+  value,
+  onChange,
+  serverModels = [],
+  effort = null,
+  onEffortChange,
+  disabled,
+}: ModelSelectorProps) {
+  const [open, setOpen] = useState(false);
+  const [effortOpen, setEffortOpen] = useState(false);
+  const [customInput, setCustomInput] = useState("");
+
+  const knownModels = useMemo(() => getKnownModels(), []);
+  const hasServerCatalog = serverModels.length > 0;
+
+  const activeServerModel = useMemo(
+    () => serverModels.find((entry) => entry.model === value.model || entry.id === value.model),
+    [serverModels, value.model],
+  );
+
+  const selectedInfo = useMemo(() => {
+    if (activeServerModel) {
+      return {
+        id: activeServerModel.model,
+        label: activeServerModel.displayName || activeServerModel.model,
+        provider: value.modelProvider,
+        supportsReasoning: activeServerModel.supportedReasoningEfforts.length > 0,
+      };
+    }
+    return (
+      knownModels.find((m) => m.id === value.model && m.provider === value.modelProvider) ??
+      customModelInfo(value.model, value.modelProvider)
+    );
+  }, [activeServerModel, value, knownModels]);
+
+  const effortOptions = useMemo(() => {
+    if (activeServerModel?.supportedReasoningEfforts?.length) {
+      return activeServerModel.supportedReasoningEfforts;
+    }
+    return [];
+  }, [activeServerModel]);
+
+  const handleSelect = (modelId: string, provider: string) => {
+    onChange({ model: modelId, modelProvider: provider });
+    const matched = serverModels.find((entry) => entry.model === modelId || entry.id === modelId);
+    if (matched && onEffortChange) {
+      onEffortChange(matched.defaultReasoningEffort || null);
+    }
+    setOpen(false);
+    setCustomInput("");
+  };
+
+  const handleCustomAdd = () => {
+    const trimmed = customInput.trim();
+    if (!trimmed) return;
+    onChange({ model: trimmed, modelProvider: "custom" });
+    setOpen(false);
+    setCustomInput("");
+  };
+
+  // Group known models by provider
+  const grouped = useMemo(() => {
+    const map = new Map<string, typeof knownModels>();
+    for (const m of knownModels) {
+      if (!map.has(m.provider)) map.set(m.provider, []);
+      map.get(m.provider)!.push(m);
+    }
+    return Array.from(map.entries()).map(([provider, models]) => ({
+      provider,
+      label: getProviderLabel(provider),
+      models,
+    }));
+  }, [knownModels]);
+
+  return (
+    <div className="flex items-center gap-1.5">
+      <div className="relative">
+      <button
+        type="button"
+        onClick={() => !disabled && setOpen((v) => !v)}
+        disabled={disabled}
+        className={cn(
+          "flex items-center gap-1.5 rounded-md border border-border-subtle bg-bg-surface px-2 py-1 text-xs text-text-secondary hover:border-border-default hover:text-text-primary transition-colors",
+          disabled && "opacity-50 cursor-not-allowed",
+        )}
+      >
+        <Cpu className="h-3 w-3" />
+        <span className="max-w-[130px] truncate">{selectedInfo.label || "Default model"}</span>
+        {!hasServerCatalog && value.model && !supportsReasoning(value.model) && (
+          <span className="rounded bg-text-tertiary/10 px-1 text-[10px] text-text-tertiary">
+            no reasoning
+          </span>
+        )}
+        <ChevronDown className="h-3 w-3" />
+      </button>
+
+      {open && (
+        <>
+          <div
+            className="fixed inset-0 z-40"
+            onClick={() => setOpen(false)}
+          />
+          <div className="absolute right-0 top-full z-50 mt-1 w-72 rounded-lg border border-border-default bg-bg-surface shadow-xl">
+            <div className="max-h-72 overflow-y-auto py-1">
+              {hasServerCatalog ? (
+                <div>
+                  <div className="px-2 py-1 text-[10px] font-medium uppercase tracking-wider text-text-tertiary">
+                    Available Models ({serverModels.length})
+                  </div>
+                  {serverModels.map((entry) => (
+                    <button
+                      key={entry.id}
+                      type="button"
+                      onClick={() => handleSelect(entry.model, value.modelProvider)}
+                      className={cn(
+                        "flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left text-xs hover:bg-bg-elevated",
+                        value.model === entry.model
+                          ? "text-accent"
+                          : "text-text-secondary",
+                      )}
+                    >
+                      <div className="min-w-0">
+                        <div className="truncate font-medium">{entry.displayName || entry.model}</div>
+                        {entry.description && (
+                          <div className="truncate text-[10px] text-text-tertiary">
+                            {entry.description}
+                          </div>
+                        )}
+                      </div>
+                      {entry.isDefault && (
+                        <span className="shrink-0 rounded bg-accent/10 px-1 py-0.5 text-[10px] text-accent">
+                          default
+                        </span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                grouped.map((group) => (
+                  <div key={group.provider}>
+                    <div className="px-2 py-1 text-[10px] font-medium uppercase tracking-wider text-text-tertiary">
+                      {group.label}
+                    </div>
+                    {group.models.map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => handleSelect(m.id, m.provider)}
+                        className={cn(
+                          "flex w-full items-center justify-between px-2 py-1.5 text-left text-xs hover:bg-bg-elevated",
+                          value.model === m.id && value.modelProvider === m.provider
+                            ? "text-accent"
+                            : "text-text-secondary",
+                        )}
+                      >
+                        <span>{m.label}</span>
+                        {m.supportsReasoning && (
+                          <span className="rounded bg-accent/10 px-1 text-[10px] text-accent">
+                            reasoning
+                          </span>
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                ))
+              )}
+
+              <div className="border-t border-border-subtle px-2 py-1">
+                <div className="text-[10px] font-medium uppercase tracking-wider text-text-tertiary">
+                  Custom
+                </div>
+                <div className="mt-1 flex gap-1">
+                  <input
+                    type="text"
+                    value={customInput}
+                    onChange={(e) => setCustomInput(e.target.value)}
+                    placeholder="model-id"
+                    className="flex-1 rounded border border-border-subtle bg-bg-base px-1.5 py-1 text-xs text-text-primary focus:border-accent/50 focus:outline-none"
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") handleCustomAdd();
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={handleCustomAdd}
+                    className="rounded bg-accent/20 px-2 py-1 text-xs text-accent hover:bg-accent/30"
+                  >
+                    Use
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </>
+      )}
+      </div>
+
+      {effortOptions.length > 0 && onEffortChange && (
+        <div className="relative">
+          <button
+            type="button"
+            onClick={() => !disabled && setEffortOpen((prev) => !prev)}
+            disabled={disabled}
+            className={cn(
+              "flex items-center gap-1 rounded-md border border-border-subtle bg-bg-surface px-2 py-1 text-xs text-text-secondary hover:border-border-default hover:text-text-primary transition-colors",
+              disabled && "opacity-50 cursor-not-allowed",
+            )}
+            title="Reasoning effort"
+          >
+            <Brain className="h-3 w-3 text-accent" />
+            <span className="capitalize">{effort || activeServerModel?.defaultReasoningEffort || "auto"}</span>
+            <ChevronDown className="h-3 w-3" />
+          </button>
+          {effortOpen && (
+            <>
+              <div className="fixed inset-0 z-40" onClick={() => setEffortOpen(false)} />
+              <div className="absolute right-0 top-full z-50 mt-1 w-48 rounded-lg border border-border-default bg-bg-surface py-1 shadow-xl">
+                {effortOptions.map((option) => (
+                  <button
+                    key={option.reasoningEffort}
+                    type="button"
+                    onClick={() => {
+                      onEffortChange(option.reasoningEffort);
+                      setEffortOpen(false);
+                    }}
+                    className={cn(
+                      "flex w-full flex-col px-2.5 py-1.5 text-left text-xs hover:bg-bg-elevated",
+                      effort === option.reasoningEffort ? "text-accent" : "text-text-secondary",
+                    )}
+                  >
+                    <span className="font-medium capitalize">{option.reasoningEffort}</span>
+                    {option.description && (
+                      <span className="text-[10px] text-text-tertiary">{option.description}</span>
+                    )}
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

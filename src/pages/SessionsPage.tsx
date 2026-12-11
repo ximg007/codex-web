@@ -1,0 +1,470 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { MessageSquare, Trash2, Loader2, Plus, AlertTriangle, Search, X, Archive, ArchiveRestore } from "lucide-react";
+import { useCodex } from "@/contexts/CodexContext";
+import { cn } from "@/lib/utils";
+import type { Thread } from "@/lib/types";
+
+// ── Helpers ───────────────────────────────────────────────────────────
+
+function timeAgo(unixSeconds: number | null): string {
+  if (!unixSeconds) return "";
+  const d = new Date(unixSeconds * 1000);
+  const now = Date.now();
+  const diff = now - d.getTime();
+  if (diff < 60_000) return "just now";
+  if (diff < 3600_000) return `${Math.floor(diff / 60_000)}m ago`;
+  if (diff < 86400_000) return `${Math.floor(diff / 3600_000)}h ago`;
+  if (diff < 604800_000) return `${Math.floor(diff / 86400_000)}d ago`;
+  if (diff < 2592000_000) return `${Math.floor(diff / 604800_000)}w ago`;
+  if (diff < 31536000_000) return `${Math.floor(diff / 2592000_000)}mo ago`;
+  return d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+}
+
+function dateGroupLabel(unixSeconds: number | null): string {
+  if (!unixSeconds) return "Older";
+  const d = new Date(unixSeconds * 1000);
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const yesterday = new Date(today.getTime() - 86400_000);
+  const weekAgo = new Date(today.getTime() - 7 * 86400_000);
+
+  if (d >= today) return "Today";
+  if (d >= yesterday) return "Yesterday";
+  if (d >= weekAgo) return "This Week";
+  return "Older";
+}
+
+function getPreview(thread: Thread): string {
+  if (thread.preview) return thread.preview;
+  if (thread.turns?.length) {
+    for (const turn of thread.turns) {
+      for (const item of turn.items) {
+        if (item.type === "userMessage") {
+          const text = item.content
+            .filter((c) => c.type === "text")
+            .map((c) => (c as { text: string }).text)
+            .join("\n");
+          if (text) return text;
+        }
+      }
+    }
+  }
+  return "";
+}
+
+function getDisplayName(thread: Thread): string {
+  if (thread.name) return thread.name;
+  const preview = getPreview(thread);
+  if (preview) {
+    const title = preview.split("\n")[0].trim();
+    return title.length > 60 ? title.slice(0, 60) + "..." : title;
+  }
+  return "Untitled";
+}
+
+// ── Confirm dialog ────────────────────────────────────────────────────
+
+function ConfirmDialog({
+  open,
+  onConfirm,
+  onCancel,
+  title,
+  message,
+  loading,
+}: {
+  open: boolean;
+  onConfirm: () => void;
+  onCancel: () => void;
+  title: string;
+  message: string;
+  loading?: boolean;
+}) {
+  if (!open) return null;
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center">
+      <div className="absolute inset-0 bg-bg-overlay" onClick={onCancel} />
+      <div className="relative z-10 mx-4 w-full max-w-sm rounded-lg border border-border-default bg-bg-surface p-5 shadow-xl slide-up">
+        <div className="flex items-center gap-3">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-danger/20">
+            <AlertTriangle className="h-4 w-4 text-danger" />
+          </div>
+          <div className="min-w-0">
+            <h3 className="text-sm font-medium text-text-primary">{title}</h3>
+            <p className="mt-1 text-xs text-text-secondary">{message}</p>
+          </div>
+        </div>
+        <div className="mt-4 flex justify-end gap-2">
+          <button
+            onClick={onCancel}
+            className="rounded-md bg-bg-elevated px-3 py-1.5 text-xs text-text-secondary hover:text-text-primary"
+          >
+            Cancel
+          </button>
+          <button
+            onClick={onConfirm}
+            disabled={loading}
+            className="flex items-center gap-1.5 rounded-md bg-danger/20 px-3 py-1.5 text-xs text-danger hover:bg-danger/30 disabled:opacity-50"
+          >
+            {loading ? <Loader2 className="h-3 w-3 animate-spin" /> : null}
+            {loading ? "Deleting..." : "Delete"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ── Thread card ───────────────────────────────────────────────────────
+
+function ThreadCard({
+  thread,
+  archived,
+  onResume,
+  onArchiveToggle,
+  onDelete,
+}: {
+  thread: Thread;
+  archived: boolean;
+  onResume: (id: string) => void;
+  onArchiveToggle: (e: React.MouseEvent, thread: Thread) => void;
+  onDelete: (e: React.MouseEvent, thread: Thread) => void;
+}) {
+  const preview = getPreview(thread);
+  const displayName = getDisplayName(thread);
+  const turnCount = thread.turns?.length ?? 0;
+
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      onClick={() => onResume(thread.id)}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onResume(thread.id);
+        }
+      }}
+      className={cn(
+        "group flex w-full cursor-pointer items-start gap-3 rounded-lg border border-border-subtle bg-bg-surface p-3 text-left transition-colors hover:border-border-default hover:bg-bg-elevated",
+      )}
+    >
+      <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-bg-elevated">
+        <MessageSquare className="h-4 w-4 text-text-tertiary" />
+      </div>
+      <div className="min-w-0 flex-1">
+        <p className="truncate text-sm font-medium text-text-primary">
+          {displayName}
+        </p>
+        <div className="mt-0.5 flex items-center gap-3 text-xs text-text-tertiary">
+          <span>{timeAgo(thread.updatedAt)}</span>
+          <span className="font-mono">{thread.modelProvider}</span>
+          {thread.model && <span className="font-mono">{thread.model}</span>}
+          {turnCount > 0 && <span>{turnCount} turns</span>}
+        </div>
+        {preview && (
+          <p className="mt-1 truncate text-xs text-text-secondary">
+            {preview}
+          </p>
+        )}
+      </div>
+      <div className="flex shrink-0 items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100">
+        <button
+          type="button"
+          onClick={(e) => onArchiveToggle(e, thread)}
+          className="rounded p-1.5 text-text-tertiary hover:text-text-primary"
+          title={archived ? "Unarchive session" : "Archive session"}
+        >
+          {archived ? <ArchiveRestore className="h-3.5 w-3.5" /> : <Archive className="h-3.5 w-3.5" />}
+        </button>
+        <button
+          type="button"
+          onClick={(e) => onDelete(e, thread)}
+          className="rounded p-1.5 text-text-tertiary hover:text-danger"
+          title="Delete session"
+        >
+          <Trash2 className="h-3.5 w-3.5" />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// ── Main page ─────────────────────────────────────────────────────────
+
+export default function SessionsPage() {
+  const { client, initialized, refreshRecentThreads } = useCodex();
+  const navigate = useNavigate();
+  const [threads, setThreads] = useState<Thread[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<Thread | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [showArchived, setShowArchived] = useState(false);
+
+  const loadThreads = useCallback(async () => {
+    setLoading(true);
+    try {
+      const resp = await client.listThreads(50, null, { archived: showArchived });
+      const sorted = [...resp.data].sort((a, b) => b.updatedAt - a.updatedAt);
+      setThreads(sorted);
+      setNextCursor(resp.nextCursor);
+      setError(null);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setLoading(false);
+    }
+  }, [client, showArchived]);
+
+  const loadMore = useCallback(async () => {
+    if (!nextCursor || loadingMore) return;
+    setLoadingMore(true);
+    try {
+      const resp = await client.listThreads(50, nextCursor, { archived: showArchived });
+      const sorted = [...resp.data].sort((a, b) => b.updatedAt - a.updatedAt);
+      setThreads((prev) => [...prev, ...sorted]);
+      setNextCursor(resp.nextCursor);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [client, nextCursor, loadingMore, showArchived]);
+
+  useEffect(() => {
+    if (!initialized) return;
+    loadThreads();
+  }, [initialized, loadThreads]);
+
+  const handleNew = () => navigate("/chat");
+  const handleResume = (threadId: string) => navigate(`/chat?thread=${threadId}`);
+  const handleDeleteClick = (e: React.MouseEvent, thread: Thread) => {
+    e.stopPropagation();
+    setDeleteTarget(thread);
+  };
+
+  const handleArchiveToggle = async (e: React.MouseEvent, thread: Thread) => {
+    e.stopPropagation();
+    try {
+      if (showArchived) {
+        await client.unarchiveThread(thread.id);
+      } else {
+        await client.archiveThread(thread.id);
+      }
+      setThreads((prev) => prev.filter((item) => item.id !== thread.id));
+      refreshRecentThreads();
+    } catch (err) {
+      setError(String(err));
+    }
+  };
+
+  const handleDeleteConfirm = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    try {
+      await client.deleteThread(deleteTarget.id);
+      setThreads((prev) => prev.filter((t) => t.id !== deleteTarget.id));
+      refreshRecentThreads();
+      setDeleteTarget(null);
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  // Filter threads by search query
+  const filteredThreads = useMemo(() => {
+    if (!searchQuery.trim()) return threads;
+    const q = searchQuery.toLowerCase();
+    return threads.filter((t) => {
+      const name = getDisplayName(t).toLowerCase();
+      const preview = getPreview(t).toLowerCase();
+      return name.includes(q) || preview.includes(q);
+    });
+  }, [threads, searchQuery]);
+
+  // Group threads by date
+  const grouped = useMemo(() => {
+    const groups: Record<string, Thread[]> = {};
+    for (const thread of filteredThreads) {
+      const label = dateGroupLabel(thread.updatedAt);
+      if (!groups[label]) groups[label] = [];
+      groups[label].push(thread);
+    }
+    return groups;
+  }, [filteredThreads]);
+
+  const groupOrder = ["Today", "Yesterday", "This Week", "Older"];
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      {/* Header */}
+      <div className="flex h-12 items-center justify-between border-b border-border-subtle px-4 pl-12 lg:pl-4">
+        <div className="flex items-center gap-3">
+          <h1 className="text-sm font-medium text-text-primary">Sessions</h1>
+          <div className="flex rounded-md border border-border-subtle bg-bg-surface p-0.5 text-xs">
+            <button
+              onClick={() => setShowArchived(false)}
+              className={cn(
+                "rounded px-2 py-0.5 transition-colors",
+                !showArchived ? "bg-accent/20 text-accent" : "text-text-tertiary hover:text-text-primary",
+              )}
+            >
+              Active
+            </button>
+            <button
+              onClick={() => setShowArchived(true)}
+              className={cn(
+                "rounded px-2 py-0.5 transition-colors",
+                showArchived ? "bg-accent/20 text-accent" : "text-text-tertiary hover:text-text-primary",
+              )}
+            >
+              Archived
+            </button>
+          </div>
+        </div>
+        <button
+          onClick={handleNew}
+          className="flex items-center gap-1.5 rounded-md bg-accent/20 px-3 py-1.5 text-xs text-accent hover:bg-accent/30"
+        >
+          <Plus className="h-3 w-3" /> New chat
+        </button>
+      </div>
+
+      {/* Search bar */}
+      <div className="border-b border-border-subtle px-4 py-2">
+        <div className="relative mx-auto max-w-3xl">
+          <Search className="absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-text-tertiary" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search sessions..."
+            className="w-full rounded-md border border-border-subtle bg-bg-surface py-1.5 pl-9 pr-8 text-sm text-text-primary placeholder:text-text-tertiary focus:border-accent/50 focus:outline-none"
+          />
+          {searchQuery && (
+            <button
+              onClick={() => setSearchQuery("")}
+              className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-text-tertiary hover:text-text-primary"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Content */}
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
+        <div className="mx-auto max-w-3xl">
+          {loading && (
+            <div className="flex items-center justify-center py-20">
+              <Loader2 className="h-5 w-5 animate-spin text-accent" />
+            </div>
+          )}
+
+          {error && (
+            <div className="mb-4 flex items-center justify-between rounded-md border border-danger/30 bg-danger/10 px-3 py-2 text-sm text-danger">
+              <span>{error}</span>
+              <button
+                onClick={loadThreads}
+                className="ml-3 shrink-0 rounded-md bg-bg-surface px-2.5 py-1 text-xs text-danger hover:bg-danger/20 transition-colors"
+              >
+                Retry
+              </button>
+            </div>
+          )}
+
+          {!loading && threads.length === 0 && (
+            <div className="flex flex-col items-center justify-center py-20 text-center">
+              <MessageSquare className="mb-3 h-8 w-8 text-text-tertiary" />
+              <p className="text-sm text-text-secondary">No sessions yet</p>
+              <button
+                onClick={handleNew}
+                className="mt-3 rounded-md bg-accent/20 px-3 py-1.5 text-xs text-accent hover:bg-accent/30"
+              >
+                Start your first conversation
+              </button>
+            </div>
+          )}
+
+          {!loading && threads.length > 0 && filteredThreads.length === 0 && (
+            <div className="flex flex-col items-center justify-center py-20 text-center">
+              <Search className="mb-3 h-8 w-8 text-text-tertiary" />
+              <p className="text-sm text-text-secondary">No sessions match "{searchQuery}"</p>
+              <button
+                onClick={() => setSearchQuery("")}
+                className="mt-3 rounded-md bg-bg-elevated px-3 py-1.5 text-xs text-text-secondary hover:text-text-primary"
+              >
+                Clear search
+              </button>
+            </div>
+          )}
+
+          {/* Grouped session list */}
+          {!loading && filteredThreads.length > 0 && (
+            <div className="space-y-6">
+              {groupOrder.map((label) => {
+                const groupThreads = grouped[label];
+                if (!groupThreads || groupThreads.length === 0) return null;
+                return (
+                  <div key={label}>
+                    <h2 className="mb-2 text-[10px] font-medium uppercase tracking-wide text-text-tertiary">
+                      {label}
+                    </h2>
+                    <div className="space-y-1.5">
+                      {groupThreads.map((thread) => (
+                        <ThreadCard
+                          key={thread.id}
+                          thread={thread}
+                          archived={showArchived}
+                          onResume={handleResume}
+                          onArchiveToggle={handleArchiveToggle}
+                          onDelete={handleDeleteClick}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Load more */}
+          {!loading && nextCursor && !searchQuery.trim() && (
+            <div className="mt-2 flex justify-center">
+              <button
+                onClick={loadMore}
+                disabled={loadingMore}
+                className="flex items-center gap-1.5 rounded-md border border-border-subtle bg-bg-surface px-4 py-2 text-xs text-text-secondary hover:text-text-primary hover:border-border-default disabled:opacity-50 transition-colors"
+              >
+                {loadingMore ? (
+                  <>
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                    Loading...
+                  </>
+                ) : (
+                  "Load more"
+                )}
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Delete confirmation dialog */}
+      <ConfirmDialog
+        open={deleteTarget !== null}
+        onConfirm={handleDeleteConfirm}
+        onCancel={() => setDeleteTarget(null)}
+        title="Delete session?"
+        message={`This will permanently delete "${deleteTarget ? getDisplayName(deleteTarget) : "this session"}" and all its messages.`}
+        loading={deleting}
+      />
+    </div>
+  );
+}
