@@ -40,19 +40,20 @@ function getThreadTitle(thread: Thread): string {
     const title = preview.split("\n")[0].trim();
     return title.length > 40 ? title.slice(0, 40) + "..." : title;
   }
-  return "Untitled";
+  return "New Chat";
 }
 
 export function SidebarSessions({ collapsed }: { collapsed: boolean }) {
-  const { recentThreads, threadsLoading } = useCodex();
+  const { recentThreads, threadsLoading, activeThreadId } = useCodex();
   const navigate = useNavigate();
   const { pathname, search } = useLocation();
 
-  const activeThreadId = new URLSearchParams(search).get("thread");
+  const urlThreadId = new URLSearchParams(search).get("thread");
+  const currentThreadId = urlThreadId || activeThreadId;
   const threads = recentThreads.slice(0, 8);
   const loading = threadsLoading;
 
-  const handleNewChat = () => navigate("/chat");
+  const handleNewChat = () => navigate("/chat", { state: { newChat: Date.now() } });
   const handleResume = (threadId: string) => navigate(`/chat?thread=${threadId}`);
 
   // Active route check (non-chat pages highlight nothing in sessions list)
@@ -103,7 +104,7 @@ export function SidebarSessions({ collapsed }: { collapsed: boolean }) {
         <div className="space-y-0.5">
           {threads.map((thread) => {
             const title = getThreadTitle(thread);
-            const isActive = isOnChat && activeThreadId === thread.id;
+            const isActive = isOnChat && currentThreadId === thread.id;
             const isRunning = thread.status?.type === "active";
             return (
               <button

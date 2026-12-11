@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Brain, ChevronDown, Cpu } from "lucide-react";
+import { Brain, Check, ChevronDown, Cpu, Search } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { getKnownModels, customModelInfo, supportsReasoning, getProviderLabel } from "@/lib/models";
 import type { Model } from "@/lib/types";
@@ -25,9 +25,13 @@ export default function ModelSelector({
   const [open, setOpen] = useState(false);
   const [effortOpen, setEffortOpen] = useState(false);
   const [customInput, setCustomInput] = useState("");
+  const [query, setQuery] = useState("");
 
   const knownModels = useMemo(() => getKnownModels(), []);
   const hasServerCatalog = serverModels.length > 0;
+
+  const isCurrentServerModel = (entry: Model) =>
+    Boolean(value.model) && (entry.model === value.model || entry.id === value.model);
 
   const activeServerModel = useMemo(
     () => serverModels.find((entry) => entry.model === value.model || entry.id === value.model),
@@ -64,6 +68,7 @@ export default function ModelSelector({
     }
     setOpen(false);
     setCustomInput("");
+    setQuery("");
   };
 
   const handleCustomAdd = () => {
@@ -72,7 +77,21 @@ export default function ModelSelector({
     onChange({ model: trimmed, modelProvider: "custom" });
     setOpen(false);
     setCustomInput("");
+    setQuery("");
   };
+
+  const filteredServerModels = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const list = q
+      ? serverModels.filter(
+          (entry) =>
+            entry.model.toLowerCase().includes(q) ||
+            (entry.displayName || "").toLowerCase().includes(q) ||
+            (entry.description || "").toLowerCase().includes(q),
+        )
+      : serverModels;
+    return list.filter((entry) => !isCurrentServerModel(entry));
+  }, [serverModels, query, value.model]);
 
   // Group known models by provider
   const grouped = useMemo(() => {
@@ -114,23 +133,73 @@ export default function ModelSelector({
         <>
           <div
             className="fixed inset-0 z-40"
-            onClick={() => setOpen(false)}
+            onClick={() => {
+              setOpen(false);
+              setQuery("");
+            }}
           />
-          <div className="absolute right-0 top-full z-50 mt-1 w-72 rounded-lg border border-border-default bg-bg-surface shadow-xl">
+          <div className="absolute right-0 top-full z-50 mt-1 w-80 rounded-lg border border-border-default bg-bg-surface shadow-xl">
+            {hasServerCatalog && (
+              <div className="border-b border-border-subtle p-2">
+                <div className="relative">
+                  <Search className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-text-tertiary" />
+                  <input
+                    type="text"
+                    autoFocus
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    placeholder={`Search ${serverModels.length} models...`}
+                    className="w-full rounded border border-border-subtle bg-bg-base py-1 pl-7 pr-2 text-xs text-text-primary placeholder:text-text-tertiary focus:border-accent/50 focus:outline-none"
+                  />
+                </div>
+              </div>
+            )}
             <div className="max-h-72 overflow-y-auto py-1">
+              {value.model && (
+                <div className="mb-1 border-b border-border-subtle pb-1">
+                  <div className="px-2.5 py-1 text-[10px] font-medium uppercase tracking-wider text-text-tertiary">
+                    Current Model
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpen(false);
+                      setQuery("");
+                    }}
+                    className="flex w-full items-center justify-between gap-2 bg-accent/10 px-2.5 py-1.5 text-left text-xs text-accent"
+                  >
+                    <div className="min-w-0">
+                      <div className="truncate font-medium">{selectedInfo.label}</div>
+                      {activeServerModel?.description ? (
+                        <div className="truncate text-[10px] text-accent/80">
+                          {activeServerModel.description}
+                        </div>
+                      ) : (
+                        <div className="truncate font-mono text-[10px] text-accent/80">
+                          {value.model}
+                        </div>
+                      )}
+                    </div>
+                    <span className="flex shrink-0 items-center gap-1 rounded bg-accent/20 px-1.5 py-0.5 text-[10px] font-medium text-accent">
+                      <Check className="h-3 w-3" />
+                      In use
+                    </span>
+                  </button>
+                </div>
+              )}
               {hasServerCatalog ? (
                 <div>
                   <div className="px-2 py-1 text-[10px] font-medium uppercase tracking-wider text-text-tertiary">
-                    Available Models ({serverModels.length})
+                    Available Models ({filteredServerModels.length})
                   </div>
-                  {serverModels.map((entry) => (
+                  {filteredServerModels.map((entry) => (
                     <button
                       key={entry.id}
                       type="button"
                       onClick={() => handleSelect(entry.model, value.modelProvider)}
                       className={cn(
                         "flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left text-xs hover:bg-bg-elevated",
-                        value.model === entry.model
+                        isCurrentServerModel(entry)
                           ? "text-accent"
                           : "text-text-secondary",
                       )}
@@ -150,6 +219,11 @@ export default function ModelSelector({
                       )}
                     </button>
                   ))}
+                  {filteredServerModels.length === 0 && (
+                    <div className="px-2.5 py-2 text-xs text-text-tertiary">
+                      No other matching models
+                    </div>
+                  )}
                 </div>
               ) : (
                 grouped.map((group) => (

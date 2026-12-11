@@ -11,21 +11,28 @@ import type {
   ClientRequestEnvelope,
   ClientResponseEnvelope,
   ConfigReadResponse,
+  FuzzyFileSearchResponse,
   GetAccountRateLimitsResponse,
   InitializeResponse,
+  ListMcpServerStatusResponse,
   ModelListResponse,
   RequestId,
+  ReviewStartResponse,
+  ReviewTarget,
   SandboxMode,
   SandboxPolicy,
   ServerMessage,
   ServerNotificationEnvelope,
   ServerRequestEnvelope,
+  SkillsConfigWriteParams,
+  SkillsListResponse,
   ThreadForkResponse,
   ThreadListParams,
   ThreadListResponse,
   ThreadReadResponse,
   ThreadResumeParams,
   ThreadResumeResponse,
+  ThreadRevertResponse,
   ThreadStartParams,
   ThreadStartResponse,
   TurnStartResponse,
@@ -408,11 +415,12 @@ export class CodexClient {
     expectedTurnId: string,
     text: string,
     clientUserMessageId?: string | null,
+    inputOverride?: UserInput[],
   ): Promise<TurnSteerResponse> {
     return this.request<TurnSteerResponse>("turn/steer", {
       threadId,
       expectedTurnId,
-      input: [{ type: "text", text, text_elements: [] }],
+      input: inputOverride ?? [{ type: "text", text, text_elements: [] }],
       ...(clientUserMessageId ? { clientUserMessageId } : {}),
     });
   }
@@ -441,8 +449,58 @@ export class CodexClient {
     await this.request("thread/delete", { threadId });
   }
 
+  async revertThread(threadId: string, beforeTurnId: string): Promise<ThreadRevertResponse> {
+    return this.request<ThreadRevertResponse>("thread/revert", {
+      threadId,
+      beforeTurnId,
+    });
+  }
+
+  async startReview(
+    threadId: string,
+    target: ReviewTarget = { type: "uncommittedChanges" },
+  ): Promise<ReviewStartResponse> {
+    return this.request<ReviewStartResponse>("review/start", {
+      threadId,
+      target,
+    });
+  }
+
   async listModels(includeHidden = false): Promise<ModelListResponse> {
     return this.request<ModelListResponse>("model/list", { includeHidden });
+  }
+
+  async listSkills(cwds?: string[], forceReload = false): Promise<SkillsListResponse> {
+    return this.request<SkillsListResponse>("skills/list", {
+      ...(cwds && cwds.length > 0 ? { cwds } : {}),
+      forceReload,
+    });
+  }
+
+  async writeSkillConfig(params: SkillsConfigWriteParams): Promise<unknown> {
+    return this.request("skills/config/write", params);
+  }
+
+  async listMcpServers(threadId?: string | null): Promise<ListMcpServerStatusResponse> {
+    return this.request<ListMcpServerStatusResponse>("mcpServerStatus/list", {
+      ...(threadId ? { threadId } : {}),
+    });
+  }
+
+  async reloadMcpServers(): Promise<unknown> {
+    return this.request("config/mcpServer/reload", undefined);
+  }
+
+  async fuzzyFileSearch(
+    query: string,
+    roots: string[],
+    cancellationToken: string | null = null,
+  ): Promise<FuzzyFileSearchResponse> {
+    return this.request<FuzzyFileSearchResponse>("fuzzyFileSearch", {
+      query,
+      roots,
+      cancellationToken,
+    });
   }
 
   async readAccountRateLimits(): Promise<GetAccountRateLimitsResponse> {

@@ -1,6 +1,15 @@
 import { useState, useEffect } from "react";
 import { Routes, Route, NavLink, useLocation } from "react-router-dom";
-import { MessageSquare, Terminal, Settings, Code2, ChevronLeft, PanelRightClose } from "lucide-react";
+import {
+  MessageSquare,
+  Terminal,
+  Settings,
+  Code2,
+  ChevronLeft,
+  PanelLeftOpen,
+  PanelRightClose,
+  Wrench,
+} from "lucide-react";
 import { CodexProvider, useCodex } from "@/contexts/CodexContext";
 import { cn } from "@/lib/utils";
 import type { ConnectionState } from "@/lib/codex-client";
@@ -8,6 +17,7 @@ import ErrorBoundary from "@/components/ErrorBoundary";
 import { SidebarSessions } from "@/components/SidebarSessions";
 import ChatPage from "@/pages/ChatPage";
 import SessionsPage from "@/pages/SessionsPage";
+import ToolsPage from "@/pages/ToolsPage";
 import ConfigPage from "@/pages/ConfigPage";
 
 const SIDEBAR_COLLAPSED_KEY = "codex-sidebar-collapsed";
@@ -15,6 +25,7 @@ const SIDEBAR_COLLAPSED_KEY = "codex-sidebar-collapsed";
 const NAV_ITEMS = [
   { path: "/chat", label: "Chat", icon: Terminal },
   { path: "/sessions", label: "Sessions", icon: MessageSquare },
+  { path: "/tools", label: "Tools", icon: Wrench },
   { path: "/config", label: "Config", icon: Settings },
 ];
 
@@ -53,7 +64,12 @@ function NavTooltip({ label, children, collapsed }: { label: string; children: R
 
 function Sidebar() {
   const { pathname } = useLocation();
-  const { connectionState, serverInfo } = useCodex();
+  const { connectionState, serverInfo, rateLimits, mcpServers } = useCodex();
+  const primaryQuota = rateLimits?.rateLimits?.primary ?? null;
+  const quotaRemaining = primaryQuota
+    ? Math.max(0, 100 - Math.round(primaryQuota.usedPercent))
+    : null;
+  const connectedMcpCount = mcpServers.filter((s) => s.runtimeStatus === "connected").length;
   const [collapsed, setCollapsed] = useState(() => {
     try {
       return localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === "true";
@@ -93,18 +109,34 @@ function Sidebar() {
         "flex h-14 items-center border-b border-border-subtle shrink-0",
         collapsed ? "justify-center" : "justify-between px-4",
       )}>
-        <div className={cn("flex items-center gap-2", collapsed && "justify-center")}>
-          <Code2 className="h-5 w-5 text-accent shrink-0" />
-          {!collapsed && <span className="font-semibold text-sm text-text-primary">Codex</span>}
-        </div>
-        {!collapsed && (
-          <button
-            onClick={() => setCollapsed(true)}
-            className="text-text-tertiary hover:text-text-primary transition-colors"
-            aria-label="Collapse sidebar"
-          >
-            <ChevronLeft className="h-4 w-4" />
-          </button>
+        {collapsed ? (
+          <NavTooltip label="Expand sidebar" collapsed={true}>
+            <button
+              type="button"
+              onClick={() => setCollapsed(false)}
+              className="flex h-9 w-9 items-center justify-center rounded-md text-accent hover:bg-bg-elevated transition-colors"
+              aria-label="Expand sidebar"
+              title="Expand sidebar"
+            >
+              <PanelLeftOpen className="h-4 w-4 shrink-0" />
+            </button>
+          </NavTooltip>
+        ) : (
+          <>
+            <div className="flex items-center gap-2">
+              <Code2 className="h-5 w-5 text-accent shrink-0" />
+              <span className="font-semibold text-sm text-text-primary">Codex</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setCollapsed(true)}
+              className="rounded-md p-1 text-text-tertiary hover:bg-bg-elevated hover:text-text-primary transition-colors"
+              aria-label="Collapse sidebar"
+              title="Collapse sidebar"
+            >
+              <ChevronLeft className="h-4 w-4" />
+            </button>
+          </>
         )}
       </div>
 
@@ -119,14 +151,10 @@ function Sidebar() {
                 to={item.path}
                 className={cn(
                   "flex items-center gap-3 text-sm transition-colors",
-                  collapsed ? "justify-center py-2.5 mx-auto w-10" : "px-4 py-2.5",
+                  collapsed ? "justify-center py-2.5 mx-auto w-10 rounded-md" : "px-4 py-2.5 rounded-r-md border-l-2",
                   active
-                    ? "text-accent bg-accent-dim border-l-2 border-accent"
-                    : "text-text-secondary border-l-2 border-transparent hover:text-text-primary hover:bg-bg-elevated",
-                  collapsed && active && "rounded-md border-l-0",
-                  !collapsed && active && "rounded-r-md",
-                  collapsed && !active && "rounded-md",
-                  !collapsed && !active && "rounded-r-md",
+                    ? cn("text-accent bg-accent-dim", !collapsed && "border-accent")
+                    : cn("text-text-secondary hover:text-text-primary hover:bg-bg-elevated", !collapsed && "border-transparent"),
                 )}
               >
                 <Icon className="h-4 w-4 shrink-0" />
@@ -158,10 +186,35 @@ function Sidebar() {
         collapsed ? "px-0 flex flex-col items-center" : "px-4",
       )}>
         <ConnectionBadge connectionState={connectionState} collapsed={collapsed} />
+        {!collapsed && quotaRemaining !== null && (
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-[10px] text-text-tertiary">
+              <span>Quota</span>
+              <span className="font-mono text-text-secondary">{quotaRemaining}% left</span>
+            </div>
+            <div className="h-1 w-full overflow-hidden rounded-full bg-bg-elevated">
+              <div
+                className={cn(
+                  "h-full rounded-full",
+                  quotaRemaining <= 10
+                    ? "bg-danger"
+                    : quotaRemaining <= 25
+                      ? "bg-warning"
+                      : "bg-accent",
+                )}
+                style={{ width: `${Math.min(100, Math.max(0, primaryQuota?.usedPercent ?? 0))}%` }}
+              />
+            </div>
+          </div>
+        )}
         {!collapsed && (
           <div className="min-h-[14px] text-[10px] text-text-tertiary leading-tight">
             <div className="truncate">
-              {serverInfo ? `${serverInfo.platformFamily} ${serverInfo.platformOs}` : "\u00A0"}
+              {serverInfo
+                ? `${serverInfo.platformFamily} ${serverInfo.platformOs}${
+                    mcpServers.length > 0 ? ` · MCP ${connectedMcpCount}/${mcpServers.length}` : ""
+                  }`
+                : "\u00A0"}
             </div>
           </div>
         )}
@@ -222,6 +275,7 @@ function AppShell() {
           <Route path="/" element={<ErrorBoundary><ChatPage /></ErrorBoundary>} />
           <Route path="/chat" element={<ErrorBoundary><ChatPage /></ErrorBoundary>} />
           <Route path="/sessions" element={<ErrorBoundary><SessionsPage /></ErrorBoundary>} />
+          <Route path="/tools" element={<ErrorBoundary><ToolsPage /></ErrorBoundary>} />
           <Route path="/config" element={<ErrorBoundary><ConfigPage /></ErrorBoundary>} />
           <Route path="*" element={<ErrorBoundary><ChatPage /></ErrorBoundary>} />
         </Routes>

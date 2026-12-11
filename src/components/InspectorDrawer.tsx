@@ -1,0 +1,460 @@
+import { useMemo } from "react";
+import {
+  X,
+  FileDiff,
+  Activity,
+  Gauge,
+  Terminal,
+  FileCode,
+  Wrench,
+  Globe,
+  Users,
+  Minimize2,
+  CheckCircle2,
+  XCircle,
+  Loader2,
+  ListChecks,
+} from "lucide-react";
+import { cn, formatDuration } from "@/lib/utils";
+import { formatApprovalLabel, formatSandboxLabel, type SimpleApprovalPolicy } from "@/lib/policy";
+import { UnifiedDiffView } from "@/components/ChatItems";
+import type { ThreadViewState } from "@/lib/thread-reducer";
+import type { SandboxMode, ThreadItem } from "@/lib/types";
+
+export type InspectorTab = "context" | "diff" | "activity";
+
+function formatNumber(value: number): string {
+  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(2)}M`;
+  if (value >= 1_000) return `${(value / 1_000).toFixed(1)}k`;
+  return String(value);
+}
+
+interface ActivitySummary {
+  id: string;
+  kind: string;
+  title: string;
+  status: "running" | "done" | "error";
+  durationMs: number | null;
+}
+
+function summarizeActivity(items: ThreadItem[]): ActivitySummary[] {
+  const result: ActivitySummary[] = [];
+  for (const item of items) {
+    const durationMs =
+      item.startedAtMs && item.completedAtMs
+        ? Math.max(0, item.completedAtMs - item.startedAtMs)
+        : null;
+
+    switch (item.type) {
+      case "commandExecution":
+        result.push({
+          id: item.id,
+          kind: "command",
+          title: item.command,
+          status:
+            item.status === "inProgress"
+              ? "running"
+              : item.status === "failed" || (item.exitCode !== null && item.exitCode !== 0)
+                ? "error"
+                : "done",
+          durationMs: item.durationMs ?? durationMs,
+        });
+        break;
+      case "fileChange":
+        result.push({
+          id: item.id,
+          kind: "fileChange",
+          title: `${item.changes.length} file${item.changes.length === 1 ? "" : "s"} (${item.changes.map((c) => c.path.split("/").pop()).join(", ")})`,
+          status:
+            item.status === "inProgress"
+              ? "running"
+              : item.status === "failed" || item.status === "declined"
+                ? "error"
+                : "done",
+          durationMs,
+        });
+        break;
+      case "mcpToolCall":
+        result.push({
+          id: item.id,
+          kind: "mcp",
+          title: `${item.server}/${item.tool}`,
+          status:
+            item.status === "inProgress"
+              ? "running"
+              : item.status === "failed"
+                ? "error"
+                : "done",
+          durationMs: item.durationMs ?? durationMs,
+        });
+        break;
+      case "webSearch":
+        result.push({
+          id: item.id,
+          kind: "webSearch",
+          title: item.query,
+          status: "done",
+          durationMs,
+        });
+        break;
+      case "collabAgentToolCall":
+        result.push({
+          id: item.id,
+          kind: "agent",
+          title: `${item.tool} (${item.receiverThreadIds.length || 1})`,
+          status:
+            item.status === "inProgress"
+              ? "running"
+              : item.status === "failed"
+                ? "error"
+                : "done",
+          durationMs,
+        });
+        break;
+      case "contextCompaction":
+        result.push({
+          id: item.id,
+          kind: "compact",
+          title: "Context compacted",
+          status: "done",
+          durationMs,
+        });
+        break;
+      default:
+        break;
+    }
+  }
+  return result;
+}
+
+interface InspectorDrawerProps {
+  open: boolean;
+  activeTab: InspectorTab;
+  onTabChange: (tab: InspectorTab) => void;
+  onClose: () => void;
+  state: ThreadViewState;
+  cwd: string;
+  model: string;
+  effort: string | null;
+  approvalPolicy: SimpleApprovalPolicy;
+  sandboxMode: SandboxMode;
+  onCompact: () => void;
+  compacting: boolean;
+}
+
+export function InspectorDrawer({
+  open,
+  activeTab,
+  onTabChange,
+  onClose,
+  state,
+  cwd,
+  model,
+  effort,
+  approvalPolicy,
+  sandboxMode,
+  onCompact,
+  compacting,
+}: InspectorDrawerProps) {
+  const changedFiles = useMemo(() => {
+    const map = new Map<string, { path: string; type: string; diff: string }>();
+    for (const item of state.items) {
+      if (item.type === "fileChange") {
+        for (const change of item.changes) {
+          map.set(change.path, {
+            path: change.path,
+            type: change.kind.type,
+            diff: change.diff,
+          });
+        }
+      }
+    }
+    return Array.from(map.values());
+  }, [state.items]);
+
+  const combinedDiff = useMemo(() => {
+    if (state.turnDiff?.trim()) return state.turnDiff;
+    const itemDiffs = changedFiles
+      .map((entry) => entry.diff)
+      .filter((d) => d.trim().length > 0);
+    return itemDiffs.length > 0 ? itemDiffs.join("\n") : null;
+  }, [state.turnDiff, changedFiles]);
+
+  const activities = useMemo(() => summarizeActivity(state.items), [state.items]);
+
+  if (!open) return null;
+
+  const usage = state.tokenUsage;
+  const windowSize = usage?.modelContextWindow ?? null;
+  const lastUsed = usage?.last?.totalTokens ?? usage?.total?.totalTokens ?? 0;
+  const pct =
+    windowSize && windowSize > 0 ? Math.min(100, Math.round((lastUsed / windowSize) * 100)) : null;
+
+  const content = (
+    <aside
+      aria-label="Session inspector"
+      className="flex h-full w-80 xl:w-96 flex-col border-l border-border-subtle bg-bg-surface"
+    >
+      <div className="flex h-12 shrink-0 items-center justify-between border-b border-border-subtle px-3">
+        <div className="flex items-center gap-1 rounded-md bg-bg-base p-0.5 text-xs">
+          {(
+            [
+              { id: "context", label: "Context", icon: Gauge },
+              { id: "diff", label: `Diff${changedFiles.length ? ` (${changedFiles.length})` : ""}`, icon: FileDiff },
+              { id: "activity", label: `Activity (${activities.length})`, icon: Activity },
+            ] as const
+          ).map((tab) => {
+            const Icon = tab.icon;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => onTabChange(tab.id)}
+                className={cn(
+                  "flex items-center gap-1 rounded px-2 py-1 text-[11px] transition-colors",
+                  activeTab === tab.id
+                    ? "bg-accent/20 text-accent font-medium"
+                    : "text-text-tertiary hover:text-text-primary",
+                )}
+              >
+                <Icon className="h-3 w-3" />
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
+        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          className="rounded p-1 text-text-tertiary hover:bg-bg-elevated hover:text-text-primary"
+          aria-label="Close inspector"
+        >
+          <X className="h-3.5 w-3.5" />
+        </button>
+      </div>
+
+      <div className="min-h-0 flex-1 overflow-y-auto p-3 space-y-4">
+        {activeTab === "context" && (
+          <>
+            <section className="rounded-lg border border-border-subtle bg-bg-base/70 p-3 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-medium uppercase tracking-wide text-text-tertiary">
+                  Token Telemetry
+                </span>
+                <button
+                  type="button"
+                  onClick={onCompact}
+                  disabled={compacting || state.turnActive || !state.threadId}
+                  className="flex items-center gap-1 rounded bg-bg-elevated px-2 py-0.5 text-[10px] text-text-secondary hover:text-text-primary disabled:opacity-40"
+                >
+                  <Minimize2 className="h-2.5 w-2.5" />
+                  {compacting ? "Compacting..." : "Compact"}
+                </button>
+              </div>
+
+              {pct !== null && windowSize ? (
+                <div className="space-y-1">
+                  <div className="flex justify-between font-mono text-[11px]">
+                    <span className="text-text-secondary">
+                      {formatNumber(lastUsed)} / {formatNumber(windowSize)}
+                    </span>
+                    <span className={pct >= 75 ? "text-warning" : "text-accent"}>{pct}%</span>
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-bg-elevated">
+                    <div
+                      className={cn(
+                        "h-full rounded-full",
+                        pct >= 90 ? "bg-danger" : pct >= 75 ? "bg-warning" : "bg-accent",
+                      )}
+                      style={{ width: `${pct}%` }}
+                    />
+                  </div>
+                </div>
+              ) : (
+                <p className="text-xs text-text-tertiary">No token metrics yet for this session.</p>
+              )}
+
+              {usage?.total && (
+                <dl className="grid grid-cols-2 gap-2 pt-1 text-[11px]">
+                  <div className="rounded bg-bg-surface px-2 py-1.5">
+                    <dt className="text-[10px] text-text-tertiary">Input</dt>
+                    <dd className="font-mono text-text-primary">{formatNumber(usage.total.inputTokens)}</dd>
+                  </div>
+                  <div className="rounded bg-bg-surface px-2 py-1.5">
+                    <dt className="text-[10px] text-text-tertiary">Cached</dt>
+                    <dd className="font-mono text-accent">{formatNumber(usage.total.cachedInputTokens)}</dd>
+                  </div>
+                  <div className="rounded bg-bg-surface px-2 py-1.5">
+                    <dt className="text-[10px] text-text-tertiary">Output</dt>
+                    <dd className="font-mono text-text-primary">{formatNumber(usage.total.outputTokens)}</dd>
+                  </div>
+                  <div className="rounded bg-bg-surface px-2 py-1.5">
+                    <dt className="text-[10px] text-text-tertiary">Reasoning</dt>
+                    <dd className="font-mono text-info">{formatNumber(usage.total.reasoningOutputTokens)}</dd>
+                  </div>
+                </dl>
+              )}
+            </section>
+
+            <section className="rounded-lg border border-border-subtle bg-bg-base/70 p-3 space-y-2">
+              <span className="text-[10px] font-medium uppercase tracking-wide text-text-tertiary">
+                Runtime Posture
+              </span>
+              <dl className="space-y-1.5 text-xs">
+                <div className="flex justify-between gap-2">
+                  <dt className="text-text-tertiary">Model</dt>
+                  <dd className="truncate font-mono text-text-primary">{model || "default"}</dd>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <dt className="text-text-tertiary">Reasoning</dt>
+                  <dd className="font-mono capitalize text-text-primary">{effort || "auto"}</dd>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <dt className="text-text-tertiary">Approval</dt>
+                  <dd className="font-mono text-text-primary">{formatApprovalLabel(approvalPolicy)}</dd>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <dt className="text-text-tertiary">Sandbox</dt>
+                  <dd className="font-mono text-text-primary">{formatSandboxLabel(sandboxMode)}</dd>
+                </div>
+                <div className="space-y-0.5 pt-1">
+                  <dt className="text-text-tertiary">Workspace</dt>
+                  <dd className="break-all font-mono text-[11px] text-text-secondary">
+                    {cwd || "—"}
+                  </dd>
+                </div>
+              </dl>
+            </section>
+
+            {state.turnPlan && (
+              <section className="rounded-lg border border-border-subtle bg-bg-base/70 p-3 space-y-2">
+                <div className="flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-wide text-info">
+                  <ListChecks className="h-3 w-3" />
+                  <span>Execution Plan</span>
+                </div>
+                {state.turnPlan.explanation && (
+                  <p className="text-xs text-text-secondary">{state.turnPlan.explanation}</p>
+                )}
+                <ul className="space-y-1">
+                  {state.turnPlan.plan.map((step, idx) => (
+                    <li key={idx} className="flex items-start gap-2 text-xs">
+                      {step.status === "completed" ? (
+                        <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-success" />
+                      ) : step.status === "inProgress" ? (
+                        <Loader2 className="mt-0.5 h-3.5 w-3.5 shrink-0 animate-spin text-accent" />
+                      ) : (
+                        <span className="mt-1 h-2 w-2 shrink-0 rounded-full border border-text-tertiary" />
+                      )}
+                      <span
+                        className={cn(
+                          step.status === "completed"
+                            ? "text-text-tertiary line-through"
+                            : "text-text-primary",
+                        )}
+                      >
+                        {step.step}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
+          </>
+        )}
+
+        {activeTab === "diff" && (
+          <div className="space-y-3">
+            {changedFiles.length > 0 && (
+              <div className="rounded-lg border border-border-subtle bg-bg-base/70 p-2.5 space-y-1.5">
+                <div className="text-[10px] font-medium uppercase tracking-wide text-text-tertiary">
+                  Changed Files ({changedFiles.length})
+                </div>
+                {changedFiles.map((file) => (
+                  <div key={file.path} className="flex items-center justify-between gap-2 text-xs">
+                    <span className="truncate font-mono text-[11px] text-text-primary">
+                      {file.path}
+                    </span>
+                    <span
+                      className={cn(
+                        "shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px] uppercase",
+                        file.type === "add"
+                          ? "bg-success/15 text-success"
+                          : file.type === "delete"
+                            ? "bg-danger/15 text-danger"
+                            : "bg-info/15 text-info",
+                      )}
+                    >
+                      {file.type}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+            {combinedDiff ? (
+              <UnifiedDiffView diff={combinedDiff} />
+            ) : (
+              <p className="py-10 text-center text-xs text-text-tertiary">
+                No file diffs recorded in this session yet.
+              </p>
+            )}
+          </div>
+        )}
+
+        {activeTab === "activity" && (
+          <div className="space-y-1.5">
+            {activities.length === 0 ? (
+              <p className="py-10 text-center text-xs text-text-tertiary">
+                Tool calls, commands, and sub-agent activity will appear here.
+              </p>
+            ) : (
+              activities.map((entry) => (
+                <div
+                  key={entry.id}
+                  className="flex items-start gap-2 rounded-md border border-border-subtle bg-bg-base/70 px-2.5 py-2 text-xs"
+                >
+                  <div className="mt-0.5 shrink-0 text-text-tertiary">
+                    {entry.kind === "command" && <Terminal className="h-3.5 w-3.5" />}
+                    {entry.kind === "fileChange" && <FileCode className="h-3.5 w-3.5" />}
+                    {entry.kind === "mcp" && <Wrench className="h-3.5 w-3.5" />}
+                    {entry.kind === "webSearch" && <Globe className="h-3.5 w-3.5" />}
+                    {entry.kind === "agent" && <Users className="h-3.5 w-3.5" />}
+                    {entry.kind === "compact" && <Minimize2 className="h-3.5 w-3.5" />}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate font-mono text-[11px] text-text-primary">
+                      {entry.title}
+                    </div>
+                    {entry.durationMs !== null && entry.durationMs > 0 && (
+                      <div className="mt-0.5 font-mono text-[10px] text-text-tertiary">
+                        {formatDuration(entry.durationMs)}
+                      </div>
+                    )}
+                  </div>
+                  <div className="mt-0.5 shrink-0">
+                    {entry.status === "running" ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />
+                    ) : entry.status === "error" ? (
+                      <XCircle className="h-3.5 w-3.5 text-danger" />
+                    ) : (
+                      <CheckCircle2 className="h-3.5 w-3.5 text-success" />
+                    )}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        )}
+      </div>
+    </aside>
+  );
+
+  return (
+    <>
+      <div className="hidden lg:flex shrink-0">{content}</div>
+      <div className="fixed inset-0 z-40 flex justify-end lg:hidden">
+        <div className="absolute inset-0 bg-bg-overlay" onClick={onClose} />
+        <div className="relative z-10 h-full">{content}</div>
+      </div>
+    </>
+  );
+}

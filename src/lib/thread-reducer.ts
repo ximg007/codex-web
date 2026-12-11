@@ -8,6 +8,7 @@ import type {
   ThreadItem,
   ThreadTokenUsage,
   TurnPlanStep,
+  UserInput,
 } from "./types";
 
 export interface StreamingReasoningState {
@@ -34,6 +35,7 @@ export interface ThreadViewState {
   approvalPolicy: AskForApproval | null;
   sandbox: SandboxPolicy | null;
   items: ThreadItem[];
+  itemTurnIds: Record<string, string>;
   activeTurnId: string | null;
   turnActive: boolean;
   streamingMessages: Record<string, string>;
@@ -60,6 +62,7 @@ export function createInitialThreadState(generation = 0): ThreadViewState {
     approvalPolicy: null,
     sandbox: null,
     items: [],
+    itemTurnIds: {},
     activeTurnId: null,
     turnActive: false,
     streamingMessages: {},
@@ -99,9 +102,15 @@ export function hydrateThread(
   }
 
   const items: ThreadItem[] = [];
+  const itemTurnIds: Record<string, string> = {};
   let activeTurnId: string | null = null;
   for (const turn of payload.thread.turns ?? []) {
-    items.push(...turn.items);
+    for (const item of turn.items) {
+      items.push(item);
+      if (item.id && turn.id) {
+        itemTurnIds[item.id] = turn.id;
+      }
+    }
     if (turn.status === "inProgress") {
       activeTurnId = turn.id;
     }
@@ -118,6 +127,7 @@ export function hydrateThread(
     approvalPolicy: payload.approvalPolicy ?? null,
     sandbox: payload.sandbox ?? null,
     items,
+    itemTurnIds,
     activeTurnId,
     turnActive: activeTurnId !== null,
   };
@@ -126,13 +136,17 @@ export function hydrateThread(
 export function appendOptimisticUserMessage(
   state: ThreadViewState,
   clientId: string,
-  text: string,
+  contentOrText: string | UserInput[],
 ): ThreadViewState {
+  const content: UserInput[] =
+    typeof contentOrText === "string"
+      ? [{ type: "text", text: contentOrText, text_elements: [] }]
+      : contentOrText;
   const optimisticItem: ThreadItem = {
     type: "userMessage",
     id: clientId,
     clientId,
-    content: [{ type: "text", text, text_elements: [] }],
+    content,
     startedAtMs: Date.now(),
     completedAtMs: Date.now(),
   };
@@ -293,10 +307,15 @@ export function applyServerNotification(
       if (!item) return state;
       const startedAtMs =
         typeof payload.startedAtMs === "number" ? payload.startedAtMs : nowMs;
+      const turnId = typeof payload.turnId === "string" ? payload.turnId : state.activeTurnId;
       const enrichedItem: ThreadItem = { ...item, startedAtMs };
       const nextState: ThreadViewState = {
         ...state,
         items: upsertItem(state.items, enrichedItem),
+        itemTurnIds:
+          turnId && item.id
+            ? { ...state.itemTurnIds, [item.id]: turnId }
+            : state.itemTurnIds,
       };
       if (item.type === "agentMessage") {
         nextState.streamingMessages = {
@@ -331,6 +350,7 @@ export function applyServerNotification(
       if (!item) return state;
       const completedAtMs =
         typeof payload.completedAtMs === "number" ? payload.completedAtMs : nowMs;
+      const turnId = typeof payload.turnId === "string" ? payload.turnId : state.activeTurnId;
       const existing = state.items.find((entry) => entry.id === item.id);
       const enrichedItem: ThreadItem = {
         ...item,
@@ -340,6 +360,10 @@ export function applyServerNotification(
       return {
         ...state,
         items: upsertItem(state.items, enrichedItem),
+        itemTurnIds:
+          turnId && item.id
+            ? { ...state.itemTurnIds, [item.id]: turnId }
+            : state.itemTurnIds,
         streamingMessages: omitKey(state.streamingMessages, item.id),
         streamingReasoning: omitKey(state.streamingReasoning, item.id),
         streamingCommandOutput: omitKey(state.streamingCommandOutput, item.id),

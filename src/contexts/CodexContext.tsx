@@ -8,10 +8,19 @@ import {
   type ReactNode,
 } from "react";
 import { CodexClient, type ConnectionState } from "@/lib/codex-client";
+import {
+  mergeRecentThreads,
+  patchThreadInList,
+  upsertThreadInList,
+} from "@/lib/recent-threads";
 import type {
   ConfigReadResponse,
+  GetAccountRateLimitsResponse,
   InitializeResponse,
+  McpServerStatus,
   Model,
+  RateLimitSnapshot,
+  SkillMetadata,
   Thread,
   ThreadItem,
   ThreadStatus,
@@ -25,11 +34,26 @@ interface CodexContextValue {
   config: Record<string, unknown> | null;
   rawConfigResponse: ConfigReadResponse | null;
   models: Model[];
+  skills: SkillMetadata[];
+  mcpServers: McpServerStatus[];
+  rateLimits: GetAccountRateLimitsResponse | null;
   recentThreads: Thread[];
+  activeThreadId: string | null;
+  setActiveThreadId: (threadId: string | null) => void;
   threadsLoading: boolean;
   refreshConfig: () => Promise<void>;
   refreshModels: () => Promise<void>;
+  refreshSkills: (cwds?: string[], forceReload?: boolean) => Promise<void>;
+  refreshMcpServers: (threadId?: string | null) => Promise<void>;
+  refreshRateLimits: () => Promise<void>;
+  toggleSkill: (skill: SkillMetadata, enabled: boolean) => Promise<void>;
+  reloadMcpServers: () => Promise<void>;
   refreshRecentThreads: () => Promise<void>;
+  upsertRecentThread: (thread: Thread) => void;
+  touchRecentThread: (
+    threadId: string,
+    patch: Partial<Pick<Thread, "name" | "preview" | "updatedAt" | "status">>,
+  ) => void;
 }
 
 const CodexContext = createContext<CodexContextValue | null>(null);
@@ -53,9 +77,14 @@ export function CodexProvider({ children }: { children: ReactNode }) {
   const [config, setConfig] = useState<Record<string, unknown> | null>(null);
   const [rawConfigResponse, setRawConfigResponse] = useState<ConfigReadResponse | null>(null);
   const [models, setModels] = useState<Model[]>([]);
+  const [skills, setSkills] = useState<SkillMetadata[]>([]);
+  const [mcpServers, setMcpServers] = useState<McpServerStatus[]>([]);
+  const [rateLimits, setRateLimits] = useState<GetAccountRateLimitsResponse | null>(null);
   const [recentThreads, setRecentThreads] = useState<Thread[]>([]);
+  const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [threadsLoading, setThreadsLoading] = useState(false);
   const refreshDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const localThreadsRef = useRef<Map<string, Thread>>(new Map());
 
   const refreshConfig = useCallback(async () => {
     try {
@@ -77,18 +106,109 @@ export function CodexProvider({ children }: { children: ReactNode }) {
     }
   }, [client]);
 
+  const refreshSkills = useCallback(
+    async (cwds?: string[], forceReload = false) => {
+      try {
+        const resp = await client.listSkills(cwds, forceReload);
+        const seen = new Map<string, SkillMetadata>();
+        for (const entry of resp?.data ?? []) {
+          for (const skill of entry.skills ?? []) {
+            if (!seen.has(skill.path)) {
+              seen.set(skill.path, skill);
+            }
+          }
+        }
+        setSkills(Array.from(seen.values()));
+      } catch {
+        // Ignore when server does not support skills/list
+      }
+    },
+    [client],
+  );
+
+  const refreshMcpServers = useCallback(
+    async (threadId?: string | null) => {
+      try {
+        const resp = await client.listMcpServers(threadId);
+        setMcpServers(Array.isArray(resp?.data) ? resp.data : []);
+      } catch {
+        // Ignore when server does not support mcpServerStatus/list
+      }
+    },
+    [client],
+  );
+
+  const refreshRateLimits = useCallback(async () => {
+    try {
+      const resp = await client.readAccountRateLimits();
+      setRateLimits(resp ?? null);
+    } catch {
+      // Ignore when rate limit endpoint is unavailable
+    }
+  }, [client]);
+
+  const toggleSkill = useCallback(
+    async (skill: SkillMetadata, enabled: boolean) => {
+      await client.writeSkillConfig({ path: skill.path, name: skill.name, enabled });
+      setSkills((prev) =>
+        prev.map((entry) => (entry.path === skill.path ? { ...entry, enabled } : entry)),
+      );
+    },
+    [client],
+  );
+
+  const reloadMcpServers = useCallback(async () => {
+    await client.reloadMcpServers();
+    await refreshMcpServers();
+  }, [client, refreshMcpServers]);
+
   const refreshRecentThreads = useCallback(async () => {
     setThreadsLoading(true);
     try {
-      const resp = await client.listThreads(15, null, { archived: false });
-      const sorted = [...(resp?.data ?? [])].sort((a, b) => b.updatedAt - a.updatedAt);
-      setRecentThreads(sorted.slice(0, 12));
+      const resp = await client.listThreads(20, null, {
+        archived: false,
+        sortKey: "updated_at",
+      });
+      const merged = mergeRecentThreads(resp?.data ?? [], localThreadsRef.current, 12);
+      setRecentThreads(merged);
     } catch {
       // Ignore transient sidebar fetch errors
     } finally {
       setThreadsLoading(false);
     }
   }, [client]);
+
+  const upsertRecentThread = useCallback((thread: Thread) => {
+    if (!thread?.id) return;
+    const existing = localThreadsRef.current.get(thread.id);
+    localThreadsRef.current.set(thread.id, {
+      ...existing,
+      ...thread,
+      name: thread.name || existing?.name || null,
+      preview: thread.preview || existing?.preview || "",
+      updatedAt: Math.max(thread.updatedAt, existing?.updatedAt ?? 0),
+    });
+    setRecentThreads((prev) => upsertThreadInList(prev, thread, 12));
+  }, []);
+
+  const touchRecentThread = useCallback(
+    (
+      threadId: string,
+      patch: Partial<Pick<Thread, "name" | "preview" | "updatedAt" | "status">>,
+    ) => {
+      const existingLocal = localThreadsRef.current.get(threadId);
+      if (existingLocal) {
+        localThreadsRef.current.set(threadId, {
+          ...existingLocal,
+          ...patch,
+          preview: existingLocal.preview || patch.preview || "",
+          updatedAt: Math.max(existingLocal.updatedAt, patch.updatedAt ?? existingLocal.updatedAt),
+        });
+      }
+      setRecentThreads((prev) => patchThreadInList(prev, threadId, patch));
+    },
+    [],
+  );
 
   const scheduleThreadRefresh = useCallback(() => {
     if (refreshDebounceRef.current) return;
@@ -106,6 +226,9 @@ export function CodexProvider({ children }: { children: ReactNode }) {
       if (isReady) {
         refreshConfig();
         refreshModels();
+        refreshSkills();
+        refreshMcpServers();
+        refreshRateLimits();
         refreshRecentThreads();
       }
     });
@@ -115,10 +238,7 @@ export function CodexProvider({ children }: { children: ReactNode }) {
       if (method === "thread/started") {
         const startedThread = payload.thread as Thread | undefined;
         if (startedThread?.id) {
-          setRecentThreads((prev) => {
-            const filtered = prev.filter((item) => item.id !== startedThread.id);
-            return [startedThread, ...filtered].slice(0, 12);
-          });
+          upsertRecentThread(startedThread);
         } else {
           scheduleThreadRefresh();
         }
@@ -126,29 +246,59 @@ export function CodexProvider({ children }: { children: ReactNode }) {
         const targetId = typeof payload.threadId === "string" ? payload.threadId : null;
         const nextName = typeof payload.threadName === "string" ? payload.threadName : null;
         if (targetId && nextName !== null) {
-          setRecentThreads((prev) =>
-            prev.map((item) => (item.id === targetId ? { ...item, name: nextName } : item)),
-          );
+          touchRecentThread(targetId, { name: nextName });
         }
       } else if (method === "thread/status/changed") {
         const targetId = typeof payload.threadId === "string" ? payload.threadId : null;
         const nextStatus = payload.status as ThreadStatus | undefined;
         if (targetId && nextStatus) {
-          setRecentThreads((prev) =>
-            prev.map((item) =>
-              item.id === targetId
-                ? { ...item, status: nextStatus, updatedAt: Math.floor(Date.now() / 1000) }
-                : item,
-            ),
-          );
+          touchRecentThread(targetId, {
+            status: nextStatus,
+            updatedAt: Math.floor(Date.now() / 1000),
+          });
+        }
+      } else if (method === "item/started") {
+        const targetId = typeof payload.threadId === "string" ? payload.threadId : null;
+        const item = payload.item as ThreadItem | undefined;
+        if (targetId && item?.type === "userMessage") {
+          const preview = item.content
+            .filter((part) => part.type === "text")
+            .map((part) => (part as { text: string }).text)
+            .join(" ")
+            .trim();
+          if (preview) {
+            touchRecentThread(targetId, {
+              preview,
+              updatedAt: Math.floor(Date.now() / 1000),
+            });
+          }
         }
       } else if (method === "thread/deleted" || method === "thread/archived") {
         const targetId = typeof payload.threadId === "string" ? payload.threadId : null;
         if (targetId) {
+          localThreadsRef.current.delete(targetId);
           setRecentThreads((prev) => prev.filter((item) => item.id !== targetId));
         }
       } else if (method === "thread/unarchived" || method === "turn/completed") {
         scheduleThreadRefresh();
+      } else if (method === "account/rateLimits/updated") {
+        const updated = payload.rateLimits as RateLimitSnapshot | undefined;
+        if (updated) {
+          setRateLimits((prev) =>
+            prev
+              ? { ...prev, rateLimits: updated }
+              : {
+                  ordinaryUsageAllowed: null,
+                  rateLimits: updated,
+                  rateLimitsByLimitId: null,
+                  rateLimitResetCredits: null,
+                  accountId: null,
+                  rateLimitUpsell: null,
+                },
+          );
+        }
+      } else if (method === "mcpServer/status/updated") {
+        refreshMcpServers();
       }
     });
 
@@ -166,7 +316,18 @@ export function CodexProvider({ children }: { children: ReactNode }) {
         refreshDebounceRef.current = null;
       }
     };
-  }, [client, refreshConfig, refreshModels, refreshRecentThreads, scheduleThreadRefresh]);
+  }, [
+    client,
+    refreshConfig,
+    refreshModels,
+    refreshSkills,
+    refreshMcpServers,
+    refreshRateLimits,
+    refreshRecentThreads,
+    scheduleThreadRefresh,
+    touchRecentThread,
+    upsertRecentThread,
+  ]);
 
   return (
     <CodexContext.Provider
@@ -178,11 +339,23 @@ export function CodexProvider({ children }: { children: ReactNode }) {
         config,
         rawConfigResponse,
         models,
+        skills,
+        mcpServers,
+        rateLimits,
         recentThreads,
+        activeThreadId,
+        setActiveThreadId,
         threadsLoading,
         refreshConfig,
         refreshModels,
+        refreshSkills,
+        refreshMcpServers,
+        refreshRateLimits,
+        toggleSkill,
+        reloadMcpServers,
         refreshRecentThreads,
+        upsertRecentThread,
+        touchRecentThread,
       }}
     >
       {children}

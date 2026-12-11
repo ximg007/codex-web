@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import {
   Send,
   Loader2,
@@ -52,10 +52,32 @@ function formatCompactNumber(value: number): string {
 }
 
 export default function ChatPage() {
-  const { client, initialized, connectionState, config, models, refreshRecentThreads } = useCodex();
+  const {
+    client,
+    initialized,
+    connectionState,
+    config,
+    models,
+    setActiveThreadId,
+    upsertRecentThread,
+    touchRecentThread,
+  } = useCodex();
   const navigate = useNavigate();
+  const location = useLocation();
   const [searchParams] = useSearchParams();
   const resumeThreadId = searchParams.get("thread");
+  const navState = location.state as { newChat?: number; forkedFrom?: string } | null;
+  const newChatNonce = navState?.newChat ?? 0;
+  const [forkBanner, setForkBanner] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (navState?.forkedFrom) {
+      setForkBanner(`Forked into new branch from ${navState.forkedFrom.slice(0, 8)}`);
+      const timer = setTimeout(() => setForkBanner(null), 5000);
+      return () => clearTimeout(timer);
+    }
+    setForkBanner(null);
+  }, [navState?.forkedFrom, resumeThreadId]);
 
   const [state, setState] = useState<ThreadViewState>(() => createInitialThreadState());
   const [input, setInput] = useState("");
@@ -98,7 +120,12 @@ export default function ChatPage() {
 
   useEffect(() => {
     activeThreadIdRef.current = state.threadId;
-  }, [state.threadId]);
+    setActiveThreadId(state.threadId);
+  }, [state.threadId, setActiveThreadId]);
+
+  useEffect(() => {
+    return () => setActiveThreadId(null);
+  }, [setActiveThreadId]);
 
   useEffect(() => {
     if (state.reasoningEffort) {
@@ -120,12 +147,13 @@ export default function ChatPage() {
       try {
         await client.setThreadName(state.threadId, trimmed);
         setState((prev) => ({ ...prev, threadName: trimmed }));
+        touchRecentThread(state.threadId, { name: trimmed });
       } catch {
         // Ignore inline rename errors
       }
     }
     setEditingName(false);
-  }, [editNameValue, state.threadId, state.threadName, client]);
+  }, [editNameValue, state.threadId, state.threadName, client, touchRecentThread]);
 
   useEffect(() => {
     if (editingName && nameInputRef.current) {
@@ -207,6 +235,7 @@ export default function ChatPage() {
     setShowTurnDiff(false);
 
     const targetThreadId = resumeThreadId || activeThreadIdRef.current;
+    const forceNewChat = !resumeThreadId && (newChatKey > 0 || newChatNonce > 0);
 
     const setup = async () => {
       try {
@@ -231,7 +260,7 @@ export default function ChatPage() {
             setReadOnlyMode(true);
             setState((prev) => hydrateThread(prev, nextGen, { thread: readResp.thread }));
           }
-        } else if (targetThreadId && newChatKey === 0) {
+        } else if (targetThreadId && !forceNewChat) {
           try {
             const resumed = await client.resumeThread(targetThreadId);
             if (cancelled) return;
@@ -249,6 +278,7 @@ export default function ChatPage() {
           } catch {
             const started = await client.startThread();
             if (cancelled) return;
+            upsertRecentThread(started.thread);
             setState((prev) =>
               hydrateThread(prev, nextGen, {
                 thread: started.thread,
@@ -268,6 +298,7 @@ export default function ChatPage() {
               : undefined,
           );
           if (cancelled) return;
+          upsertRecentThread(started.thread);
           setState((prev) =>
             hydrateThread(prev, nextGen, {
               thread: started.thread,
@@ -279,7 +310,6 @@ export default function ChatPage() {
               cwd: started.cwd,
             }),
           );
-          refreshRecentThreads();
         }
       } catch (e) {
         if (cancelled) return;
@@ -299,7 +329,7 @@ export default function ChatPage() {
     return () => {
       cancelled = true;
     };
-  }, [initialized, resumeThreadId, client, newChatKey, refreshRecentThreads]);
+  }, [initialized, resumeThreadId, client, newChatKey, newChatNonce, upsertRecentThread]);
 
   useEffect(() => {
     if (!state.threadId) return;
@@ -345,6 +375,10 @@ export default function ChatPage() {
     }
 
     setState((prev) => appendOptimisticUserMessage(prev, clientMessageId, text));
+    touchRecentThread(state.threadId, {
+      preview: text,
+      updatedAt: Math.floor(Date.now() / 1000),
+    });
     try {
       const resp = await client.startTurn(state.threadId, text, {
         model: threadModel.model || undefined,
@@ -357,7 +391,7 @@ export default function ChatPage() {
     } catch (e) {
       setSendError(String(e));
     }
-  }, [input, state.threadId, state.turnActive, state.activeTurnId, readOnlyMode, client, threadModel.model, effort]);
+  }, [input, state.threadId, state.turnActive, state.activeTurnId, readOnlyMode, client, threadModel.model, effort, touchRecentThread]);
 
   const handleInterrupt = useCallback(async () => {
     if (!state.threadId || !state.activeTurnId) return;
@@ -382,17 +416,37 @@ export default function ChatPage() {
 
   const handleFork = useCallback(async () => {
     if (!state.threadId || forking) return;
+    const sourceId = state.threadId;
+    const baseTitle = (state.threadName || "New Chat").replace(/\s*\(Fork\)$/i, "");
+    const forkTitle = `${baseTitle} (Fork)`;
     setForking(true);
     try {
-      const resp = await client.forkThread(state.threadId);
-      refreshRecentThreads();
-      navigate(`/chat?thread=${resp.thread.id}`);
+      const resp = await client.forkThread(sourceId);
+      let forkedThread = resp.thread;
+      try {
+        await client.setThreadName(forkedThread.id, forkTitle);
+        forkedThread = { ...forkedThread, name: forkTitle };
+      } catch {
+        // Keep server-assigned name if rename fails
+      }
+      upsertRecentThread(forkedThread);
+      navigate(`/chat?thread=${forkedThread.id}`, {
+        state: { forkedFrom: sourceId },
+      });
     } catch (e) {
-      setSendError(`Fork failed: ${String(e)}`);
+      const message = `Fork failed: ${String(e)}`;
+      setSendError(message);
+      setState((prev) => ({
+        ...prev,
+        notices: [
+          ...prev.notices.slice(-4),
+          { id: `fork-err-${Date.now()}`, severity: "error", message },
+        ],
+      }));
     } finally {
       setForking(false);
     }
-  }, [state.threadId, forking, client, navigate, refreshRecentThreads]);
+  }, [state.threadId, state.threadName, forking, client, navigate, upsertRecentThread]);
 
   const handleServerRequestRespond = useCallback(
     (req: PendingServerRequest, result: unknown) => {
@@ -633,7 +687,12 @@ export default function ChatPage() {
             className="hidden sm:flex items-center gap-1 rounded-md border border-border-subtle bg-bg-surface px-2 py-1 text-xs text-text-secondary hover:border-border-default hover:text-text-primary disabled:opacity-40 transition-colors"
             title="Fork this thread into a new branch"
           >
-            <GitFork className="h-3 w-3" />
+            {forking ? (
+              <Loader2 className="h-3 w-3 animate-spin text-accent" />
+            ) : (
+              <GitFork className="h-3 w-3" />
+            )}
+            <span className="hidden md:inline">{forking ? "Forking..." : "Fork"}</span>
           </button>
           <ModelSelector
             value={threadModel}
@@ -662,6 +721,23 @@ export default function ChatPage() {
         <div className="flex items-center gap-2 border-b border-info/30 bg-info/10 px-4 py-2 text-xs text-info">
           <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
           <span>Loaded as read-only snapshot (thread could not be resumed live).</span>
+        </div>
+      )}
+
+      {forkBanner && (
+        <div className="flex items-center justify-between gap-2 border-b border-accent/30 bg-accent/10 px-4 py-2 text-xs text-accent">
+          <span className="flex items-center gap-1.5">
+            <GitFork className="h-3.5 w-3.5 shrink-0" />
+            <span>{forkBanner}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setForkBanner(null)}
+            className="shrink-0 rounded p-0.5 hover:bg-bg-elevated"
+            aria-label="Dismiss fork notice"
+          >
+            <X className="h-3 w-3" />
+          </button>
         </div>
       )}
 

@@ -57,6 +57,21 @@ export type { ToolRequestUserInputResponse } from "./protocol/generated/v2/ToolR
 export type { ToolRequestUserInputAnswer } from "./protocol/generated/v2/ToolRequestUserInputAnswer";
 export type { ConfigReadResponse } from "./protocol/generated/v2/ConfigReadResponse";
 export type { GetAccountRateLimitsResponse } from "./protocol/generated/v2/GetAccountRateLimitsResponse";
+export type { RateLimitSnapshot } from "./protocol/generated/v2/RateLimitSnapshot";
+export type { RateLimitWindow } from "./protocol/generated/v2/RateLimitWindow";
+export type { SkillsListParams } from "./protocol/generated/v2/SkillsListParams";
+export type { SkillsListResponse } from "./protocol/generated/v2/SkillsListResponse";
+export type { SkillsListEntry } from "./protocol/generated/v2/SkillsListEntry";
+export type { SkillMetadata } from "./protocol/generated/v2/SkillMetadata";
+export type { SkillsConfigWriteParams } from "./protocol/generated/v2/SkillsConfigWriteParams";
+export type { ListMcpServerStatusResponse } from "./protocol/generated/v2/ListMcpServerStatusResponse";
+export type { McpServerStatus } from "./protocol/generated/v2/McpServerStatus";
+export type { McpServerConnectionStatus } from "./protocol/generated/v2/McpServerConnectionStatus";
+export type { FuzzyFileSearchResponse } from "./protocol/generated/FuzzyFileSearchResponse";
+export type { FuzzyFileSearchResult } from "./protocol/generated/FuzzyFileSearchResult";
+export type { ReviewTarget } from "./protocol/generated/v2/ReviewTarget";
+export type { ReviewStartResponse } from "./protocol/generated/v2/ReviewStartResponse";
+export type { ThreadRevertResponse } from "./protocol/generated/v2/ThreadRevertResponse";
 
 import type { RequestId } from "./protocol/generated/RequestId";
 
