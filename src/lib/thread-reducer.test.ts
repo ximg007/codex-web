@@ -5,8 +5,14 @@ import {
   applyServerRequest,
   beginThreadLoad,
   createInitialThreadState,
+  dequeueSubmission,
+  enqueueSubmission,
   hydrateThread,
+  popNextQueuedSubmission,
+  prependQueuedSubmission,
+  removeOptimisticUserMessage,
   resolveServerRequest,
+  updateQueuedSubmission,
 } from "./thread-reducer";
 import type { Thread } from "./types";
 
@@ -281,5 +287,172 @@ describe("thread-reducer", () => {
     expect(state.streamingMessages["msg-stress"]).toContain("tok0 tok1 ");
     expect(state.streamingMessages["msg-stress"]).toContain("tok1499 ");
     expect(elapsedMs).toBeLessThan(1000);
+  });
+
+  it("tracks itemTurnIds on hydrate and item/started, and accepts rich optimistic UserInput[]", () => {
+    let state = hydrateThread(beginThreadLoad(createInitialThreadState()), 1, {
+      thread: makeThread({
+        id: "thread-turns",
+        turns: [
+          {
+            id: "turn-a",
+            clientTurnId: null,
+            rootTurnId: null,
+            status: "completed",
+            error: null,
+            itemsView: "full",
+            startedAt: null,
+            completedAt: null,
+            durationMs: null,
+            items: [
+              {
+                type: "userMessage",
+                id: "user-1",
+                clientId: null,
+                content: [{ type: "text", text: "first", text_elements: [] }],
+              },
+            ],
+          },
+        ],
+      }),
+    });
+
+    expect(state.itemTurnIds["user-1"]).toBe("turn-a");
+
+    state = appendOptimisticUserMessage(state, "client-rich", [
+      { type: "skill", name: "pdf", path: "/skills/pdf/SKILL.md" },
+      { type: "text", text: "parse invoice", text_elements: [] },
+    ]);
+    expect(state.items[state.items.length - 1]).toMatchObject({
+      type: "userMessage",
+      id: "client-rich",
+    });
+
+    state = applyServerNotification(state, "item/started", {
+      threadId: "thread-turns",
+      turnId: "turn-b",
+      startedAtMs: 2000,
+      item: {
+        type: "agentMessage",
+        id: "agent-2",
+        text: "",
+        moderation: null,
+        phase: null,
+        memoryCitation: null,
+        delivery: null,
+        questions: null,
+      },
+    });
+    expect(state.itemTurnIds["agent-2"]).toBe("turn-b");
+  });
+
+  it("manages queued submissions lifecycle and handles reroute/authRecovery/guardian/goal notifications", () => {
+    let state = hydrateThread(createInitialThreadState(1), 1, {
+      thread: makeThread({ id: "thread-p1" }),
+    });
+
+    state = enqueueSubmission(state, {
+      id: "q1",
+      displayText: "first follow-up",
+      input: [{ type: "text", text: "first follow-up", text_elements: [] }],
+      createdAtMs: 1,
+    });
+    state = enqueueSubmission(state, {
+      id: "q2",
+      displayText: "second follow-up",
+      input: [{ type: "text", text: "second follow-up", text_elements: [] }],
+      createdAtMs: 2,
+    });
+    state = updateQueuedSubmission(state, "q1", "edited follow-up");
+    expect(state.queuedSubmissions[0].displayText).toBe("edited follow-up");
+
+    const popped = popNextQueuedSubmission(state);
+    expect(popped.next?.id).toBe("q1");
+    state = dequeueSubmission(popped.state, "q2");
+    expect(state.queuedSubmissions).toHaveLength(0);
+
+    state = applyServerNotification(state, "model/rerouted", {
+      threadId: "thread-p1",
+      turnId: "t1",
+      fromModel: "gpt-5",
+      toModel: "gpt-5-mini",
+      reason: "rateLimit",
+    });
+    expect(state.model).toBe("gpt-5-mini");
+    expect(state.notices.some((n) => n.message.includes("gpt-5 -> gpt-5-mini"))).toBe(true);
+
+    state = applyServerNotification(state, "modelProvider/authRecoveryStarted", {
+      threadId: "thread-p1",
+      turnId: "t1",
+      provider: "openai",
+      message: "Refreshing OAuth token",
+    });
+    expect(state.authRecovery).toEqual({ provider: "openai", message: "Refreshing OAuth token" });
+
+    state = applyServerNotification(state, "modelProvider/authRecoveryCompleted", {
+      threadId: "thread-p1",
+      turnId: "t1",
+      provider: "openai",
+      message: "Token refreshed",
+    });
+    expect(state.authRecovery).toBeNull();
+
+    state = applyServerNotification(state, "guardianWarning", {
+      threadId: "thread-p1",
+      message: "High risk command flagged",
+    });
+    expect(state.notices.some((n) => n.message.includes("Guardian: High risk command flagged"))).toBe(true);
+
+    state = applyServerNotification(state, "thread/goal/updated", {
+      threadId: "thread-p1",
+      turnId: null,
+      goal: {
+        threadId: "thread-p1",
+        objective: "Ship P1",
+        status: "active",
+        tokenBudget: 50000,
+        tokensUsed: 1200,
+        timeUsedSeconds: 10,
+        createdAt: 1,
+        updatedAt: 2,
+      },
+    });
+    expect(state.goal?.objective).toBe("Ship P1");
+
+    state = applyServerNotification(state, "thread/goal/cleared", {
+      threadId: "thread-p1",
+    });
+    expect(state.goal).toBeNull();
+
+    state = applyServerNotification(state, "turn/completed", {
+      threadId: "thread-p1",
+      turn: { status: "failed", error: { message: "boom" } },
+    });
+    expect(state.lastTurnFailed).toBe(true);
+  });
+
+  it("restores failed promoted/dispatched prompts to the front without duplicating and cleans failed optimistic messages", () => {
+    let state = createInitialThreadState();
+    const first = {
+      id: "q1",
+      displayText: "First",
+      input: [{ type: "text" as const, text: "First", text_elements: [] }],
+      createdAtMs: 1,
+    };
+    const second = {
+      id: "q2",
+      displayText: "Second",
+      input: [{ type: "text" as const, text: "Second", text_elements: [] }],
+      createdAtMs: 2,
+    };
+    state = enqueueSubmission(state, second);
+    state = prependQueuedSubmission(state, first);
+    state = prependQueuedSubmission(state, first);
+    expect(state.queuedSubmissions.map((entry) => entry.id)).toEqual(["q1", "q2"]);
+
+    state = appendOptimisticUserMessage(state, "client-fail-1", "First");
+    expect(state.items.some((item) => item.id === "client-fail-1")).toBe(true);
+    state = removeOptimisticUserMessage(state, "client-fail-1");
+    expect(state.items.some((item) => item.id === "client-fail-1")).toBe(false);
   });
 });

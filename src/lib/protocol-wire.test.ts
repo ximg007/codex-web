@@ -99,6 +99,69 @@ describe("Live codex app-server wire contract", () => {
     }>("thread/list", { limit: 10 });
     expect(Array.isArray(listed.data)).toBe(true);
 
+    const uploadDir = `/tmp/codex-web-wire-upload-${Date.now()}`;
+    const uploadPath = `${uploadDir}/sample.txt`;
+    await rpc("fs/createDirectory", { path: uploadDir, recursive: true });
+    await rpc("fs/writeFile", {
+      path: uploadPath,
+      dataBase64: Buffer.from("wire-attachment-proof").toString("base64"),
+    });
+    const readBack = await rpc<{ dataBase64: string }>("fs/readFile", { path: uploadPath });
+    expect(Buffer.from(readBack.dataBase64, "base64").toString("utf8")).toBe(
+      "wire-attachment-proof",
+    );
+    await rpc("fs/remove", { path: uploadDir, recursive: true });
+
+    // Verify persisted thread goal + server sections + unsandboxed shellCommand contract
+    const persisted = await rpc<{ thread: { id: string } }>("thread/start", {
+      ephemeral: false,
+    });
+    const persistedId = persisted.thread.id;
+    try {
+      const setGoalResp = await rpc<{ goal: { objective: string; tokenBudget: number | null } }>(
+        "thread/goal/set",
+        {
+          threadId: persistedId,
+          origin: "user",
+          objective: "Wire test objective",
+          status: "active",
+          tokenBudget: 32000,
+        },
+      );
+      expect(setGoalResp.goal.objective).toBe("Wire test objective");
+      expect(setGoalResp.goal.tokenBudget).toBe(32000);
+
+      const getGoalResp = await rpc<{ goal: { objective: string } | null }>("thread/goal/get", {
+        threadId: persistedId,
+      });
+      expect(getGoalResp.goal?.objective).toBe("Wire test objective");
+
+      const clearGoalResp = await rpc<{ cleared: boolean }>("thread/goal/clear", {
+        threadId: persistedId,
+      });
+      expect(clearGoalResp.cleared).toBe(true);
+
+      const secCreated = await rpc<{ section: { id: string; name: string } }>(
+        "threadSection/create",
+        { name: `WireSec-${Date.now()}` },
+      );
+      expect(secCreated.section.id).toBeTruthy();
+      await rpc("thread/section/move", {
+        threadId: persistedId,
+        sectionId: secCreated.section.id,
+      });
+      await rpc("thread/section/move", { threadId: persistedId, sectionId: null });
+      await rpc("threadSection/delete", { sectionId: secCreated.section.id });
+
+      await rpc("thread/shellCommand", {
+        threadId: persistedId,
+        command: "echo wire-shell-ok",
+        timeoutMs: 5000,
+      });
+    } finally {
+      await rpc("thread/delete", { threadId: persistedId }).catch(() => {});
+    }
+
     const nonActive = listed.data.find((entry) => entry.status?.type !== "active");
     if (nonActive) {
       try {

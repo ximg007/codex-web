@@ -133,7 +133,7 @@ interface InspectorDrawerProps {
   onTabChange: (tab: InspectorTab) => void;
   onClose: () => void;
   state: ThreadViewState;
-  cwd: string;
+  cwd?: string;
   model: string;
   effort: string | null;
   approvalPolicy: SimpleApprovalPolicy;
@@ -156,6 +156,7 @@ export function InspectorDrawer({
   onCompact,
   compacting,
 }: InspectorDrawerProps) {
+  const displayCwd = cwd || state.cwd || "";
   const changedFiles = useMemo(() => {
     const map = new Map<string, { path: string; type: string; diff: string }>();
     for (const item of state.items) {
@@ -320,7 +321,7 @@ export function InspectorDrawer({
                 <div className="space-y-0.5 pt-1">
                   <dt className="text-text-tertiary">Workspace</dt>
                   <dd className="break-all font-mono text-[11px] text-text-secondary">
-                    {cwd || "—"}
+                    {displayCwd || "—"}
                   </dd>
                 </div>
               </dl>

@@ -23,6 +23,7 @@ import type {
   SkillMetadata,
   Thread,
   ThreadItem,
+  ThreadSection,
   ThreadStatus,
 } from "@/lib/types";
 
@@ -38,6 +39,7 @@ interface CodexContextValue {
   mcpServers: McpServerStatus[];
   rateLimits: GetAccountRateLimitsResponse | null;
   recentThreads: Thread[];
+  threadSections: ThreadSection[];
   activeThreadId: string | null;
   setActiveThreadId: (threadId: string | null) => void;
   threadsLoading: boolean;
@@ -49,10 +51,14 @@ interface CodexContextValue {
   toggleSkill: (skill: SkillMetadata, enabled: boolean) => Promise<void>;
   reloadMcpServers: () => Promise<void>;
   refreshRecentThreads: () => Promise<void>;
+  refreshThreadSections: () => Promise<void>;
+  createThreadSection: (name: string) => Promise<ThreadSection | null>;
+  deleteThreadSection: (sectionId: string) => Promise<void>;
+  moveThreadToSection: (threadId: string, sectionId: string | null) => Promise<void>;
   upsertRecentThread: (thread: Thread) => void;
   touchRecentThread: (
     threadId: string,
-    patch: Partial<Pick<Thread, "name" | "preview" | "updatedAt" | "status">>,
+    patch: Partial<Pick<Thread, "name" | "preview" | "updatedAt" | "status" | "section">>,
   ) => void;
 }
 
@@ -81,10 +87,13 @@ export function CodexProvider({ children }: { children: ReactNode }) {
   const [mcpServers, setMcpServers] = useState<McpServerStatus[]>([]);
   const [rateLimits, setRateLimits] = useState<GetAccountRateLimitsResponse | null>(null);
   const [recentThreads, setRecentThreads] = useState<Thread[]>([]);
+  const [threadSections, setThreadSections] = useState<ThreadSection[]>([]);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [threadsLoading, setThreadsLoading] = useState(false);
   const refreshDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const localThreadsRef = useRef<Map<string, Thread>>(new Map());
+  const threadSectionsRef = useRef<ThreadSection[]>([]);
+  threadSectionsRef.current = threadSections;
 
   const refreshConfig = useCallback(async () => {
     try {
@@ -178,6 +187,64 @@ export function CodexProvider({ children }: { children: ReactNode }) {
     }
   }, [client]);
 
+  const refreshThreadSections = useCallback(async () => {
+    try {
+      const resp = await client.listThreadSections(50, null);
+      setThreadSections(Array.isArray(resp?.data) ? resp.data : []);
+    } catch {
+      // Ignore when server does not support threadSection/list
+    }
+  }, [client]);
+
+  const createThreadSection = useCallback(
+    async (name: string): Promise<ThreadSection | null> => {
+      const trimmed = name.trim();
+      if (!trimmed) return null;
+      const resp = await client.createThreadSection(trimmed);
+      const created = resp?.section ?? null;
+      if (created) {
+        setThreadSections((prev) =>
+          prev.some((s) => s.id === created.id) ? prev : [...prev, created],
+        );
+      }
+      return created;
+    },
+    [client],
+  );
+
+  const deleteThreadSection = useCallback(
+    async (sectionId: string) => {
+      await client.deleteThreadSection(sectionId);
+      setThreadSections((prev) => prev.filter((s) => s.id !== sectionId));
+      setRecentThreads((prev) =>
+        prev.map((t) => (t.section?.id === sectionId ? { ...t, section: null } : t)),
+      );
+      for (const [tid, entry] of localThreadsRef.current.entries()) {
+        if (entry.section?.id === sectionId) {
+          localThreadsRef.current.set(tid, { ...entry, section: null });
+        }
+      }
+    },
+    [client],
+  );
+
+  const moveThreadToSection = useCallback(
+    async (threadId: string, sectionId: string | null) => {
+      await client.moveThreadToSection(threadId, sectionId);
+      const targetSection = sectionId
+        ? threadSectionsRef.current.find((s) => s.id === sectionId) ?? null
+        : null;
+      const existingLocal = localThreadsRef.current.get(threadId);
+      if (existingLocal) {
+        localThreadsRef.current.set(threadId, { ...existingLocal, section: targetSection });
+      }
+      setRecentThreads((prev) =>
+        prev.map((t) => (t.id === threadId ? { ...t, section: targetSection } : t)),
+      );
+    },
+    [client],
+  );
+
   const upsertRecentThread = useCallback((thread: Thread) => {
     if (!thread?.id) return;
     const existing = localThreadsRef.current.get(thread.id);
@@ -194,7 +261,7 @@ export function CodexProvider({ children }: { children: ReactNode }) {
   const touchRecentThread = useCallback(
     (
       threadId: string,
-      patch: Partial<Pick<Thread, "name" | "preview" | "updatedAt" | "status">>,
+      patch: Partial<Pick<Thread, "name" | "preview" | "updatedAt" | "status" | "section">>,
     ) => {
       const existingLocal = localThreadsRef.current.get(threadId);
       if (existingLocal) {
@@ -230,6 +297,7 @@ export function CodexProvider({ children }: { children: ReactNode }) {
         refreshMcpServers();
         refreshRateLimits();
         refreshRecentThreads();
+        refreshThreadSections();
       }
     });
 
@@ -247,6 +315,18 @@ export function CodexProvider({ children }: { children: ReactNode }) {
         const nextName = typeof payload.threadName === "string" ? payload.threadName : null;
         if (targetId && nextName !== null) {
           touchRecentThread(targetId, { name: nextName });
+        }
+      } else if (method === "thread/section/changed") {
+        const targetId = typeof payload.threadId === "string" ? payload.threadId : null;
+        const nextSectionId = typeof payload.sectionId === "string" ? payload.sectionId : null;
+        if (targetId) {
+          const matched = nextSectionId
+            ? threadSectionsRef.current.find((s) => s.id === nextSectionId) ?? null
+            : null;
+          touchRecentThread(targetId, { section: matched });
+          if (nextSectionId && !matched) {
+            refreshThreadSections();
+          }
         }
       } else if (method === "thread/status/changed") {
         const targetId = typeof payload.threadId === "string" ? payload.threadId : null;
@@ -324,6 +404,7 @@ export function CodexProvider({ children }: { children: ReactNode }) {
     refreshMcpServers,
     refreshRateLimits,
     refreshRecentThreads,
+    refreshThreadSections,
     scheduleThreadRefresh,
     touchRecentThread,
     upsertRecentThread,
@@ -343,6 +424,7 @@ export function CodexProvider({ children }: { children: ReactNode }) {
         mcpServers,
         rateLimits,
         recentThreads,
+        threadSections,
         activeThreadId,
         setActiveThreadId,
         threadsLoading,
@@ -354,6 +436,10 @@ export function CodexProvider({ children }: { children: ReactNode }) {
         toggleSkill,
         reloadMcpServers,
         refreshRecentThreads,
+        refreshThreadSections,
+        createThreadSection,
+        deleteThreadSection,
+        moveThreadToSection,
         upsertRecentThread,
         touchRecentThread,
       }}

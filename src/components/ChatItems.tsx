@@ -27,9 +27,13 @@ import {
   FileDiff,
   ArrowRight,
   Sparkles,
+  GitFork,
+  RotateCcw,
+  FileText,
 } from "lucide-react";
 import { cn, formatDuration } from "@/lib/utils";
 import { MarkdownRenderer } from "@/components/MarkdownRenderer";
+import { McpElicitationCard } from "@/components/McpElicitationCard";
 import type {
   CommandExecutionApprovalDecision,
   CommandExecutionRequestApprovalParams,
@@ -51,10 +55,23 @@ export const MessageItem = memo(function MessageItem({
   role,
   text,
   streaming = false,
+  attachments = [],
+  onForkHere,
+  onRevertBefore,
+  onContextMenu,
 }: {
   role: "user" | "assistant";
   text: string;
   streaming?: boolean;
+  attachments?: Array<{
+    kind: "mention" | "skill" | "image" | "file";
+    label: string;
+    url?: string;
+    path?: string;
+  }>;
+  onForkHere?: () => void;
+  onRevertBefore?: () => void;
+  onContextMenu?: (e: React.MouseEvent<HTMLDivElement>) => void;
 }) {
   const isUser = role === "user";
   const [copied, setCopied] = useState(false);
@@ -125,8 +142,31 @@ export const MessageItem = memo(function MessageItem({
                 </>
               )}
             </button>
+            {onForkHere && !streaming && (
+              <button
+                type="button"
+                onClick={onForkHere}
+                className="flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-text-tertiary hover:text-accent hover:bg-bg-elevated transition-colors"
+                title="Fork a new branch from this turn"
+              >
+                <GitFork className="h-2.5 w-2.5" />
+                <span>Branch</span>
+              </button>
+            )}
+            {onRevertBefore && !streaming && (
+              <button
+                type="button"
+                onClick={onRevertBefore}
+                className="flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-text-tertiary hover:text-warning hover:bg-bg-elevated transition-colors"
+                title="Revert conversation history to before this turn"
+              >
+                <RotateCcw className="h-2.5 w-2.5" />
+                <span>Revert</span>
+              </button>
+            )}
           </div>
           <div
+            onContextMenu={onContextMenu}
             className={cn(
               "min-w-0 rounded-lg px-3.5 py-2.5 text-sm leading-relaxed",
               isUser
@@ -134,8 +174,41 @@ export const MessageItem = memo(function MessageItem({
                 : "bg-bg-surface text-text-primary",
             )}
           >
+            {isUser && attachments.length > 0 && (
+              <div className="mb-2 flex flex-wrap gap-1.5">
+                {attachments.map((att, idx) =>
+                  att.kind === "image" && att.url ? (
+                    <img
+                      key={`img-${idx}`}
+                      src={att.url}
+                      alt={att.label}
+                      className="max-h-36 max-w-[220px] rounded border border-border-subtle object-contain"
+                    />
+                  ) : (
+                    <span
+                      key={`chip-${idx}`}
+                      title={att.path || att.label}
+                      className="inline-flex items-center gap-1 rounded border border-border-subtle bg-bg-elevated/80 px-1.5 py-0.5 font-mono text-[11px] text-text-secondary"
+                    >
+                      {att.kind === "skill" ? (
+                        <Sparkles className="h-2.5 w-2.5 text-accent" />
+                      ) : att.kind === "image" ? (
+                        <ImageIcon className="h-2.5 w-2.5 text-info" />
+                      ) : att.kind === "file" ? (
+                        <FileText className="h-2.5 w-2.5 text-accent" />
+                      ) : (
+                        <FileCode className="h-2.5 w-2.5 text-info" />
+                      )}
+                      <span>{att.label}</span>
+                    </span>
+                  ),
+                )}
+              </div>
+            )}
             {isUser ? (
-              <p className="whitespace-pre-wrap break-words">{text}</p>
+              text || attachments.length === 0 ? (
+                <p className="whitespace-pre-wrap break-words">{text}</p>
+              ) : null
             ) : (
               <MarkdownRenderer
                 content={text}
@@ -772,6 +845,10 @@ export function ServerRequestCard({
   onRespond: (req: PendingServerRequest, result: unknown) => void;
 }) {
   const [answers, setAnswers] = useState<Record<string, string>>({});
+
+  if (request.method === "mcpServer/elicitation/request") {
+    return <McpElicitationCard request={request} onRespond={onRespond} />;
+  }
 
   if (request.method === "item/tool/requestUserInput") {
     const params = request.params as ToolRequestUserInputParams;

@@ -5,6 +5,7 @@ import type {
   RequestId,
   SandboxPolicy,
   Thread,
+  ThreadGoal,
   ThreadItem,
   ThreadTokenUsage,
   TurnPlanStep,
@@ -24,20 +25,35 @@ export interface ThreadNotice {
   willRetry?: boolean;
 }
 
+export interface QueuedPrompt {
+  id: string;
+  displayText: string;
+  input: UserInput[];
+  createdAtMs: number;
+}
+
+export interface AuthRecoveryState {
+  provider: string;
+  message: string;
+}
+
 export interface ThreadViewState {
   generation: number;
   threadId: string | null;
   threadName: string | null;
+  ephemeral: boolean;
   cwd: string | null;
   model: string | null;
   modelProvider: string | null;
   reasoningEffort: string | null;
   approvalPolicy: AskForApproval | null;
   sandbox: SandboxPolicy | null;
+  goal: ThreadGoal | null;
   items: ThreadItem[];
   itemTurnIds: Record<string, string>;
   activeTurnId: string | null;
   turnActive: boolean;
+  lastTurnFailed: boolean;
   streamingMessages: Record<string, string>;
   streamingReasoning: Record<string, StreamingReasoningState>;
   streamingCommandOutput: Record<string, string>;
@@ -47,6 +63,8 @@ export interface ThreadViewState {
   turnDiff: string | null;
   tokenUsage: ThreadTokenUsage | null;
   pendingRequests: PendingServerRequest[];
+  queuedSubmissions: QueuedPrompt[];
+  authRecovery: AuthRecoveryState | null;
   notices: ThreadNotice[];
 }
 
@@ -55,16 +73,19 @@ export function createInitialThreadState(generation = 0): ThreadViewState {
     generation,
     threadId: null,
     threadName: null,
+    ephemeral: false,
     cwd: null,
     model: null,
     modelProvider: null,
     reasoningEffort: null,
     approvalPolicy: null,
     sandbox: null,
+    goal: null,
     items: [],
     itemTurnIds: {},
     activeTurnId: null,
     turnActive: false,
+    lastTurnFailed: false,
     streamingMessages: {},
     streamingReasoning: {},
     streamingCommandOutput: {},
@@ -74,6 +95,8 @@ export function createInitialThreadState(generation = 0): ThreadViewState {
     turnDiff: null,
     tokenUsage: null,
     pendingRequests: [],
+    queuedSubmissions: [],
+    authRecovery: null,
     notices: [],
   };
 }
@@ -120,6 +143,7 @@ export function hydrateThread(
     ...createInitialThreadState(state.generation),
     threadId: payload.thread.id,
     threadName: payload.thread.name ?? null,
+    ephemeral: Boolean(payload.thread.ephemeral),
     cwd: payload.cwd ?? payload.thread.cwd ?? null,
     model: payload.model ?? payload.thread.model ?? null,
     modelProvider: payload.modelProvider ?? payload.thread.modelProvider ?? null,
@@ -130,6 +154,82 @@ export function hydrateThread(
     itemTurnIds,
     activeTurnId,
     turnActive: activeTurnId !== null,
+  };
+}
+
+export function setThreadGoalState(
+  state: ThreadViewState,
+  goal: ThreadGoal | null,
+): ThreadViewState {
+  return { ...state, goal };
+}
+
+export function enqueueSubmission(
+  state: ThreadViewState,
+  prompt: QueuedPrompt,
+): ThreadViewState {
+  if (state.queuedSubmissions.some((entry) => entry.id === prompt.id)) {
+    return state;
+  }
+  return {
+    ...state,
+    queuedSubmissions: [...state.queuedSubmissions, prompt],
+  };
+}
+
+export function prependQueuedSubmission(
+  state: ThreadViewState,
+  prompt: QueuedPrompt,
+): ThreadViewState {
+  if (state.queuedSubmissions.some((entry) => entry.id === prompt.id)) {
+    return state;
+  }
+  return {
+    ...state,
+    queuedSubmissions: [prompt, ...state.queuedSubmissions],
+  };
+}
+
+export function dequeueSubmission(
+  state: ThreadViewState,
+  id: string,
+): ThreadViewState {
+  const next = state.queuedSubmissions.filter((entry) => entry.id !== id);
+  if (next.length === state.queuedSubmissions.length) return state;
+  return { ...state, queuedSubmissions: next };
+}
+
+export function updateQueuedSubmission(
+  state: ThreadViewState,
+  id: string,
+  nextText: string,
+): ThreadViewState {
+  const trimmed = nextText.trim();
+  if (!trimmed) return state;
+  return {
+    ...state,
+    queuedSubmissions: state.queuedSubmissions.map((entry) => {
+      if (entry.id !== id) return entry;
+      const nonText = entry.input.filter((part) => part.type !== "text");
+      return {
+        ...entry,
+        displayText: trimmed,
+        input: [...nonText, { type: "text", text: trimmed, text_elements: [] }],
+      };
+    }),
+  };
+}
+
+export function popNextQueuedSubmission(
+  state: ThreadViewState,
+): { state: ThreadViewState; next: QueuedPrompt | null } {
+  if (state.queuedSubmissions.length === 0) {
+    return { state, next: null };
+  }
+  const [next, ...rest] = state.queuedSubmissions;
+  return {
+    state: { ...state, queuedSubmissions: rest },
+    next,
   };
 }
 
@@ -153,6 +253,20 @@ export function appendOptimisticUserMessage(
   return {
     ...state,
     items: [...state.items, optimisticItem],
+  };
+}
+
+export function removeOptimisticUserMessage(
+  state: ThreadViewState,
+  clientId: string,
+): ThreadViewState {
+  const nextItems = state.items.filter((item) => item.id !== clientId);
+  if (nextItems.length === state.items.length) {
+    return state;
+  }
+  return {
+    ...state,
+    items: nextItems,
   };
 }
 
@@ -272,12 +386,14 @@ export function applyServerNotification(
       return {
         ...state,
         turnActive: true,
+        lastTurnFailed: false,
         activeTurnId: turn?.id ?? state.activeTurnId,
       };
     }
 
     case "turn/completed": {
       const turn = payload.turn as { status?: string; error?: { message?: string } | null } | undefined;
+      const failed = turn?.status === "failed" || Boolean(turn?.error?.message);
       const nextNotices =
         turn?.error?.message
           ? [
@@ -292,6 +408,7 @@ export function applyServerNotification(
       return {
         ...state,
         turnActive: false,
+        lastTurnFailed: failed,
         activeTurnId: null,
         streamingMessages: {},
         streamingReasoning: {},
@@ -534,6 +651,137 @@ export function applyServerNotification(
       const threadName =
         typeof payload.threadName === "string" ? payload.threadName : state.threadName;
       return { ...state, threadName };
+    }
+
+    case "thread/goal/updated": {
+      const goal = payload.goal as ThreadGoal | undefined;
+      if (!goal) return state;
+      return { ...state, goal };
+    }
+
+    case "thread/goal/cleared": {
+      return { ...state, goal: null };
+    }
+
+    case "thread/compacted": {
+      const alreadyHasCompaction =
+        state.items.length > 0 && state.items[state.items.length - 1]?.type === "contextCompaction";
+      const notices = [
+        ...state.notices.slice(-4),
+        {
+          id: `compacted-${nowMs}`,
+          severity: "info" as const,
+          message: "Context window compacted.",
+        },
+      ];
+      if (alreadyHasCompaction) {
+        return { ...state, notices };
+      }
+      return {
+        ...state,
+        items: [
+          ...state.items,
+          {
+            type: "contextCompaction",
+            id: `compact-${nowMs}`,
+            startedAtMs: nowMs,
+            completedAtMs: nowMs,
+          },
+        ],
+        notices,
+      };
+    }
+
+    case "model/rerouted": {
+      const fromModel = typeof payload.fromModel === "string" ? payload.fromModel : "previous";
+      const toModel = typeof payload.toModel === "string" ? payload.toModel : "fallback";
+      const reason = typeof payload.reason === "string" ? payload.reason : "routing policy";
+      return {
+        ...state,
+        model: typeof payload.toModel === "string" ? payload.toModel : state.model,
+        notices: [
+          ...state.notices.slice(-4),
+          {
+            id: `reroute-${nowMs}`,
+            severity: "warning",
+            message: `Model rerouted: ${fromModel} -> ${toModel} (${reason})`,
+          },
+        ],
+      };
+    }
+
+    case "modelProvider/authRecoveryStarted": {
+      const provider = typeof payload.provider === "string" ? payload.provider : "provider";
+      const message =
+        typeof payload.message === "string" && payload.message
+          ? payload.message
+          : "Refreshing provider credentials...";
+      return {
+        ...state,
+        authRecovery: { provider, message },
+      };
+    }
+
+    case "modelProvider/authRecoveryCompleted": {
+      const provider = typeof payload.provider === "string" ? payload.provider : "provider";
+      const message =
+        typeof payload.message === "string" && payload.message
+          ? payload.message
+          : `Credentials recovered for ${provider}.`;
+      return {
+        ...state,
+        authRecovery: null,
+        notices: [
+          ...state.notices.slice(-4),
+          {
+            id: `auth-ok-${nowMs}`,
+            severity: "info",
+            message,
+          },
+        ],
+      };
+    }
+
+    case "guardianWarning": {
+      const message =
+        typeof payload.message === "string" ? payload.message : "Guardian safety warning";
+      return {
+        ...state,
+        notices: [
+          ...state.notices.slice(-4),
+          {
+            id: `guardian-${nowMs}`,
+            severity: "warning",
+            message: `Guardian: ${message}`,
+          },
+        ],
+      };
+    }
+
+    case "configWarning":
+    case "deprecationNotice": {
+      const summary =
+        typeof payload.summary === "string"
+          ? payload.summary
+          : typeof payload.message === "string"
+            ? payload.message
+            : method;
+      const details = typeof payload.details === "string" && payload.details ? ` — ${payload.details}` : "";
+      return {
+        ...state,
+        notices: [
+          ...state.notices.slice(-4),
+          {
+            id: `${method}-${nowMs}`,
+            severity: "warning",
+            message: `${summary}${details}`,
+          },
+        ],
+      };
+    }
+
+    case "thread/queue/changed": {
+      return state;
     }
 
     case "serverRequest/resolved": {

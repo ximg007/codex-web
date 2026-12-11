@@ -365,4 +365,83 @@ describe("CodexClient", () => {
       expect(states).toContain("error");
     });
   });
+
+  describe("extended v2 protocol helpers", () => {
+    it("sends skills, MCP, fuzzyFileSearch, revertThread, and startReview RPCs with expected params", async () => {
+      const client = new CodexClient("ws://test:1234/ws");
+      const connectPromise = client.connect();
+      mockWs!._open();
+      completeHandshake();
+      await connectPromise;
+
+      const skillsPromise = client.listSkills(["/repo"], true);
+      const lastSent = () =>
+        JSON.parse(mockWs!.send.mock.calls[mockWs!.send.mock.calls.length - 1][0]);
+
+      let req = lastSent();
+      expect(req.method).toBe("skills/list");
+      expect(req.params).toEqual({ cwds: ["/repo"], forceReload: true });
+      mockWs!._message(JSON.stringify({ jsonrpc: "2.0", id: req.id, result: { data: [] } }));
+      await expect(skillsPromise).resolves.toEqual({ data: [] });
+
+      const togglePromise = client.writeSkillConfig({ path: "/skills/a", enabled: false });
+      req = lastSent();
+      expect(req.method).toBe("skills/config/write");
+      expect(req.params).toEqual({ path: "/skills/a", enabled: false });
+      mockWs!._message(JSON.stringify({ jsonrpc: "2.0", id: req.id, result: {} }));
+      await togglePromise;
+
+      const mcpPromise = client.listMcpServers("thread-1");
+      req = lastSent();
+      expect(req.method).toBe("mcpServerStatus/list");
+      expect(req.params).toEqual({ threadId: "thread-1" });
+      mockWs!._message(JSON.stringify({ jsonrpc: "2.0", id: req.id, result: { data: [], nextCursor: null } }));
+      await mcpPromise;
+
+      const searchPromise = client.fuzzyFileSearch("App", ["/repo"]);
+      req = lastSent();
+      expect(req.method).toBe("fuzzyFileSearch");
+      expect(req.params).toEqual({ query: "App", roots: ["/repo"], cancellationToken: null });
+      mockWs!._message(JSON.stringify({ jsonrpc: "2.0", id: req.id, result: { files: [] } }));
+      await searchPromise;
+
+      const revertPromise = client.revertThread("thread-1", "turn-2");
+      req = lastSent();
+      expect(req.method).toBe("thread/revert");
+      expect(req.params).toEqual({ threadId: "thread-1", beforeTurnId: "turn-2" });
+      mockWs!._message(JSON.stringify({ jsonrpc: "2.0", id: req.id, result: { thread: { id: "thread-1" } } }));
+      await revertPromise;
+
+      const reviewPromise = client.startReview("thread-1", { type: "uncommittedChanges" });
+      req = lastSent();
+      expect(req.method).toBe("review/start");
+      expect(req.params).toEqual({ threadId: "thread-1", target: { type: "uncommittedChanges" } });
+      mockWs!._message(JSON.stringify({ jsonrpc: "2.0", id: req.id, result: { turn: { id: "turn-r" }, reviewThreadId: "thread-1" } }));
+      await reviewPromise;
+
+      const goalPromise = client.setThreadGoal("thread-1", {
+        objective: "Ship P1",
+        status: "active",
+        tokenBudget: 64000,
+      });
+      req = lastSent();
+      expect(req.method).toBe("thread/goal/set");
+      expect(req.params).toEqual({
+        threadId: "thread-1",
+        origin: "user",
+        objective: "Ship P1",
+        status: "active",
+        tokenBudget: 64000,
+      });
+      mockWs!._message(JSON.stringify({ jsonrpc: "2.0", id: req.id, result: { goal: { threadId: "thread-1", objective: "Ship P1", status: "active", tokenBudget: 64000, tokensUsed: 0, timeUsedSeconds: 0, createdAt: 1, updatedAt: 1 } } }));
+      await goalPromise;
+
+      const shellPromise = client.runThreadShellCommand("thread-1", "pwd", 5000);
+      req = lastSent();
+      expect(req.method).toBe("thread/shellCommand");
+      expect(req.params).toEqual({ threadId: "thread-1", command: "pwd", timeoutMs: 5000 });
+      mockWs!._message(JSON.stringify({ jsonrpc: "2.0", id: req.id, result: {} }));
+      await shellPromise;
+    });
+  });
 });

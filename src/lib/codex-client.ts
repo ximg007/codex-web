@@ -27,12 +27,19 @@ import type {
   SkillsConfigWriteParams,
   SkillsListResponse,
   ThreadForkResponse,
+  ThreadGoalClearResponse,
+  ThreadGoalGetResponse,
+  ThreadGoalMutationOrigin,
+  ThreadGoalSetResponse,
+  ThreadGoalStatus,
   ThreadListParams,
   ThreadListResponse,
   ThreadReadResponse,
   ThreadResumeParams,
   ThreadResumeResponse,
   ThreadRevertResponse,
+  ThreadSectionCreateResponse,
+  ThreadSectionListResponse,
   ThreadStartParams,
   ThreadStartResponse,
   TurnStartResponse,
@@ -501,6 +508,74 @@ export class CodexClient {
       roots,
       cancellationToken,
     });
+  }
+
+  async createDirectory(path: string, recursive = true): Promise<unknown> {
+    return this.request("fs/createDirectory", { path, recursive });
+  }
+
+  async writeFile(path: string, dataBase64: string): Promise<unknown> {
+    return this.request("fs/writeFile", { path, dataBase64 });
+  }
+
+  async removeFile(path: string, recursive = false): Promise<unknown> {
+    return this.request("fs/remove", { path, recursive });
+  }
+
+  async getThreadGoal(threadId: string): Promise<ThreadGoalGetResponse> {
+    return this.request<ThreadGoalGetResponse>("thread/goal/get", { threadId });
+  }
+
+  async setThreadGoal(
+    threadId: string,
+    params: {
+      origin?: ThreadGoalMutationOrigin | null;
+      objective?: string | null;
+      status?: ThreadGoalStatus | null;
+      tokenBudget?: number | null;
+    },
+  ): Promise<ThreadGoalSetResponse> {
+    return this.request<ThreadGoalSetResponse>("thread/goal/set", {
+      threadId,
+      origin: params.origin ?? "user",
+      ...params,
+    });
+  }
+
+  async clearThreadGoal(threadId: string): Promise<ThreadGoalClearResponse> {
+    return this.request<ThreadGoalClearResponse>("thread/goal/clear", { threadId });
+  }
+
+  async listThreadSections(limit = 50, cursor: string | null = null): Promise<ThreadSectionListResponse> {
+    return this.request<ThreadSectionListResponse>("threadSection/list", { limit, cursor });
+  }
+
+  async createThreadSection(name: string): Promise<ThreadSectionCreateResponse> {
+    return this.request<ThreadSectionCreateResponse>("threadSection/create", { name });
+  }
+
+  async renameThreadSection(sectionId: string, name: string): Promise<unknown> {
+    return this.request("threadSection/update", { sectionId, name });
+  }
+
+  async deleteThreadSection(sectionId: string): Promise<unknown> {
+    return this.request("threadSection/delete", { sectionId });
+  }
+
+  async moveThreadToSection(
+    threadId: string,
+    sectionId: string | null,
+    beforeThreadId: string | null = null,
+  ): Promise<unknown> {
+    return this.request("thread/section/move", { threadId, sectionId, beforeThreadId });
+  }
+
+  async runThreadShellCommand(
+    threadId: string,
+    command: string,
+    timeoutMs: number | null = null,
+  ): Promise<unknown> {
+    return this.request("thread/shellCommand", { threadId, command, timeoutMs });
   }
 
   async readAccountRateLimits(): Promise<GetAccountRateLimitsResponse> {

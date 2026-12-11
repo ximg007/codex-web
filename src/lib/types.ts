@@ -72,6 +72,26 @@ export type { FuzzyFileSearchResult } from "./protocol/generated/FuzzyFileSearch
 export type { ReviewTarget } from "./protocol/generated/v2/ReviewTarget";
 export type { ReviewStartResponse } from "./protocol/generated/v2/ReviewStartResponse";
 export type { ThreadRevertResponse } from "./protocol/generated/v2/ThreadRevertResponse";
+export type { FsCreateDirectoryParams } from "./protocol/generated/v2/FsCreateDirectoryParams";
+export type { FsWriteFileParams } from "./protocol/generated/v2/FsWriteFileParams";
+export type { FsRemoveParams } from "./protocol/generated/v2/FsRemoveParams";
+export type { McpServerElicitationRequestParams } from "./protocol/generated/v2/McpServerElicitationRequestParams";
+export type { McpServerElicitationRequestResponse } from "./protocol/generated/v2/McpServerElicitationRequestResponse";
+export type { McpServerElicitationAction } from "./protocol/generated/v2/McpServerElicitationAction";
+export type { McpElicitationSchema } from "./protocol/generated/v2/McpElicitationSchema";
+export type { McpElicitationPrimitiveSchema } from "./protocol/generated/v2/McpElicitationPrimitiveSchema";
+export type { ThreadGoal } from "./protocol/generated/v2/ThreadGoal";
+export type { ThreadGoalStatus } from "./protocol/generated/v2/ThreadGoalStatus";
+export type { ThreadGoalMutationOrigin } from "./protocol/generated/v2/ThreadGoalMutationOrigin";
+export type { ThreadGoalGetResponse } from "./protocol/generated/v2/ThreadGoalGetResponse";
+export type { ThreadGoalSetResponse } from "./protocol/generated/v2/ThreadGoalSetResponse";
+export type { ThreadGoalClearResponse } from "./protocol/generated/v2/ThreadGoalClearResponse";
+export type { ThreadSection } from "./protocol/generated/v2/ThreadSection";
+export type { ThreadSectionListResponse } from "./protocol/generated/v2/ThreadSectionListResponse";
+export type { ThreadSectionCreateResponse } from "./protocol/generated/v2/ThreadSectionCreateResponse";
+export type { ModelReroutedNotification } from "./protocol/generated/v2/ModelReroutedNotification";
+export type { AuthRecoveryNotification } from "./protocol/generated/v2/AuthRecoveryNotification";
+export type { GuardianWarningNotification } from "./protocol/generated/v2/GuardianWarningNotification";
 
 import type { RequestId } from "./protocol/generated/RequestId";
 
