@@ -1,0 +1,353 @@
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+const DEFAULT_INTENT_MODEL = "vertex-ai/gemini-3.5-flash-lite";
+const DEFAULT_TIMEOUT_MS = 4500;
+const ALLOWED_SCOPES = new Set(["all", "headless", "interactive"]);
+const ALLOWED_ACTIONS = new Set(["allow", "deny", "ask"]);
+const ALLOWED_TRIGGER_KINDS = new Set(["cron", "fs_watch", "webhook"]);
+const ALLOWED_CHANNEL_KINDS = new Set(["macos", "webhook", "telegram", "feishu"]);
+
+function isProcessAlive(pid) {
+  if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function detectMagpieEndpoint(env = process.env, homeDir = homedir()) {
+  if (env.CODEX_INTENT_DISABLE_LLM === "1") return null;
+  const explicitUrl = env.CODEX_INTENT_API_URL?.trim();
+  if (explicitUrl) {
+    return {
+      backend: "api",
+      apiUrl: explicitUrl,
+      apiKey: env.CODEX_INTENT_API_KEY?.trim() || "api-key",
+      model: env.CODEX_INTENT_MODEL?.trim() || DEFAULT_INTENT_MODEL,
+    };
+  }
+  const gatewayPath = join(homeDir, ".config", "magpie", "gateway.json");
+  if (!existsSync(gatewayPath)) return null;
+  try {
+    const raw = JSON.parse(readFileSync(gatewayPath, "utf8"));
+    const addr = typeof raw?.addr === "string" ? raw.addr.trim() : "";
+    const pid = typeof raw?.pid === "number" ? raw.pid : 0;
+    if (!addr || !isProcessAlive(pid)) return null;
+    return {
+      backend: "magpie",
+      apiUrl: `http://${addr}/v1/chat/completions`,
+      apiKey: "magpie",
+      model: env.CODEX_INTENT_MODEL?.trim() || DEFAULT_INTENT_MODEL,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function isSafeRegex(pattern) {
+  if (pattern === null || pattern === undefined || pattern === "") return true;
+  if (typeof pattern !== "string" || pattern.length > 200) return false;
+  try {
+    new RegExp(pattern, "i");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function extractPathFromText(text) {
+  const match = String(text || "").match(/(\/[A-Za-z0-9._~/-]{2,})/);
+  return match ? match[1].replace(/[，。,.;；:：]+$/, "") : null;
+}
+
+function extractJsonBlock(rawText) {
+  const trimmed = String(rawText || "").trim();
+  if (!trimmed) return null;
+  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = fenced ? fenced[1].trim() : trimmed;
+  const firstBrace = candidate.indexOf("{");
+  const lastBrace = candidate.lastIndexOf("}");
+  if (firstBrace === -1 || lastBrace <= firstBrace) return null;
+  try {
+    return JSON.parse(candidate.slice(firstBrace, lastBrace + 1));
+  } catch {
+    return null;
+  }
+}
+
+function sanitizePolicyConfig(raw, fallbackText) {
+  const cfg = raw && typeof raw === "object" ? raw : {};
+  const action = ALLOWED_ACTIONS.has(cfg.action) ? cfg.action : "ask";
+  const scope = ALLOWED_SCOPES.has(cfg.scope) ? cfg.scope : "all";
+  const method =
+    typeof cfg.method === "string" && cfg.method.trim()
+      ? cfg.method.trim()
+      : "item/commandExecution/requestApproval";
+  const commandRegex =
+    typeof cfg.commandRegex === "string" && cfg.commandRegex.trim() && isSafeRegex(cfg.commandRegex.trim())
+      ? cfg.commandRegex.trim()
+      : null;
+  const cwdPrefix =
+    typeof cfg.cwdPrefix === "string" && cfg.cwdPrefix.trim() ? cfg.cwdPrefix.trim() : null;
+  const priorityNum = Number(cfg.priority);
+  const priority = Number.isFinite(priorityNum) ? Math.max(1, Math.min(999, Math.floor(priorityNum))) : 50;
+  const name =
+    typeof cfg.name === "string" && cfg.name.trim()
+      ? cfg.name.trim().slice(0, 60)
+      : String(fallbackText || "自定义安全规则").trim().slice(0, 36);
+
+  return { name, scope, method, commandRegex, cwdPrefix, action, priority, enabled: true };
+}
+
+function sanitizeTriggerConfig(raw, fallbackText, defaultCwd) {
+  const cfg = raw && typeof raw === "object" ? raw : {};
+  const kind = ALLOWED_TRIGGER_KINDS.has(cfg.kind) ? cfg.kind : "cron";
+  const rawSpec = cfg.spec && typeof cfg.spec === "object" ? cfg.spec : {};
+  let spec;
+  if (kind === "cron") {
+    const cron = typeof rawSpec.cron === "string" && rawSpec.cron.trim().split(/\s+/).length === 5
+      ? rawSpec.cron.trim()
+      : "0 9 * * *";
+    spec = { cron };
+  } else if (kind === "fs_watch") {
+    const watchPath =
+      typeof rawSpec.watchPath === "string" && rawSpec.watchPath.trim()
+        ? rawSpec.watchPath.trim()
+        : defaultCwd || "/Users/adisonlau";
+    spec = { watchPath };
+  } else {
+    const secret =
+      typeof rawSpec.secret === "string" && rawSpec.secret.trim()
+        ? rawSpec.secret.trim()
+        : "codex-webhook-secret";
+    spec = { secret };
+  }
+  const sandboxProfile = cfg.sandboxProfile === "workspace-write" ? "workspace-write" : "read-only";
+  const cwd = typeof cfg.cwd === "string" && cfg.cwd.trim() ? cfg.cwd.trim() : defaultCwd || null;
+  const name =
+    typeof cfg.name === "string" && cfg.name.trim()
+      ? cfg.name.trim().slice(0, 60)
+      : String(fallbackText || "自动化任务").trim().slice(0, 36);
+  const promptTemplate =
+    typeof cfg.promptTemplate === "string" && cfg.promptTemplate.trim()
+      ? cfg.promptTemplate.trim()
+      : String(fallbackText || "检查当前项目状态并输出摘要").trim();
+
+  return { name, kind, spec, promptTemplate, cwd, sandboxProfile, enabled: true };
+}
+
+function sanitizeChannelConfig(raw, fallbackText) {
+  const cfg = raw && typeof raw === "object" ? raw : {};
+  const kind = ALLOWED_CHANNEL_KINDS.has(cfg.kind) ? cfg.kind : "macos";
+  const name =
+    typeof cfg.name === "string" && cfg.name.trim()
+      ? cfg.name.trim().slice(0, 50)
+      : String(fallbackText || "通知渠道").trim().slice(0, 32);
+  const config = cfg.config && typeof cfg.config === "object" ? cfg.config : {};
+  return { name, kind, config, enabled: true };
+}
+
+function parsePolicyByRules(text) {
+  const lower = text.toLowerCase();
+  const cwdPrefix = extractPathFromText(text);
+  const isDeny = /(禁止|拦截|阻止|拒绝|不许|不要|deny|block|forbid)/i.test(text);
+  const isAllow = !isDeny && /(允许|放行|免审批|自动通过|allow|auto)/i.test(text);
+  const action = isDeny ? "deny" : isAllow ? "allow" : "ask";
+  const scope = /(后台|自动|无头|定时|headless|cron)/i.test(text)
+    ? "headless"
+    : /(手动|对话|交互|interactive)/i.test(text)
+      ? "interactive"
+      : "all";
+
+  const isFileMethod = /(修改文件|写文件|写入|patch|filechange)/i.test(text) && !/(命令|shell|git|npm|rm|test)/i.test(text);
+  const method = isFileMethod
+    ? "item/fileChange/requestApproval"
+    : "item/commandExecution/requestApproval";
+
+  let commandRegex = null;
+  const regexParts = [];
+  if (/rm\s+-rf|删库|强制删除|删除目录/i.test(text)) regexParts.push("rm\\s+-[a-z]*r[a-z]*f");
+  if (/强推|force\s*push|git\s+push.*(-f|--force)/i.test(text)) regexParts.push("git\\s+push.*(--force|-f\\b)");
+  if (/git\s+(status|diff|log)|只读\s*git/i.test(text)) regexParts.push("^git\\s+(status|diff|log)(\\s|$)");
+  if (/npm\s+test|vitest|pytest|测试命令|运行测试/i.test(text)) regexParts.push("^(npm\\s+test|npm\\s+run\\s+test|npx\\s+vitest|vitest|pytest)(\\s|$)");
+  if (/npm\s+run\s+build|构建/i.test(text)) regexParts.push("^npm\\s+run\\s+build(\\s|$)");
+  if (regexParts.length > 0 && !isFileMethod) {
+    commandRegex = regexParts.join("|");
+  }
+
+  const actionLabel = action === "deny" ? "自动拦截" : action === "allow" ? "自动放行" : "人工确认";
+  const name = text.trim().slice(0, 28) || `${actionLabel}规则`;
+  return {
+    source: "rules",
+    summary: `已解析为「${actionLabel}」策略（${isFileMethod ? "文件写入" : "终端命令"}${cwdPrefix ? ` · 限定目录 ${cwdPrefix}` : ""}）`,
+    config: sanitizePolicyConfig(
+      { name, scope, method, commandRegex, cwdPrefix, action, priority: action === "deny" ? 10 : 30 },
+      text,
+    ),
+  };
+}
+
+function parseTriggerByRules(text, defaultCwd) {
+  const cwd = extractPathFromText(text) || defaultCwd || "/Users/adisonlau/codex-web";
+  const sandboxProfile = /(修复|修改|写入|自动提交|自动改)/i.test(text) ? "workspace-write" : "read-only";
+
+  let kind = "cron";
+  let spec = { cron: "0 9 * * *" };
+  let scheduleLabel = "每天 09:00";
+
+  if (/(文件变动|文件修改|监听目录|目录变化|fs\.watch|watch)/i.test(text)) {
+    kind = "fs_watch";
+    spec = { watchPath: cwd };
+    scheduleLabel = `监听目录 ${cwd}`;
+  } else if (/(webhook|ci|github|回调|流水线)/i.test(text)) {
+    kind = "webhook";
+    spec = { secret: "codex-webhook-secret" };
+    scheduleLabel = "外部 Webhook 触发";
+  } else {
+    const timeMatch = text.match(/(?:早上|上午|晚上|下午|每天|每日|工作日)?\s*(\d{1,2})\s*(?:点|:|：)\s*(\d{1,2})?/);
+    const isWeekday = /(工作日|周一到周五|周一至周五)/i.test(text);
+    const isEvening = /(晚上|下午|傍晚)/i.test(text);
+    if (/每\s*30\s*分钟|半小时/i.test(text)) {
+      spec = { cron: "*/30 * * * *" };
+      scheduleLabel = "每 30 分钟";
+    } else if (/每小时|整点/i.test(text)) {
+      spec = { cron: "0 * * * *" };
+      scheduleLabel = "每小时整点";
+    } else if (timeMatch) {
+      let hour = parseInt(timeMatch[1], 10);
+      const minute = timeMatch[2] ? parseInt(timeMatch[2], 10) : 0;
+      if (isEvening && hour < 12) hour += 12;
+      hour = Math.max(0, Math.min(23, hour));
+      const clampedMin = Math.max(0, Math.min(59, minute));
+      spec = { cron: `${clampedMin} ${hour} * * ${isWeekday ? "1-5" : "*"}` };
+      scheduleLabel = `${isWeekday ? "工作日" : "每天"} ${String(hour).padStart(2, "0")}:${String(clampedMin).padStart(2, "0")}`;
+    }
+  }
+
+  const name = text.trim().slice(0, 24) || "自动巡检任务";
+  return {
+    source: "rules",
+    summary: `已解析为「${scheduleLabel}」触发任务（${sandboxProfile === "read-only" ? "只读安全模式" : "工作区可写模式"}）`,
+    config: sanitizeTriggerConfig(
+      { name, kind, spec, promptTemplate: text.trim(), cwd, sandboxProfile },
+      text,
+      defaultCwd,
+    ),
+  };
+}
+
+function parseChannelByRules(text) {
+  const kind = /(飞书|feishu|lark)/i.test(text)
+    ? "feishu"
+    : /(telegram|电报|tg)/i.test(text)
+      ? "telegram"
+      : /(webhook|回调|http)/i.test(text)
+        ? "webhook"
+        : "macos";
+  const urlMatch = text.match(/https?:\/\/[^\s]+/);
+  const config =
+    kind === "feishu"
+      ? { webhookUrl: urlMatch ? urlMatch[0] : "" }
+      : kind === "webhook"
+        ? { url: urlMatch ? urlMatch[0] : "" }
+        : {};
+  return {
+    source: "rules",
+    summary: `已识别为「${kind}」通知渠道`,
+    config: sanitizeChannelConfig({ name: text.trim().slice(0, 24) || `${kind} 渠道`, kind, config }, text),
+  };
+}
+
+export class ConfigIntentService {
+  constructor({ env = process.env, homeDir = homedir(), fetchImpl = globalThis.fetch } = {}) {
+    this.env = env;
+    this.homeDir = homeDir;
+    this.fetchImpl = fetchImpl;
+  }
+
+  async parseIntent({ target, text, defaultCwd = null } = {}) {
+    const cleanText = String(text || "").trim();
+    if (!cleanText) {
+      const err = new Error("请先用自然语言描述你的需求");
+      err.statusCode = 400;
+      throw err;
+    }
+    if (!["policy", "trigger", "channel"].includes(target)) {
+      const err = new Error("target must be one of policy, trigger, channel");
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const endpoint = detectMagpieEndpoint(this.env, this.homeDir);
+    if (endpoint && typeof this.fetchImpl === "function") {
+      try {
+        const llmResult = await this.parseWithLlm(endpoint, target, cleanText, defaultCwd);
+        if (llmResult) return llmResult;
+      } catch {
+        // Fall back silently to deterministic Chinese/English rule parser
+      }
+    }
+
+    if (target === "policy") return parsePolicyByRules(cleanText);
+    if (target === "trigger") return parseTriggerByRules(cleanText, defaultCwd);
+    return parseChannelByRules(cleanText);
+  }
+
+  async parseWithLlm(endpoint, target, text, defaultCwd) {
+    const systemPrompt =
+      target === "policy"
+        ? `你是 Codex Web 安全策略解析器。把用户自然语言转为严格 JSON：{"summary":"一句话中文摘要","config":{"name":"简短中文名","scope":"all|headless|interactive","method":"item/commandExecution/requestApproval 或 item/fileChange/requestApproval 或 *","commandRegex":"合法JS正则或null","cwdPrefix":"绝对路径或null","action":"allow|deny|ask","priority":10}}。仅输出 JSON。`
+        : target === "trigger"
+          ? `你是 Codex Web 自动化触发器解析器。把用户自然语言转为严格 JSON：{"summary":"一句话中文摘要","config":{"name":"简短中文名","kind":"cron|fs_watch|webhook","spec":{"cron":"5段cron"} 或 {"watchPath":"路径"} 或 {"secret":"密钥"},"promptTemplate":"清晰执行指令","cwd":"${defaultCwd || "/Users/adisonlau/codex-web"}","sandboxProfile":"read-only|workspace-write"}}。仅输出 JSON。`
+          : `你是 Codex Web 通知渠道解析器。把用户自然语言转为严格 JSON：{"summary":"一句话中文摘要","config":{"name":"简短中文名","kind":"macos|webhook|telegram|feishu","config":{}}}。仅输出 JSON。`;
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), DEFAULT_TIMEOUT_MS);
+    try {
+      const resp = await this.fetchImpl(endpoint.apiUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${endpoint.apiKey}`,
+        },
+        body: JSON.stringify({
+          model: endpoint.model,
+          temperature: 0.1,
+          max_tokens: 320,
+          messages: [
+            { role: "system", content: systemPrompt },
+            { role: "user", content: text },
+          ],
+        }),
+        signal: controller.signal,
+      });
+      if (!resp.ok) return null;
+      const data = await resp.json();
+      const content = data?.choices?.[0]?.message?.content;
+      const parsed = extractJsonBlock(content);
+      if (!parsed || typeof parsed !== "object" || !parsed.config) return null;
+
+      const config =
+        target === "policy"
+          ? sanitizePolicyConfig(parsed.config, text)
+          : target === "trigger"
+            ? sanitizeTriggerConfig(parsed.config, text, defaultCwd)
+            : sanitizeChannelConfig(parsed.config, text);
+
+      return {
+        source: "llm",
+        summary:
+          typeof parsed.summary === "string" && parsed.summary.trim()
+            ? parsed.summary.trim()
+            : `已由 AI 解析为「${config.name}」配置`,
+        config,
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+}

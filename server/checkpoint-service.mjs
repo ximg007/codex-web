@@ -6,6 +6,7 @@ import { dirname, join, resolve, sep } from "node:path";
 
 const GIT_TIMEOUT_MS = 10_000;
 const MAX_DIFF_PREVIEW_BYTES = 64 * 1024;
+const NON_GIT_CACHE_TTL_MS = 30_000;
 
 function runGit(args, { cwd, env = process.env, timeout = GIT_TIMEOUT_MS, maxBuffer = 8 * 1024 * 1024 }) {
   return new Promise((resolvePromise, rejectPromise) => {
@@ -72,13 +73,33 @@ async function pruneEmptyParents(startDir, stopRoot) {
 export class CheckpointService {
   constructor({ store }) {
     this.store = store;
+    /** @type {Map<string, number>} */
+    this.nonGitCache = new Map();
+  }
+
+  isCachedNonGit(cwd) {
+    if (!cwd || typeof cwd !== "string") return false;
+    const key = resolve(cwd);
+    const expiresAt = this.nonGitCache.get(key);
+    if (!expiresAt) return false;
+    if (Date.now() > expiresAt) {
+      this.nonGitCache.delete(key);
+      return false;
+    }
+    return true;
   }
 
   async resolveGitRepo(cwd) {
     if (!cwd || typeof cwd !== "string" || !existsSync(cwd)) return null;
+    const normalizedCwd = resolve(cwd);
+    if (this.isCachedNonGit(normalizedCwd)) return null;
     try {
       const repoRoot = (await runGit(["rev-parse", "--show-toplevel"], { cwd })).trim();
-      if (!repoRoot) return null;
+      if (!repoRoot) {
+        this.nonGitCache.set(normalizedCwd, Date.now() + NON_GIT_CACHE_TTL_MS);
+        return null;
+      }
+      this.nonGitCache.delete(normalizedCwd);
       const gitDirRaw = (await runGit(["rev-parse", "--git-dir"], { cwd: repoRoot })).trim();
       const gitDir = resolve(repoRoot, gitDirRaw);
       let headSha = null;
@@ -95,6 +116,7 @@ export class CheckpointService {
       }
       return { repoRoot, gitDir, headSha, branch };
     } catch {
+      this.nonGitCache.set(normalizedCwd, Date.now() + NON_GIT_CACHE_TTL_MS);
       return null;
     }
   }

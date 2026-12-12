@@ -11,6 +11,9 @@ import type { ChannelHub } from "./channel-hub.d.mts";
 import type { SttService } from "./stt-service.d.mts";
 import type { CheckpointService } from "./checkpoint-service.d.mts";
 import type { PromptSuggestService } from "./prompt-suggest-service.d.mts";
+import type { OpsService } from "./ops-service.d.mts";
+import type { ConfigIntentService } from "./config-intent-service.d.mts";
+import type { AiMemoryBridge } from "./ai-memory-bridge.d.mts";
 
 export class CodexGateway {
   engine: AgentEnginePort;
@@ -25,6 +28,9 @@ export class CodexGateway {
   triggerEngine: TriggerEngine;
   mcpServer: McpControlServer;
   channelHub: ChannelHub;
+  opsService: OpsService;
+  configIntentService: ConfigIntentService;
+  aiMemoryBridge: AiMemoryBridge;
   constructor(opts: {
     engine: AgentEnginePort;
     store: GatewayStore;
@@ -36,10 +42,13 @@ export class CodexGateway {
     sttService?: SttService;
     checkpointService?: CheckpointService;
     promptSuggestService?: PromptSuggestService;
+    configIntentService?: ConfigIntentService;
+    aiMemoryBridge?: AiMemoryBridge;
   });
   start(): Promise<void>;
   stop(): Promise<void>;
   getStatusSummary(): Record<string, unknown>;
+  executeTrackedClientRequest(method: string, params?: unknown): Promise<unknown>;
   attachWsClient(ws: WebSocket): void;
   attachGwClient(ws: WebSocket, reqUrl?: string): void;
   handleHttpRequest(req: IncomingMessage, res: ServerResponse): Promise<boolean>;

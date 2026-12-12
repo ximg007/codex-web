@@ -198,6 +198,24 @@ const MIGRATIONS = [
       CREATE INDEX IF NOT EXISTS idx_turn_checkpoints_turn ON turn_checkpoints(thread_id, turn_id);
     `,
   },
+  {
+    version: 5,
+    name: "p14_thread_context_and_settings",
+    sql: `
+      CREATE TABLE IF NOT EXISTS thread_context (
+        thread_id TEXT PRIMARY KEY,
+        cwd TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS gateway_settings (
+        key TEXT PRIMARY KEY,
+        value_json TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_runs_trigger_started ON runs(trigger_id, started_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_events_source_seq ON events(source, seq DESC);
+    `,
+  },
 ];
 
 function mapCheckpointRow(row) {
@@ -1302,5 +1320,114 @@ export class GatewayStore {
       .prepare("SELECT * FROM runs ORDER BY started_at DESC LIMIT ?")
       .all(clamped);
     return rows.map(mapRunRow);
+  }
+
+  listRuns({ triggerId = null, threadId = null, status = null, limit = 100 } = {}) {
+    const clamped = Math.max(1, Math.min(Number(limit) || 100, 500));
+    const clauses = [];
+    const values = [];
+    if (triggerId) {
+      clauses.push("trigger_id = ?");
+      values.push(triggerId);
+    }
+    if (threadId) {
+      clauses.push("thread_id = ?");
+      values.push(threadId);
+    }
+    if (status) {
+      clauses.push("status = ?");
+      values.push(status);
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    const rows = this.db
+      .prepare(`SELECT * FROM runs ${where} ORDER BY started_at DESC LIMIT ?`)
+      .all(...values, clamped);
+    return rows.map(mapRunRow);
+  }
+
+  listEventsLatest({ limit = 100, threadId = null, source = null, kind = null } = {}) {
+    const clamped = Math.max(1, Math.min(Number(limit) || 100, 500));
+    const clauses = [];
+    const values = [];
+    if (threadId) {
+      clauses.push("thread_id = ?");
+      values.push(threadId);
+    }
+    if (source) {
+      clauses.push("source = ?");
+      values.push(source);
+    }
+    if (kind) {
+      clauses.push("kind = ?");
+      values.push(kind);
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    const rows = this.db
+      .prepare(`SELECT * FROM events ${where} ORDER BY seq DESC LIMIT ?`)
+      .all(...values, clamped);
+    return rows.map(mapEventRow);
+  }
+
+  upsertThreadCwd(threadId, cwd, updatedAt = Date.now()) {
+    if (typeof threadId !== "string" || !threadId || typeof cwd !== "string" || !cwd.trim()) {
+      return;
+    }
+    this.db
+      .prepare(
+        `INSERT INTO thread_context (thread_id, cwd, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(thread_id) DO UPDATE SET
+           cwd = excluded.cwd,
+           updated_at = excluded.updated_at`,
+      )
+      .run(threadId, cwd.trim(), updatedAt);
+  }
+
+  getThreadCwd(threadId) {
+    if (typeof threadId !== "string" || !threadId) return null;
+    const row = this.db
+      .prepare("SELECT cwd FROM thread_context WHERE thread_id = ?")
+      .get(threadId);
+    return row ? String(row.cwd) : null;
+  }
+
+  loadThreadCwds(limit = 5000) {
+    const clamped = Math.max(1, Math.min(Number(limit) || 5000, 20000));
+    const rows = this.db
+      .prepare("SELECT thread_id, cwd FROM thread_context ORDER BY updated_at DESC LIMIT ?")
+      .all(clamped);
+    const map = new Map();
+    for (const row of rows) {
+      map.set(String(row.thread_id), String(row.cwd));
+    }
+    return map;
+  }
+
+  getSetting(key, fallback = null) {
+    if (typeof key !== "string" || !key) return fallback;
+    const row = this.db
+      .prepare("SELECT value_json FROM gateway_settings WHERE key = ?")
+      .get(key);
+    if (!row) return fallback;
+    try {
+      return JSON.parse(String(row.value_json));
+    } catch {
+      return fallback;
+    }
+  }
+
+  setSetting(key, value, updatedAt = Date.now()) {
+    if (typeof key !== "string" || !key) {
+      throw new Error("Setting key must be a non-empty string");
+    }
+    this.db
+      .prepare(
+        `INSERT INTO gateway_settings (key, value_json, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET
+           value_json = excluded.value_json,
+           updated_at = excluded.updated_at`,
+      )
+      .run(key, JSON.stringify(value), updatedAt);
   }
 }

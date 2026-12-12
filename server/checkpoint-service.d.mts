@@ -27,6 +27,13 @@ export interface CheckpointRestoreResult {
 
 export class CheckpointService {
   constructor(opts: { store: GatewayStore });
+  isCachedNonGit(cwd: string): boolean;
+  resolveGitRepo(cwd: string): Promise<{
+    repoRoot: string;
+    gitDir: string;
+    headSha: string | null;
+    branch: string | null;
+  } | null>;
   captureCheckpoint(opts: {
     threadId: string;
     turnId?: string | null;

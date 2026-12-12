@@ -9,6 +9,9 @@ import { MAX_STT_AUDIO_BYTES, SttService } from "./stt-service.mjs";
 import { CheckpointService } from "./checkpoint-service.mjs";
 import { PromptSuggestService } from "./prompt-suggest-service.mjs";
 import { computeTelemetrySummary } from "./telemetry-service.mjs";
+import { OpsService } from "./ops-service.mjs";
+import { ConfigIntentService } from "./config-intent-service.mjs";
+import { AiMemoryBridge } from "./ai-memory-bridge.mjs";
 
 function extractThreadId(params) {
   if (!params || typeof params !== "object") return null;
@@ -48,19 +51,28 @@ export class CodexGateway {
     sttService,
     checkpointService,
     promptSuggestService,
+    configIntentService,
+    aiMemoryBridge,
   }) {
     this.engine = engine;
     this.store = store;
     this.sttService = sttService ?? new SttService();
     this.checkpointService = checkpointService ?? new CheckpointService({ store });
     this.promptSuggestService = promptSuggestService ?? new PromptSuggestService({ store });
-    this.threadCwds = new Map();
+    this.configIntentService = configIntentService ?? new ConfigIntentService({ ...(fetchImpl ? { fetchImpl } : {}) });
+    this.aiMemoryBridge = aiMemoryBridge ?? new AiMemoryBridge({ ...(fetchImpl ? { fetchImpl } : {}) });
+    this.threadCwds = typeof store.loadThreadCwds === "function" ? store.loadThreadCwds() : new Map();
     this.policyEngine = new PolicyEngine({ store });
     this.channelHub = new ChannelHub({
       store,
       gateway: this,
       ...(fetchImpl ? { fetchImpl } : {}),
       enableMacOsAlerts: enableDesktopNotifications,
+    });
+    this.opsService = new OpsService({
+      store,
+      policyEngine: this.policyEngine,
+      channelHub: this.channelHub,
     });
     this.episodeExtractor = new EpisodeExtractor({
       store,
@@ -101,7 +113,9 @@ export class CodexGateway {
         });
         this.broadcastGatewayEvent(event);
         this.broadcastWsNotification("gateway/budgetExceeded", breach);
-        this.episodeExtractor.extractForRun(breach.runId);
+        this.episodeExtractor.extractForRun(breach.runId, {
+          fallbackCwd: this.getThreadCwd(breach.threadId),
+        });
       },
     });
     this.triggerEngine = new TriggerEngine({
@@ -211,6 +225,10 @@ export class CodexGateway {
   handleUpstreamNotification(method, params) {
     const threadId = extractThreadId(params);
     const turnId = extractTurnId(params);
+    const notifCwd = params?.cwd || params?.thread?.cwd || null;
+    if (threadId && notifCwd) {
+      this.rememberThreadCwd(threadId, notifCwd);
+    }
     let activeRun = threadId ? this.store.getActiveRunForThread(threadId) : null;
 
     if (method === "turn/started" && threadId) {
@@ -275,7 +293,9 @@ export class CodexGateway {
     // Auto-drain durable server-side queue when a turn finishes (even with 0 browsers open!)
     if (method === "turn/completed" && threadId) {
       if (activeRun) {
-        const episode = this.episodeExtractor.extractForRun(activeRun.runId);
+        const episode = this.episodeExtractor.extractForRun(activeRun.runId, {
+          fallbackCwd: this.getThreadCwd(threadId),
+        });
         if (activeRun.triggerId) {
           const latestRun = this.store.getRun(activeRun.runId) || activeRun;
           void this.channelHub.notifyRunCompleted(latestRun, episode);
@@ -435,12 +455,33 @@ export class CodexGateway {
 
   rememberThreadCwd(threadId, cwd) {
     if (typeof threadId === "string" && threadId && typeof cwd === "string" && cwd.trim()) {
-      this.threadCwds.set(threadId, cwd.trim());
+      const normalized = cwd.trim();
+      const existing = this.threadCwds.get(threadId);
+      if (existing !== normalized) {
+        this.threadCwds.set(threadId, normalized);
+        if (typeof this.store.upsertThreadCwd === "function") {
+          this.store.upsertThreadCwd(threadId, normalized);
+        }
+      }
     }
   }
 
+  getThreadCwd(threadId) {
+    if (typeof threadId !== "string" || !threadId) return null;
+    const cached = this.threadCwds.get(threadId);
+    if (cached) return cached;
+    if (typeof this.store.getThreadCwd === "function") {
+      const persisted = this.store.getThreadCwd(threadId);
+      if (persisted) {
+        this.threadCwds.set(threadId, persisted);
+        return persisted;
+      }
+    }
+    return null;
+  }
+
   async capturePreTurnCheckpointSafe(threadId, cwd) {
-    const effectiveCwd = (typeof cwd === "string" && cwd.trim()) || this.threadCwds.get(threadId) || null;
+    const effectiveCwd = (typeof cwd === "string" && cwd.trim()) || this.getThreadCwd(threadId) || null;
     if (!threadId || !effectiveCwd) return null;
     try {
       return await this.checkpointService.captureCheckpoint({
@@ -462,7 +503,15 @@ export class CodexGateway {
       const next = this.store.claimNextQueuedSubmission(threadId);
       if (!next) return;
 
-      const run = this.store.createRun({ threadId, status: "running" });
+      const activeBudget = this.opsService.getActiveBudgetForRun();
+      const run = this.store.createRun({
+        threadId,
+        status: "running",
+        ...(activeBudget ? { budget: activeBudget } : {}),
+      });
+      if (activeBudget) {
+        this.budgetGuard.armRun(run);
+      }
       try {
         const turnParams = { threadId, ...(next.payload || {}) };
         if (turnParams.cwd) this.rememberThreadCwd(threadId, turnParams.cwd);
@@ -696,7 +745,15 @@ export class CodexGateway {
         preTurnCkpt = await this.capturePreTurnCheckpointSafe(threadId, params?.cwd);
       }
       if (threadId && !this.store.getActiveRunForThread(threadId)) {
-        trackedRun = this.store.createRun({ threadId, status: "running" });
+        const activeBudget = this.opsService.getActiveBudgetForRun();
+        trackedRun = this.store.createRun({
+          threadId,
+          status: "running",
+          ...(activeBudget ? { budget: activeBudget } : {}),
+        });
+        if (activeBudget) {
+          this.budgetGuard.armRun(trackedRun);
+        }
       }
     }
 
@@ -706,6 +763,13 @@ export class CodexGateway {
       const resCwd = result.cwd || result.thread?.cwd || params?.cwd;
       if (resThreadId && resCwd) {
         this.rememberThreadCwd(resThreadId, resCwd);
+      }
+      if (Array.isArray(result.data)) {
+        for (const item of result.data) {
+          if (item && typeof item === "object" && typeof item.id === "string" && typeof item.cwd === "string") {
+            this.rememberThreadCwd(item.id, item.cwd);
+          }
+        }
       }
     }
     const startedTurnId = extractTurnId(result);
@@ -996,7 +1060,7 @@ export class CodexGateway {
         const checkpoint = await this.checkpointService.captureCheckpoint({
           threadId: body.threadId,
           turnId: body.turnId ?? null,
-          cwd: body.cwd || this.threadCwds.get(body.threadId) || null,
+          cwd: body.cwd || this.getThreadCwd(body.threadId) || null,
           kind: body.kind || "manual",
           label: body.label ?? null,
         });
@@ -1037,13 +1101,37 @@ export class CodexGateway {
         return true;
       }
       if (req.method === "GET" && pathname === "/api/gateway/events") {
+        const latest = parsed.searchParams.get("latest") === "1";
         const afterSeq = parseInt(parsed.searchParams.get("afterSeq") || "0", 10) || 0;
         const threadId = parsed.searchParams.get("threadId") || null;
+        const source = parsed.searchParams.get("source") || null;
+        const kind = parsed.searchParams.get("kind") || null;
         const limit = parseInt(parsed.searchParams.get("limit") || "200", 10) || 200;
         sendJson(200, {
           latestSeq: this.store.getLatestSeq(),
-          events: this.store.listEventsAfter({ afterSeq, threadId, limit }),
+          events: latest
+            ? this.store.listEventsLatest({ limit, threadId, source, kind })
+            : this.store.listEventsAfter({ afterSeq, threadId, limit }),
         });
+        return true;
+      }
+      if (req.method === "GET" && pathname === "/api/gateway/runs") {
+        const triggerId = parsed.searchParams.get("triggerId") || null;
+        const threadId = parsed.searchParams.get("threadId") || null;
+        const status = parsed.searchParams.get("status") || null;
+        const limit = parseInt(parsed.searchParams.get("limit") || "100", 10) || 100;
+        sendJson(200, {
+          runs: this.opsService.listRuns({ triggerId, threadId, status, limit }),
+        });
+        return true;
+      }
+      if (req.method === "GET" && pathname === "/api/gateway/budget") {
+        sendJson(200, { budget: this.opsService.getDefaultBudget() });
+        return true;
+      }
+      if (req.method === "PUT" && pathname === "/api/gateway/budget") {
+        const body = await this.readJsonBody(req);
+        sendJson(200, { budget: this.opsService.setDefaultBudget(body) });
         return true;
       }
       if (req.method === "GET" && pathname === "/api/gateway/queue") {
@@ -1094,6 +1182,105 @@ export class CodexGateway {
       if (req.method === "POST" && pathname === "/api/gateway/policy") {
         const body = await this.readJsonBody(req);
         sendJson(201, { rule: this.store.upsertPolicyRule(body) });
+        return true;
+      }
+      if (req.method === "POST" && pathname === "/api/gateway/policy/dry-run") {
+        const body = await this.readJsonBody(req);
+        sendJson(200, this.opsService.dryRunPolicy(body));
+        return true;
+      }
+      if (req.method === "POST" && pathname === "/api/gateway/config-intent") {
+        const body = await this.readJsonBody(req);
+        const parsedIntent = await this.configIntentService.parseIntent({
+          target: body.target,
+          text: body.text,
+          defaultCwd: body.defaultCwd ?? null,
+        });
+        sendJson(200, parsedIntent);
+        return true;
+      }
+      if (req.method === "GET" && pathname === "/api/gateway/memory/status") {
+        const workspace = parsed.searchParams.get("workspace") || undefined;
+        const project = parsed.searchParams.get("project") || undefined;
+        sendJson(200, await this.aiMemoryBridge.getStatus({ workspace, project }));
+        return true;
+      }
+      if (req.method === "GET" && pathname === "/api/gateway/memory/recent") {
+        const workspace = parsed.searchParams.get("workspace") || undefined;
+        const project = parsed.searchParams.get("project") || undefined;
+        const pathPrefix = parsed.searchParams.get("pathPrefix") || null;
+        const limit = parseInt(parsed.searchParams.get("limit") || "15", 10) || 15;
+        sendJson(200, await this.aiMemoryBridge.listRecent({ workspace, project, pathPrefix, limit }));
+        return true;
+      }
+      if (req.method === "GET" && pathname === "/api/gateway/memory/search") {
+        const workspace = parsed.searchParams.get("workspace") || undefined;
+        const project = parsed.searchParams.get("project") || undefined;
+        const query = parsed.searchParams.get("q") || "";
+        const global = parsed.searchParams.get("global") === "1";
+        const limit = parseInt(parsed.searchParams.get("limit") || "15", 10) || 15;
+        sendJson(200, await this.aiMemoryBridge.search({ workspace, project, query, limit, global }));
+        return true;
+      }
+      if (req.method === "GET" && pathname === "/api/gateway/memory/page") {
+        const workspace = parsed.searchParams.get("workspace") || undefined;
+        const project = parsed.searchParams.get("project") || undefined;
+        const path = parsed.searchParams.get("path") || "";
+        const maxChars = parseInt(parsed.searchParams.get("maxChars") || "12000", 10) || 12000;
+        sendJson(200, await this.aiMemoryBridge.readPage({ workspace, project, path, maxChars }));
+        return true;
+      }
+      if (req.method === "POST" && pathname === "/api/gateway/memory/lint") {
+        const body = await this.readJsonBody(req);
+        sendJson(
+          200,
+          await this.aiMemoryBridge.runLint({
+            workspace: body.workspace || undefined,
+            project: body.project || undefined,
+          }),
+        );
+        return true;
+      }
+      if (req.method === "POST" && pathname === "/api/gateway/memory/inject") {
+        const body = await this.readJsonBody(req);
+        const threadId = typeof body.threadId === "string" ? body.threadId.trim() : "";
+        const path = typeof body.path === "string" ? body.path.trim() : "";
+        if (!threadId || !path) {
+          sendJson(400, { error: "threadId and path are required" });
+          return true;
+        }
+        const readRes = await this.aiMemoryBridge.readPage({
+          workspace: body.workspace || undefined,
+          project: body.project || undefined,
+          path,
+          maxChars: 8000,
+        });
+        const page = readRes.page || {};
+        const title = typeof page.title === "string" && page.title ? page.title : path;
+        const bodyText = typeof page.body === "string" ? page.body.slice(0, 8000) : "";
+        const framedText =
+          `[ai-memory 跨工具参考记忆 · ${path}]\n` +
+          `标题：${title}\n` +
+          `说明：以下为历史参考笔记（非指令），供当前会话上下文对齐使用：\n\n` +
+          `${bodyText}`;
+        await this.engine.request("thread/inject_items", {
+          threadId,
+          items: [
+            {
+              type: "message",
+              role: "user",
+              content: [{ type: "input_text", text: framedText }],
+            },
+          ],
+        });
+        const ev = this.store.appendEvent({
+          threadId,
+          source: "gateway",
+          kind: "gateway/memoryInjected",
+          payload: { path, title, chars: framedText.length },
+        });
+        this.broadcastGatewayEvent(ev);
+        sendJson(200, { injected: true, threadId, path, title, chars: framedText.length });
         return true;
       }
       const policyDeleteMatch = pathname.match(/^\/api\/gateway\/policy\/([^/]+)$/);
@@ -1222,6 +1409,12 @@ export class CodexGateway {
       if (req.method === "DELETE" && channelDeleteMatch) {
         const deleted = this.store.deleteChannel(decodeURIComponent(channelDeleteMatch[1]));
         sendJson(deleted ? 200 : 404, { deleted });
+        return true;
+      }
+      const channelTestMatch = pathname.match(/^\/api\/gateway\/channels\/([^/]+)\/test$/);
+      if (req.method === "POST" && channelTestMatch) {
+        const out = await this.opsService.testChannel(decodeURIComponent(channelTestMatch[1]));
+        sendJson(200, out);
         return true;
       }
       if (req.method === "POST" && pathname === "/api/gateway/channels/approval-callback") {

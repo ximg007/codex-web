@@ -1,7 +1,6 @@
 import { lazy, Suspense, useState, useEffect } from "react";
 import { Routes, Route, NavLink, useLocation } from "react-router-dom";
 import {
-  MessageSquare,
   Terminal,
   Settings,
   Code2,
@@ -9,6 +8,9 @@ import {
   PanelLeftOpen,
   PanelRightClose,
   Wrench,
+  Zap,
+  ShieldCheck,
+  Brain,
 } from "lucide-react";
 import { CodexProvider, useCodex } from "@/contexts/CodexContext";
 import { cn } from "@/lib/utils";
@@ -25,6 +27,9 @@ import { SidebarSessions } from "@/components/SidebarSessions";
 import ChatPage from "@/pages/ChatPage";
 
 const SessionsPage = lazy(() => import("@/pages/SessionsPage"));
+const AutomationPage = lazy(() => import("@/pages/AutomationPage"));
+const MemoryPage = lazy(() => import("@/pages/MemoryPage"));
+const OpsPage = lazy(() => import("@/pages/OpsPage"));
 const ToolsPage = lazy(() => import("@/pages/ToolsPage"));
 const ConfigPage = lazy(() => import("@/pages/ConfigPage"));
 
@@ -32,7 +37,9 @@ const SIDEBAR_COLLAPSED_KEY = "codex-sidebar-collapsed";
 
 const NAV_ITEMS = [
   { path: "/chat", label: "对话", icon: Terminal },
-  { path: "/sessions", label: "会话", icon: MessageSquare },
+  { path: "/automation", label: "自动化", icon: Zap },
+  { path: "/memory", label: "记忆与进化", icon: Brain },
+  { path: "/ops", label: "观测与守卫", icon: ShieldCheck },
   { path: "/tools", label: "工具", icon: Wrench },
   { path: "/config", label: "配置", icon: Settings },
 ];
@@ -49,9 +56,9 @@ function ConnectionBadge({ connectionState, collapsed }: { connectionState: Conn
   const s = STATUS_MAP[connectionState] ?? STATUS_MAP.closed;
   const isPulsing = connectionState === "connecting" || connectionState === "reconnecting";
   return (
-    <div className={cn("flex items-center gap-2", collapsed ? "justify-center" : "px-4")}>
+    <div className={cn("flex shrink-0 items-center gap-2", collapsed && "justify-center")}>
       <span className={cn("h-2 w-2 shrink-0 rounded-full", s.color, isPulsing && "pulse-dot")} />
-      {!collapsed && <span className="text-xs text-text-secondary truncate">{s.label}</span>}
+      {!collapsed && <span className="text-xs text-text-secondary whitespace-nowrap">{s.label}</span>}
     </div>
   );
 }
@@ -252,17 +259,34 @@ function Sidebar() {
         </div>
       )}
       {collapsed && (
-        <div className="flex flex-1 justify-center py-2">
+        <div className="flex min-h-0 flex-1 flex-col items-center border-t border-border-subtle py-2">
           <SidebarSessions collapsed={true} />
         </div>
       )}
 
       {/* Status strip */}
       <div className={cn(
-        "border-t border-border-subtle py-3 space-y-2",
+        "shrink-0 border-t border-border-subtle py-2.5 space-y-2",
         collapsed ? "px-0 flex flex-col items-center" : "px-4",
       )}>
-        <ConnectionBadge connectionState={connectionState} collapsed={collapsed} />
+        <div className={cn(
+          "flex items-center gap-2",
+          collapsed ? "justify-center" : "justify-between",
+        )}>
+          <ConnectionBadge connectionState={connectionState} collapsed={collapsed} />
+          {!collapsed && serverInfo && (
+            <span
+              className="min-w-0 truncate text-[10px] text-text-tertiary"
+              title={`${serverInfo.platformFamily} ${serverInfo.platformOs}${
+                mcpServers.length > 0 ? ` · MCP ${connectedMcpCount}/${mcpServers.length}` : ""
+              }`}
+            >
+              {`${serverInfo.platformFamily} ${serverInfo.platformOs}${
+                mcpServers.length > 0 ? ` · MCP ${connectedMcpCount}/${mcpServers.length}` : ""
+              }`}
+            </span>
+          )}
+        </div>
         {!collapsed && quotaRemaining !== null && (
           <div className="space-y-1">
             <div className="flex items-center justify-between text-[10px] text-text-tertiary">
@@ -284,22 +308,11 @@ function Sidebar() {
             </div>
           </div>
         )}
-        {!collapsed && (
-          <div className="min-h-[14px] text-[10px] text-text-tertiary leading-tight">
-            <div className="truncate">
-              {serverInfo
-                ? `${serverInfo.platformFamily} ${serverInfo.platformOs}${
-                    mcpServers.length > 0 ? ` · MCP ${connectedMcpCount}/${mcpServers.length}` : ""
-                  }`
-                : "\u00A0"}
-            </div>
-          </div>
-        )}
       </div>
 
       {/* Footer */}
       <div className={cn(
-        "border-t border-border-subtle py-2 text-[10px] text-text-tertiary",
+        "shrink-0 border-t border-border-subtle py-2.5 text-[10px] text-text-tertiary",
         collapsed ? "flex flex-col items-center gap-1.5" : "flex items-center justify-between px-4",
       )}>
         {collapsed ? (
@@ -362,6 +375,12 @@ function AppShell() {
   const isNonChatRoute =
     pathname === "/sessions" ||
     pathname.startsWith("/sessions/") ||
+    pathname === "/automation" ||
+    pathname.startsWith("/automation/") ||
+    pathname === "/memory" ||
+    pathname.startsWith("/memory/") ||
+    pathname === "/ops" ||
+    pathname.startsWith("/ops/") ||
     pathname === "/tools" ||
     pathname.startsWith("/tools/") ||
     pathname === "/config" ||
@@ -380,6 +399,9 @@ function AppShell() {
           <Suspense fallback={<RouteFallback />}>
             <Routes>
               <Route path="/sessions" element={<ErrorBoundary><SessionsPage /></ErrorBoundary>} />
+              <Route path="/automation" element={<ErrorBoundary><AutomationPage /></ErrorBoundary>} />
+              <Route path="/memory" element={<ErrorBoundary><MemoryPage /></ErrorBoundary>} />
+              <Route path="/ops" element={<ErrorBoundary><OpsPage /></ErrorBoundary>} />
               <Route path="/tools" element={<ErrorBoundary><ToolsPage /></ErrorBoundary>} />
               <Route path="/config" element={<ErrorBoundary><ConfigPage /></ErrorBoundary>} />
             </Routes>

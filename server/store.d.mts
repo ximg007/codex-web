@@ -135,6 +135,23 @@ export class GatewayStore {
   getCheckpoint(checkpointId: string): TurnCheckpointRecord | null;
   listCheckpoints(opts?: { threadId?: string | null; limit?: number }): TurnCheckpointRecord[];
   listRecentRuns(opts?: { limit?: number }): Array<Record<string, unknown>>;
+  listRuns(opts?: {
+    triggerId?: string | null;
+    threadId?: string | null;
+    status?: string | null;
+    limit?: number;
+  }): Array<Record<string, unknown>>;
+  listEventsLatest(opts?: {
+    limit?: number;
+    threadId?: string | null;
+    source?: string | null;
+    kind?: string | null;
+  }): GatewayEvent[];
+  upsertThreadCwd(threadId: string, cwd: string, updatedAt?: number): void;
+  getThreadCwd(threadId: string): string | null;
+  loadThreadCwds(limit?: number): Map<string, string>;
+  getSetting<T = unknown>(key: string, fallback?: T): T;
+  setSetting(key: string, value: unknown, updatedAt?: number): void;
 }
 
 export interface TurnCheckpointRecord {

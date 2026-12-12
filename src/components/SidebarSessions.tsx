@@ -379,17 +379,34 @@ export function SidebarSessions({ collapsed }: { collapsed: boolean }) {
 
   // Active route check (non-chat pages highlight nothing in sessions list)
   const isOnChat = pathname === "/" || pathname === "/chat";
+  const isOnSessions = pathname === "/sessions" || pathname.startsWith("/sessions/");
 
   if (collapsed) {
-    // Collapsed: show "new chat" button only
     return (
-      <div className="px-0 flex flex-col items-center py-2">
+      <div className="flex h-full w-full flex-col items-center justify-between">
         <button
+          type="button"
           onClick={handleNewChat}
           className="flex h-8 w-8 items-center justify-center rounded-md bg-accent/20 text-accent hover:bg-accent/30 transition-colors"
           title="新建对话"
+          aria-label="新建对话"
         >
           <Plus className="h-4 w-4" />
+        </button>
+        <button
+          type="button"
+          onClick={() => navigate("/sessions")}
+          aria-current={isOnSessions ? "page" : undefined}
+          className={cn(
+            "flex h-8 w-8 items-center justify-center rounded-md transition-colors",
+            isOnSessions
+              ? "bg-accent-dim text-accent"
+              : "text-text-tertiary hover:bg-bg-elevated hover:text-text-primary",
+          )}
+          title="查看全部会话"
+          aria-label="查看全部会话"
+        >
+          <Search className="h-4 w-4" />
         </button>
       </div>
     );
@@ -673,17 +690,25 @@ export function SidebarSessions({ collapsed }: { collapsed: boolean }) {
       </div>
 
       {/* See all link */}
-      {threads.length > 0 && (
-        <div className="shrink-0 border-t border-border-subtle px-3 py-1.5">
-          <button
-            onClick={() => navigate("/sessions")}
-            className="flex items-center gap-1 text-[10px] text-text-tertiary hover:text-text-primary transition-colors"
-          >
-            <Search className="h-2.5 w-2.5" />
-            查看全部会话
-          </button>
-        </div>
-      )}
+      <div className="shrink-0 border-t border-border-subtle px-3 py-2">
+        <button
+          type="button"
+          onClick={() => navigate("/sessions")}
+          aria-current={isOnSessions ? "page" : undefined}
+          className={cn(
+            "flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors",
+            isOnSessions
+              ? "bg-accent-dim text-accent"
+              : "text-text-secondary hover:bg-bg-elevated hover:text-text-primary",
+          )}
+        >
+          <span className="flex items-center gap-2">
+            <Search className="h-3.5 w-3.5 shrink-0" />
+            <span>查看全部会话</span>
+          </span>
+          <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-60" />
+        </button>
+      </div>
 
       <ContextMenu menu={contextMenu} onClose={() => setContextMenu(null)} />
 

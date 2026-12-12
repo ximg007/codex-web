@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation } from "react-router-dom";
 import { SidebarSessions } from "./SidebarSessions";
 import type { Thread } from "@/lib/types";
 
@@ -241,5 +241,35 @@ describe("SidebarSessions context menu", () => {
       expect(screen.getByText(/正被另一个 Codex 终端\/桌面端或标签页占用写入/)).toBeTruthy(),
     );
     expect(screen.getByRole("button", { name: "归档" })).toBeTruthy();
+  });
+
+  it("keeps the bottom see-all sessions entry in expanded and collapsed modes with active state", () => {
+    function LocationDisplay() {
+      const { pathname } = useLocation();
+      return <div data-testid="location-path">{pathname}</div>;
+    }
+
+    const { unmount } = render(
+      <MemoryRouter initialEntries={["/chat"]}>
+        <SidebarSessions collapsed={false} />
+        <LocationDisplay />
+      </MemoryRouter>,
+    );
+
+    const seeAllBtn = screen.getByRole("button", { name: "查看全部会话" });
+    expect(seeAllBtn.getAttribute("aria-current")).toBeNull();
+    fireEvent.click(seeAllBtn);
+    expect(screen.getByTestId("location-path").textContent).toBe("/sessions");
+    expect(seeAllBtn.getAttribute("aria-current")).toBe("page");
+    unmount();
+
+    render(
+      <MemoryRouter initialEntries={["/sessions"]}>
+        <SidebarSessions collapsed={true} />
+      </MemoryRouter>,
+    );
+
+    const collapsedSeeAllBtn = screen.getByRole("button", { name: "查看全部会话" });
+    expect(collapsedSeeAllBtn.getAttribute("aria-current")).toBe("page");
   });
 });
