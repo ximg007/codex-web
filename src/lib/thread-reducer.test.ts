@@ -10,8 +10,16 @@ import {
   hydrateThread,
   popNextQueuedSubmission,
   prependQueuedSubmission,
+  prependEarlierTurns,
+  reconcileHydratedThread,
+  dismissPrediction,
+  dismissContextOverflow,
+  appendBoundedOutput,
+  isContextOverflowError,
+  MAX_STREAMING_COMMAND_OUTPUT_CHARS,
   removeOptimisticUserMessage,
   resolveServerRequest,
+  setThreadGoalState,
   updateQueuedSubmission,
 } from "./thread-reducer";
 import type { Thread } from "./types";
@@ -454,5 +462,183 @@ describe("thread-reducer", () => {
     expect(state.items.some((item) => item.id === "client-fail-1")).toBe(true);
     state = removeOptimisticUserMessage(state, "client-fail-1");
     expect(state.items.some((item) => item.id === "client-fail-1")).toBe(false);
+  });
+
+  it("handles P3-1 turn pagination, P3-2 hooks/guardian telemetry, P3-3 prediction, and P4 reconnect reconciliation", () => {
+    let state = hydrateThread(createInitialThreadState(1), 1, {
+      thread: makeThread({
+        id: "thr-p3",
+        turns: [
+          {
+            id: "turn-2",
+            status: "inProgress",
+            error: null,
+            items: [{ type: "agentMessage", id: "msg-2", text: "Later" } as never],
+          } as never,
+        ],
+      }),
+    });
+
+    state = prependEarlierTurns(
+      state,
+      [
+        {
+          id: "turn-1",
+          clientTurnId: null,
+          rootTurnId: null,
+          itemsView: "full",
+          status: "completed",
+          error: null,
+          startedAt: 1,
+          completedAt: 2,
+          durationMs: 1000,
+          items: [
+            { type: "agentMessage", id: "msg-1", text: "Earlier" } as never,
+            { type: "agentMessage", id: "msg-2", text: "Duplicate" } as never,
+          ],
+        },
+      ],
+      "cursor-older",
+    );
+    expect(state.items.map((item) => item.id)).toEqual(["msg-1", "msg-2"]);
+    expect(state.earlierTurnsCursor).toBe("cursor-older");
+
+    state = applyServerNotification(state, "hook/started", {
+      threadId: "thr-p3",
+      turnId: "turn-2",
+      run: {
+        id: "hook-1",
+        eventName: "preToolUse",
+        status: "running",
+        durationMs: null,
+        statusMessage: "Checking policy",
+        entries: [],
+      },
+    });
+    expect(state.hookRuns).toHaveLength(1);
+    expect(state.hookRuns[0].status).toBe("running");
+
+    state = applyServerNotification(state, "hook/completed", {
+      threadId: "thr-p3",
+      turnId: "turn-2",
+      run: {
+        id: "hook-1",
+        eventName: "preToolUse",
+        status: "completed",
+        durationMs: 42,
+        statusMessage: null,
+        entries: [{ kind: "stdout", text: "ok" }],
+      },
+    });
+    expect(state.hookRuns).toHaveLength(1);
+    expect(state.hookRuns[0].durationMs).toBe(42);
+    expect(state.hookRuns[0].outputSummary).toBe("ok");
+
+    state = applyServerNotification(state, "item/autoApprovalReview/started", {
+      threadId: "thr-p3",
+      turnId: "turn-2",
+      reviewId: "rev-1",
+      targetItemId: "cmd-1",
+      review: { status: "inProgress", riskLevel: "medium", rationale: null },
+      action: { type: "command", command: "npm test", cwd: "/repo" },
+    });
+    state = applyServerNotification(state, "autoApprovalReview/strictReviewRequired", {
+      threadId: "thr-p3",
+      turnId: "turn-2",
+      startedAtMs: 100,
+    });
+    expect(state.strictReviewRequired).toBe(true);
+    state = applyServerNotification(state, "item/autoApprovalReview/completed", {
+      threadId: "thr-p3",
+      turnId: "turn-2",
+      reviewId: "rev-1",
+      targetItemId: "cmd-1",
+      review: { status: "approved", riskLevel: "low", rationale: "Safe unit tests" },
+      action: { type: "command", command: "npm test", cwd: "/repo" },
+    });
+    expect(state.guardianReviews[0].status).toBe("approved");
+    expect(state.guardianReviews[0].actionLabel).toBe("npm test");
+
+    state = applyServerNotification(state, "thread/prediction/updated", {
+      threadId: "thr-p3",
+      sourceTurnId: "turn-2",
+      result: { type: "completed", text: "Run build and check bundle size" },
+    });
+    expect(state.prediction?.text).toBe("Run build and check bundle size");
+    state = dismissPrediction(state);
+    expect(state.prediction).toBeNull();
+
+    // Reconcile after reconnect preserves local queue, goal, and earlier paginated items
+    state = enqueueSubmission(state, {
+      id: "q-keep",
+      displayText: "Follow up",
+      input: [{ type: "text", text: "Follow up", text_elements: [] }],
+      createdAtMs: 1,
+    });
+    state = setThreadGoalState(state, {
+      threadId: "thr-p3",
+      objective: "Keep goal",
+      status: "active",
+      tokenBudget: 50000,
+      tokensUsed: 1000,
+      timeUsedSeconds: 5,
+      createdAt: 1,
+      updatedAt: 2,
+    });
+    state = reconcileHydratedThread(
+      state,
+      makeThread({
+        id: "thr-p3",
+        turns: [
+          {
+            id: "turn-2",
+            status: "completed",
+            error: null,
+            items: [
+              { type: "agentMessage", id: "msg-2", text: "Final reconciled answer" } as never,
+            ],
+          } as never,
+        ],
+      }),
+    );
+    expect(state.turnActive).toBe(false);
+    expect(state.queuedSubmissions.map((q) => q.id)).toEqual(["q-keep"]);
+    expect(state.goal?.objective).toBe("Keep goal");
+    expect(state.items.map((item) => item.id)).toEqual(["msg-1", "msg-2"]);
+  });
+
+  it("bounds runaway streaming command output and classifies context window overflow errors", () => {
+    const huge = "a".repeat(MAX_STREAMING_COMMAND_OUTPUT_CHARS + 5_000);
+    const bounded = appendBoundedOutput(huge, "TAIL_MARKER");
+    expect(bounded.length).toBeLessThanOrEqual(MAX_STREAMING_COMMAND_OUTPUT_CHARS);
+    expect(bounded).toContain("earlier output truncated");
+    expect(bounded.endsWith("TAIL_MARKER")).toBe(true);
+
+    expect(isContextOverflowError("CONTEXT_WINDOW_EXCEEDED: maximum context length reached")).toBe(true);
+    expect(isContextOverflowError("prompt is too long")).toBe(true);
+    expect(isContextOverflowError("permission denied")).toBe(false);
+
+    let state = hydrateThread(createInitialThreadState(1), 1, {
+      thread: makeThread({ id: "thr-overflow" }),
+    });
+    state = applyServerNotification(state, "turn/completed", {
+      threadId: "thr-overflow",
+      turn: { status: "failed", error: { message: "context_length_exceeded: 210k > 200k" } },
+    });
+    expect(state.contextOverflow?.message).toContain("context_length_exceeded");
+
+    state = applyServerNotification(state, "thread/compacted", {
+      threadId: "thr-overflow",
+      turnId: "t1",
+    });
+    expect(state.contextOverflow).toBeNull();
+
+    state = applyServerNotification(state, "error", {
+      threadId: "thr-overflow",
+      error: { message: "maximum context length exceeded" },
+    });
+    expect(state.contextOverflow).not.toBeNull();
+    state = dismissContextOverflow(state);
+    expect(state.contextOverflow).toBeNull();
   });
 });

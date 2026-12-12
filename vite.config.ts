@@ -34,7 +34,7 @@ export default defineConfig({
       output: {
         manualChunks: {
           "react-vendor": ["react", "react-dom", "react-router-dom"],
-          "markdown": ["react-markdown", "remark-gfm", "rehype-highlight", "highlight.js"],
+          "markdown": ["react-markdown", "remark-gfm", "rehype-highlight"],
         },
       },
     },

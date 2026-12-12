@@ -19,6 +19,13 @@ import {
 } from "lucide-react";
 import { useCodex } from "@/contexts/CodexContext";
 import { cn } from "@/lib/utils";
+import {
+  buildThreadForkTrees,
+  getDescendantIdsPostOrder,
+  isActiveWriterDeleteError,
+  isChildForkDeleteError,
+  type ThreadForkTreeNode,
+} from "@/lib/thread-tree";
 import type { Thread, ThreadSection } from "@/lib/types";
 import {
   ContextMenu,
@@ -70,8 +77,10 @@ export function SidebarSessions({ collapsed }: { collapsed: boolean }) {
     client,
     recentThreads,
     threadSections = [],
+    unreadThreadIds,
     threadsLoading,
     activeThreadId,
+    markThreadRead,
     upsertRecentThread,
     touchRecentThread,
     refreshRecentThreads,
@@ -86,16 +95,29 @@ export function SidebarSessions({ collapsed }: { collapsed: boolean }) {
   const [renameDraft, setRenameDraft] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<Thread | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [creatingSection, setCreatingSection] = useState(false);
   const [newSectionName, setNewSectionName] = useState("");
   const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({});
+  const [expandedForkRoots, setExpandedForkRoots] = useState<Record<string, boolean>>({});
   const renameInputRef = useRef<HTMLInputElement>(null);
   const newSectionInputRef = useRef<HTMLInputElement>(null);
 
   const urlThreadId = new URLSearchParams(search).get("thread");
   const currentThreadId = urlThreadId || activeThreadId;
-  const threads = recentThreads.slice(0, 12);
+  const threads = recentThreads;
   const loading = threadsLoading;
+
+  const deleteDescendantIds = useMemo(
+    () => (deleteTarget ? getDescendantIdsPostOrder(deleteTarget.id, threads) : []),
+    [deleteTarget, threads],
+  );
+
+  const closeDeleteDialog = useCallback(() => {
+    if (deleting) return;
+    setDeleteTarget(null);
+    setDeleteError(null);
+  }, [deleting]);
 
   useEffect(() => {
     if (renamingId && renameInputRef.current) {
@@ -111,7 +133,10 @@ export function SidebarSessions({ collapsed }: { collapsed: boolean }) {
   }, [creatingSection]);
 
   const handleNewChat = () => navigate("/chat", { state: { newChat: Date.now() } });
-  const handleResume = (threadId: string) => navigate(`/chat?thread=${threadId}`);
+  const handleResume = (threadId: string) => {
+    markThreadRead?.(threadId);
+    navigate(`/chat?thread=${threadId}`);
+  };
 
   const handleCreateSection = useCallback(async () => {
     const trimmed = newSectionName.trim();
@@ -126,22 +151,24 @@ export function SidebarSessions({ collapsed }: { collapsed: boolean }) {
   }, [newSectionName, createThreadSection]);
 
   const grouped = useMemo(() => {
-    const bySection = new Map<string, Thread[]>();
-    const unsectioned: Thread[] = [];
+    const bySection = new Map<string, ThreadForkTreeNode[]>();
+    const unsectioned: ThreadForkTreeNode[] = [];
     const knownSections = new Map<string, ThreadSection>();
     for (const sec of threadSections) {
       knownSections.set(sec.id, sec);
     }
-    for (const thread of threads) {
-      if (thread.section?.id) {
-        if (!knownSections.has(thread.section.id)) {
-          knownSections.set(thread.section.id, thread.section);
+    const allTrees = buildThreadForkTrees(threads).slice(0, 15);
+    for (const tree of allTrees) {
+      const sec = tree.root.section;
+      if (sec?.id) {
+        if (!knownSections.has(sec.id)) {
+          knownSections.set(sec.id, sec);
         }
-        const bucket = bySection.get(thread.section.id) ?? [];
-        bucket.push(thread);
-        bySection.set(thread.section.id, bucket);
+        const bucket = bySection.get(sec.id) ?? [];
+        bucket.push(tree);
+        bySection.set(sec.id, bucket);
       } else {
-        unsectioned.push(thread);
+        unsectioned.push(tree);
       }
     }
     const sectionList = Array.from(knownSections.values()).filter((sec) => {
@@ -203,23 +230,58 @@ export function SidebarSessions({ collapsed }: { collapsed: boolean }) {
     [client, currentThreadId, navigate, refreshRecentThreads],
   );
 
-  const handleConfirmDelete = useCallback(async () => {
-    if (!deleteTarget || deleting) return;
-    const targetId = deleteTarget.id;
-    setDeleting(true);
-    try {
-      await client.deleteThread(targetId);
-      await refreshRecentThreads();
-      if (currentThreadId === targetId) {
-        navigate("/chat", { state: { newChat: Date.now() } });
+  const handleConfirmDelete = useCallback(
+    async (cascadeChildren = false) => {
+      if (!deleteTarget || deleting) return;
+      const targetId = deleteTarget.id;
+      const idsToDelete = cascadeChildren
+        ? [...deleteDescendantIds, targetId]
+        : [targetId];
+      setDeleting(true);
+      setDeleteError(null);
+      try {
+        for (const id of idsToDelete) {
+          await client.deleteThread(id);
+        }
+        await refreshRecentThreads();
+        if (currentThreadId && idsToDelete.includes(currentThreadId)) {
+          navigate("/chat", { state: { newChat: Date.now() } });
+        }
+        setDeleteTarget(null);
+        setDeleteError(null);
+      } catch (err) {
+        const raw = err instanceof Error ? err.message : String(err);
+        setDeleteError(raw || "Failed to delete conversation.");
+        await refreshRecentThreads();
+      } finally {
+        setDeleting(false);
       }
+    },
+    [
+      client,
+      currentThreadId,
+      deleteDescendantIds,
+      deleteTarget,
+      deleting,
+      navigate,
+      refreshRecentThreads,
+    ],
+  );
+
+  const handleArchiveFromDeleteDialog = useCallback(async () => {
+    if (!deleteTarget || deleting) return;
+    const target = deleteTarget;
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      await handleArchiveThread(target);
       setDeleteTarget(null);
-    } catch {
-      // Keep dialog open on failure
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : String(err));
     } finally {
       setDeleting(false);
     }
-  }, [client, currentThreadId, deleteTarget, deleting, navigate, refreshRecentThreads]);
+  }, [deleteTarget, deleting, handleArchiveThread]);
 
   const openSessionContextMenu = useCallback(
     (e: MouseEvent<HTMLButtonElement>, thread: Thread) => {
@@ -301,7 +363,10 @@ export function SidebarSessions({ collapsed }: { collapsed: boolean }) {
           label: "Delete...",
           icon: <Trash2 className="h-3.5 w-3.5" />,
           danger: true,
-          onSelect: () => setDeleteTarget(thread),
+          onSelect: () => {
+            setDeleteError(null);
+            setDeleteTarget(thread);
+          },
         },
       ];
 
@@ -392,11 +457,23 @@ export function SidebarSessions({ collapsed }: { collapsed: boolean }) {
         )}
 
         {(() => {
-          const renderThreadRow = (thread: Thread) => {
+          const renderThreadRow = (
+            thread: Thread,
+            options?: {
+              isChild?: boolean;
+              depth?: number;
+              forkCount?: number;
+              forksExpanded?: boolean;
+              onToggleForks?: () => void;
+            },
+          ) => {
             const title = getThreadTitle(thread);
             const isActive = isOnChat && currentThreadId === thread.id;
             const isRunning = thread.status?.type === "active";
+            const isUnread = Boolean(!isActive && unreadThreadIds?.has(thread.id));
             const isRenaming = renamingId === thread.id;
+            const isChild = Boolean(options?.isChild);
+            const forkCount = options?.forkCount ?? 0;
             if (isRenaming) {
               return (
                 <div key={thread.id} className="px-1 py-0.5">
@@ -424,24 +501,98 @@ export function SidebarSessions({ collapsed }: { collapsed: boolean }) {
               );
             }
             return (
-              <button
+              <div
                 key={thread.id}
-                onClick={() => handleResume(thread.id)}
-                onContextMenu={(e) => openSessionContextMenu(e, thread)}
                 className={cn(
-                  "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors",
-                  isActive
-                    ? "bg-accent-dim text-accent"
-                    : "text-text-secondary hover:bg-bg-elevated hover:text-text-primary",
+                  "flex items-center gap-0.5",
+                  isChild && (options?.depth ?? 1) > 1 && "pl-2",
                 )}
-                title={`${title} (right-click for actions)`}
               >
-                {isRunning && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent pulse-dot" />}
-                <span className="min-w-0 flex-1 truncate">{title}</span>
-                <span className="shrink-0 text-[9px] text-text-tertiary">
-                  {timeAgoShort(thread.updatedAt)}
-                </span>
-              </button>
+                <button
+                  onClick={() => handleResume(thread.id)}
+                  onContextMenu={(e) => openSessionContextMenu(e, thread)}
+                  className={cn(
+                    "flex min-w-0 flex-1 items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-xs transition-colors",
+                    isActive
+                      ? "bg-accent-dim text-accent"
+                      : isUnread
+                        ? "font-medium text-text-primary hover:bg-bg-elevated"
+                        : "text-text-secondary hover:bg-bg-elevated hover:text-text-primary",
+                  )}
+                  title={`${title} (${thread.id.slice(0, 8)} · right-click for actions)`}
+                >
+                  {isRunning && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent pulse-dot" />}
+                  {!isRunning && isUnread && (
+                    <span
+                      className="h-1.5 w-1.5 shrink-0 rounded-full bg-info"
+                      aria-label="Unread activity"
+                      title="Unread activity"
+                    />
+                  )}
+                  {isChild && <GitFork className="h-3 w-3 shrink-0 text-text-tertiary/80" />}
+                  <span className="min-w-0 flex-1 truncate">{title}</span>
+                  <span className="shrink-0 text-[9px] text-text-tertiary">
+                    {timeAgoShort(thread.updatedAt)}
+                  </span>
+                </button>
+                {forkCount > 0 && options?.onToggleForks && (
+                  <button
+                    type="button"
+                    onClick={options.onToggleForks}
+                    aria-expanded={Boolean(options.forksExpanded)}
+                    aria-label={`${options.forksExpanded ? "Collapse" : "Expand"} ${forkCount} child forks`}
+                    title={`${options.forksExpanded ? "Hide" : "Show"} ${forkCount} child fork${forkCount === 1 ? "" : "s"}`}
+                    className={cn(
+                      "flex shrink-0 items-center gap-0.5 rounded px-1 py-1 text-[10px] font-mono transition-colors",
+                      options.forksExpanded
+                        ? "bg-accent/15 text-accent"
+                        : "text-text-tertiary hover:bg-bg-elevated hover:text-text-primary",
+                    )}
+                  >
+                    <ChevronRight
+                      className={cn(
+                        "h-2.5 w-2.5 transition-transform",
+                        options.forksExpanded && "rotate-90",
+                      )}
+                    />
+                    <GitFork className="h-2.5 w-2.5" />
+                    <span>{forkCount}</span>
+                  </button>
+                )}
+              </div>
+            );
+          };
+
+          const renderThreadTree = (tree: ThreadForkTreeNode) => {
+            const hasActiveChild = tree.forks.some((entry) => entry.thread.id === currentThreadId);
+            const explicit = expandedForkRoots[tree.root.id];
+            const isExpanded = explicit !== undefined ? explicit : hasActiveChild;
+
+            return (
+              <div key={tree.root.id} className="space-y-0.5">
+                {renderThreadRow(tree.root, {
+                  forkCount: tree.forks.length,
+                  forksExpanded: isExpanded,
+                  onToggleForks: () =>
+                    setExpandedForkRoots((prev) => ({
+                      ...prev,
+                      [tree.root.id]: !isExpanded,
+                    })),
+                })}
+                {tree.forks.length > 0 && isExpanded && (
+                  <div
+                    className="ml-2.5 space-y-0.5 border-l border-border-subtle/80 pl-1.5"
+                    aria-label={`Child forks of ${getThreadTitle(tree.root)}`}
+                  >
+                    {tree.forks.map((entry) =>
+                      renderThreadRow(entry.thread, {
+                        isChild: true,
+                        depth: entry.depth,
+                      }),
+                    )}
+                  </div>
+                )}
+              </div>
             );
           };
 
@@ -492,7 +643,7 @@ export function SidebarSessions({ collapsed }: { collapsed: boolean }) {
                     {!isCollapsed && (
                       <div className="space-y-0.5">
                         {secThreads.length > 0 ? (
-                          secThreads.map(renderThreadRow)
+                          secThreads.map(renderThreadTree)
                         ) : (
                           <div className="px-3 py-1 text-[10px] text-text-tertiary/70">
                             Right-click a chat to move here
@@ -511,7 +662,7 @@ export function SidebarSessions({ collapsed }: { collapsed: boolean }) {
                       Recent
                     </div>
                   )}
-                  {grouped.unsectioned.map(renderThreadRow)}
+                  {grouped.unsectioned.map(renderThreadTree)}
                 </div>
               )}
             </>
@@ -538,7 +689,7 @@ export function SidebarSessions({ collapsed }: { collapsed: boolean }) {
         <div className="fixed inset-0 z-50 flex items-center justify-center">
           <div
             className="absolute inset-0 bg-bg-overlay"
-            onClick={() => !deleting && setDeleteTarget(null)}
+            onClick={closeDeleteDialog}
           />
           <div
             role="dialog"
@@ -557,26 +708,83 @@ export function SidebarSessions({ collapsed }: { collapsed: boolean }) {
                 </p>
               </div>
             </div>
-            <div className="mt-4 flex justify-end gap-2">
+
+            {deleteDescendantIds.length > 0 && (
+              <div className="mt-3 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-warning">
+                该会话包含 <strong className="font-mono">{deleteDescendantIds.length}</strong> 个子 Fork 分支。需按「子 → 父」顺序先删子分支，或改用归档（Archive）隐藏。
+              </div>
+            )}
+
+            {deleteError && (
+              <div
+                role="alert"
+                className="mt-3 space-y-1 rounded-md border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger"
+              >
+                <div className="font-medium">删除失败</div>
+                <div className="break-words font-mono text-[11px] opacity-90">{deleteError}</div>
+                {isChildForkDeleteError(deleteError) && (
+                  <div className="text-[11px] text-warning">
+                    提示：该会话存在子 Fork 分支，请先删除子分支或改用「归档」。
+                  </div>
+                )}
+                {isActiveWriterDeleteError(deleteError) && (
+                  <div className="text-[11px] text-warning">
+                    提示：该会话正被另一个 Codex 终端/桌面端或标签页占用写入，请先关闭占用窗口后再删除，或先点「Archive」归档隐藏。
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="mt-4 flex flex-wrap justify-end gap-2">
               <button
                 type="button"
                 disabled={deleting}
-                onClick={() => setDeleteTarget(null)}
+                onClick={closeDeleteDialog}
                 className="rounded-md bg-bg-elevated px-3 py-1.5 text-xs text-text-secondary hover:text-text-primary"
               >
                 Cancel
               </button>
-              <button
-                type="button"
-                disabled={deleting}
-                onClick={() => {
-                  void handleConfirmDelete();
-                }}
-                className="flex items-center gap-1.5 rounded-md bg-danger/20 px-3 py-1.5 text-xs text-danger hover:bg-danger/30 disabled:opacity-50"
-              >
-                {deleting && <Loader2 className="h-3 w-3 animate-spin" />}
-                {deleting ? "Deleting..." : "Delete"}
-              </button>
+              {(deleteDescendantIds.length > 0 ||
+                (deleteError &&
+                  (isChildForkDeleteError(deleteError) ||
+                    isActiveWriterDeleteError(deleteError)))) && (
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onClick={() => {
+                    void handleArchiveFromDeleteDialog();
+                  }}
+                  className="flex items-center gap-1.5 rounded-md bg-bg-elevated px-3 py-1.5 text-xs text-text-primary hover:bg-accent/15 hover:text-accent disabled:opacity-50"
+                >
+                  <Archive className="h-3 w-3" />
+                  Archive
+                </button>
+              )}
+              {deleteDescendantIds.length > 0 ? (
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onClick={() => {
+                    void handleConfirmDelete(true);
+                  }}
+                  className="flex items-center gap-1.5 rounded-md bg-danger/20 px-3 py-1.5 text-xs text-danger hover:bg-danger/30 disabled:opacity-50"
+                >
+                  {deleting && <Loader2 className="h-3 w-3 animate-spin" />}
+                  {deleting ? "Deleting..." : `Delete tree (${deleteDescendantIds.length + 1})`}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onClick={() => {
+                    void handleConfirmDelete(false);
+                  }}
+                  className="flex items-center gap-1.5 rounded-md bg-danger/20 px-3 py-1.5 text-xs text-danger hover:bg-danger/30 disabled:opacity-50"
+                >
+                  {deleting && <Loader2 className="h-3 w-3 animate-spin" />}
+                  {deleting ? "Deleting..." : "Delete"}
+                </button>
+              )}
             </div>
           </div>
         </div>

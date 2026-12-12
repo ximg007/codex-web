@@ -442,6 +442,76 @@ describe("CodexClient", () => {
       expect(req.params).toEqual({ threadId: "thread-1", command: "pwd", timeoutMs: 5000 });
       mockWs!._message(JSON.stringify({ jsonrpc: "2.0", id: req.id, result: {} }));
       await shellPromise;
+
+      const turnsPromise = client.listThreadTurns("thread-1", { cursor: "cur-1", limit: 15 });
+      req = lastSent();
+      expect(req.method).toBe("thread/turns/list");
+      expect(req.params).toEqual({
+        threadId: "thread-1",
+        cursor: "cur-1",
+        limit: 15,
+        sortDirection: "desc",
+        itemsView: "full",
+      });
+      mockWs!._message(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: req.id,
+          result: { data: [], nextCursor: null, backwardsCursor: null },
+        }),
+      );
+      await turnsPromise;
+
+      const diffPromise = client.gitDiffToRemote("/repo");
+      req = lastSent();
+      expect(req.method).toBe("gitDiffToRemote");
+      expect(req.params).toEqual({ cwd: "/repo" });
+      mockWs!._message(
+        JSON.stringify({ jsonrpc: "2.0", id: req.id, result: { sha: "abc1234", diff: "" } }),
+      );
+      await expect(diffPromise).resolves.toEqual({ sha: "abc1234", diff: "" });
+
+      const summaryPromise = client.getConversationSummary("thread-1");
+      req = lastSent();
+      expect(req.method).toBe("getConversationSummary");
+      expect(req.params).toEqual({ conversationId: "thread-1" });
+      mockWs!._message(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: req.id,
+          result: { summary: { conversationId: "thread-1", preview: "Hi", cliVersion: "0.177" } },
+        }),
+      );
+      await summaryPromise;
+    });
+
+    it("negotiates experimentalApi + optOutNotificationMethods and closes stale sockets on failed liveness probe", async () => {
+      const client = new CodexClient("ws://test:1234/ws");
+      const connectPromise = client.connect();
+      mockWs!._open();
+      const initReq = JSON.parse(mockWs!.send.mock.calls[0][0]);
+      expect(initReq.method).toBe("initialize");
+      expect(initReq.params.capabilities).toEqual({
+        experimentalApi: true,
+        requestAttestation: false,
+        optOutNotificationMethods: [
+          "rawResponseItem/completed",
+          "rawResponse/completed",
+          "hook/started",
+          "hook/completed",
+        ],
+      });
+      completeHandshake();
+      await connectPromise;
+
+      const probePromise = client.verifyAliveOrReconnect();
+      const probeReq = JSON.parse(mockWs!.send.mock.calls[mockWs!.send.mock.calls.length - 1][0]);
+      expect(probeReq.method).toBe("thread/loaded/list");
+      mockWs!._message(
+        JSON.stringify({ jsonrpc: "2.0", id: probeReq.id, error: { code: -32000, message: "stale" } }),
+      );
+      await expect(probePromise).resolves.toBe(false);
+      expect(mockWs!.close).toHaveBeenCalled();
     });
   });
 });

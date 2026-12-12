@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { lazy, Suspense, useState, useEffect } from "react";
 import { Routes, Route, NavLink, useLocation } from "react-router-dom";
 import {
   MessageSquare,
@@ -16,9 +16,10 @@ import type { ConnectionState } from "@/lib/codex-client";
 import ErrorBoundary from "@/components/ErrorBoundary";
 import { SidebarSessions } from "@/components/SidebarSessions";
 import ChatPage from "@/pages/ChatPage";
-import SessionsPage from "@/pages/SessionsPage";
-import ToolsPage from "@/pages/ToolsPage";
-import ConfigPage from "@/pages/ConfigPage";
+
+const SessionsPage = lazy(() => import("@/pages/SessionsPage"));
+const ToolsPage = lazy(() => import("@/pages/ToolsPage"));
+const ConfigPage = lazy(() => import("@/pages/ConfigPage"));
 
 const SIDEBAR_COLLAPSED_KEY = "codex-sidebar-collapsed";
 
@@ -266,19 +267,29 @@ function Sidebar() {
   );
 }
 
+function RouteFallback() {
+  return (
+    <div className="flex flex-1 items-center justify-center text-xs text-text-tertiary">
+      Loading...
+    </div>
+  );
+}
+
 function AppShell() {
   return (
     <div className="flex h-dvh overflow-hidden bg-bg-base text-text-primary">
       <Sidebar />
       <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        <Routes>
-          <Route path="/" element={<ErrorBoundary><ChatPage /></ErrorBoundary>} />
-          <Route path="/chat" element={<ErrorBoundary><ChatPage /></ErrorBoundary>} />
-          <Route path="/sessions" element={<ErrorBoundary><SessionsPage /></ErrorBoundary>} />
-          <Route path="/tools" element={<ErrorBoundary><ToolsPage /></ErrorBoundary>} />
-          <Route path="/config" element={<ErrorBoundary><ConfigPage /></ErrorBoundary>} />
-          <Route path="*" element={<ErrorBoundary><ChatPage /></ErrorBoundary>} />
-        </Routes>
+        <Suspense fallback={<RouteFallback />}>
+          <Routes>
+            <Route path="/" element={<ErrorBoundary><ChatPage /></ErrorBoundary>} />
+            <Route path="/chat" element={<ErrorBoundary><ChatPage /></ErrorBoundary>} />
+            <Route path="/sessions" element={<ErrorBoundary><SessionsPage /></ErrorBoundary>} />
+            <Route path="/tools" element={<ErrorBoundary><ToolsPage /></ErrorBoundary>} />
+            <Route path="/config" element={<ErrorBoundary><ConfigPage /></ErrorBoundary>} />
+            <Route path="*" element={<ErrorBoundary><ChatPage /></ErrorBoundary>} />
+          </Routes>
+        </Suspense>
       </main>
     </div>
   );

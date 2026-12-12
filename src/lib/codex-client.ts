@@ -13,6 +13,8 @@ import type {
   ConfigReadResponse,
   FuzzyFileSearchResponse,
   GetAccountRateLimitsResponse,
+  GetConversationSummaryResponse,
+  GitDiffToRemoteResponse,
   InitializeResponse,
   ListMcpServerStatusResponse,
   ModelListResponse,
@@ -26,6 +28,7 @@ import type {
   ServerRequestEnvelope,
   SkillsConfigWriteParams,
   SkillsListResponse,
+  SortDirection,
   ThreadForkResponse,
   ThreadGoalClearResponse,
   ThreadGoalGetResponse,
@@ -42,6 +45,8 @@ import type {
   ThreadSectionListResponse,
   ThreadStartParams,
   ThreadStartResponse,
+  ThreadTurnsListResponse,
+  TurnItemsView,
   TurnStartResponse,
   TurnSteerResponse,
   UserInput,
@@ -62,6 +67,14 @@ interface PendingRequest {
 
 const REQUEST_TIMEOUT_MS = 30_000;
 const CONNECTING_TIMEOUT_MS = 8_000;
+const LIVENESS_PROBE_TIMEOUT_MS = 4_000;
+
+const OPT_OUT_NOTIFICATIONS = [
+  "rawResponseItem/completed",
+  "rawResponse/completed",
+  "hook/started",
+  "hook/completed",
+];
 
 export class CodexClient {
   private ws: WebSocket | null = null;
@@ -177,7 +190,11 @@ export class CodexClient {
       try {
         const info = await this.request<InitializeResponse>("initialize", {
           clientInfo: { name: "codex-web", version: "0.1.0" },
-          capabilities: null,
+          capabilities: {
+            experimentalApi: true,
+            requestAttestation: false,
+            optOutNotificationMethods: OPT_OUT_NOTIFICATIONS,
+          },
         });
         this.notify("initialized", {});
         this.initInfo = info;
@@ -241,7 +258,11 @@ export class CodexClient {
     }
   }
 
-  request<T = unknown>(method: string, params: unknown = {}): Promise<T> {
+  request<T = unknown>(
+    method: string,
+    params: unknown = {},
+    timeoutMs: number = REQUEST_TIMEOUT_MS,
+  ): Promise<T> {
     return new Promise((resolve, reject) => {
       if (!this.ws || this.state !== "open") {
         reject(new Error("Not connected"));
@@ -259,11 +280,32 @@ export class CodexClient {
       const timeout = setTimeout(() => {
         this.pending.delete(id);
         reject(new Error(`Request timed out: ${method}`));
-      }, REQUEST_TIMEOUT_MS);
+      }, timeoutMs);
 
       this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject, timeout });
       this.ws.send(JSON.stringify(req));
     });
+  }
+
+  async verifyAliveOrReconnect(): Promise<boolean> {
+    if (this.intentionalDisconnect) return false;
+    if (!this.ws || this.state !== "open") {
+      this.connect().catch(() => {});
+      return false;
+    }
+    try {
+      await this.request("thread/loaded/list", {}, LIVENESS_PROBE_TIMEOUT_MS);
+      return true;
+    } catch {
+      if (this.ws && !this.intentionalDisconnect) {
+        try {
+          this.ws.close();
+        } catch {
+          // Ignore close errors on stale socket
+        }
+      }
+      return false;
+    }
   }
 
   respondToServer(id: RequestId, result: unknown): void {
@@ -382,10 +424,10 @@ export class CodexClient {
     });
   }
 
-  async readThread(threadId: string): Promise<ThreadReadResponse> {
+  async readThread(threadId: string, includeTurns = true): Promise<ThreadReadResponse> {
     return this.request<ThreadReadResponse>("thread/read", {
       threadId,
-      includeTurns: true,
+      includeTurns,
     });
   }
 
@@ -452,7 +494,12 @@ export class CodexClient {
     await this.request("thread/name/set", { threadId, name });
   }
 
+  async unsubscribeThread(threadId: string): Promise<void> {
+    await this.request("thread/unsubscribe", { threadId });
+  }
+
   async deleteThread(threadId: string): Promise<void> {
+    await this.unsubscribeThread(threadId).catch(() => {});
     await this.request("thread/delete", { threadId });
   }
 
@@ -576,6 +623,34 @@ export class CodexClient {
     timeoutMs: number | null = null,
   ): Promise<unknown> {
     return this.request("thread/shellCommand", { threadId, command, timeoutMs });
+  }
+
+  async listThreadTurns(
+    threadId: string,
+    options: {
+      cursor?: string | null;
+      limit?: number | null;
+      sortDirection?: SortDirection | null;
+      itemsView?: TurnItemsView | null;
+    } = {},
+  ): Promise<ThreadTurnsListResponse> {
+    return this.request<ThreadTurnsListResponse>("thread/turns/list", {
+      threadId,
+      cursor: options.cursor ?? null,
+      limit: options.limit ?? 20,
+      sortDirection: options.sortDirection ?? "desc",
+      itemsView: options.itemsView ?? "full",
+    });
+  }
+
+  async gitDiffToRemote(cwd: string): Promise<GitDiffToRemoteResponse> {
+    return this.request<GitDiffToRemoteResponse>("gitDiffToRemote", { cwd });
+  }
+
+  async getConversationSummary(conversationId: string): Promise<GetConversationSummaryResponse> {
+    return this.request<GetConversationSummaryResponse>("getConversationSummary", {
+      conversationId,
+    });
   }
 
   async readAccountRateLimits(): Promise<GetAccountRateLimitsResponse> {

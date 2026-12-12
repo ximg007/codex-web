@@ -75,10 +75,22 @@ describe("Live codex app-server wire contract", () => {
 
     const initResp = await rpc<{ userAgent: string; codexHome: string }>("initialize", {
       clientInfo: { name: "codex-web-wire-test", version: "0.2.0" },
-      capabilities: null,
+      capabilities: {
+        experimentalApi: true,
+        requestAttestation: false,
+        optOutNotificationMethods: [
+          "rawResponseItem/completed",
+          "rawResponse/completed",
+          "hook/started",
+          "hook/completed",
+        ],
+      },
     });
     expect(initResp.userAgent).toBeTruthy();
     ws.send(JSON.stringify({ jsonrpc: "2.0", method: "initialized", params: {} }));
+
+    const loadedResp = await rpc<{ data: string[] }>("thread/loaded/list", {});
+    expect(Array.isArray(loadedResp.data)).toBe(true);
 
     const modelsResp = await rpc<{ data: Array<{ id: string; model: string }> }>("model/list", {
       includeHidden: false,
@@ -158,6 +170,29 @@ describe("Live codex app-server wire contract", () => {
         command: "echo wire-shell-ok",
         timeoutMs: 5000,
       });
+
+      const turnsResp = await rpc<{ data: unknown[]; nextCursor: string | null }>(
+        "thread/turns/list",
+        {
+          threadId: persistedId,
+          cursor: null,
+          limit: 10,
+          sortDirection: "desc",
+          itemsView: "summary",
+        },
+      );
+      expect(Array.isArray(turnsResp.data)).toBe(true);
+
+      const remoteDiffResp = await rpc<{ sha: string; diff: string }>("gitDiffToRemote", {
+        cwd: process.cwd(),
+      }).catch((err) => ({ error: String(err) }));
+      expect(remoteDiffResp).toBeTruthy();
+
+      const summaryResp = await rpc<{ summary: { conversationId: string } }>(
+        "getConversationSummary",
+        { conversationId: persistedId },
+      ).catch((err) => ({ error: String(err) }));
+      expect(summaryResp).toBeTruthy();
     } finally {
       await rpc("thread/delete", { threadId: persistedId }).catch(() => {});
     }

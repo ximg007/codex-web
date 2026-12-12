@@ -40,8 +40,11 @@ interface CodexContextValue {
   rateLimits: GetAccountRateLimitsResponse | null;
   recentThreads: Thread[];
   threadSections: ThreadSection[];
+  unreadThreadIds: Set<string>;
+  reconnectEpoch: number;
   activeThreadId: string | null;
   setActiveThreadId: (threadId: string | null) => void;
+  markThreadRead: (threadId: string) => void;
   threadsLoading: boolean;
   refreshConfig: () => Promise<void>;
   refreshModels: () => Promise<void>;
@@ -88,12 +91,39 @@ export function CodexProvider({ children }: { children: ReactNode }) {
   const [rateLimits, setRateLimits] = useState<GetAccountRateLimitsResponse | null>(null);
   const [recentThreads, setRecentThreads] = useState<Thread[]>([]);
   const [threadSections, setThreadSections] = useState<ThreadSection[]>([]);
-  const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
+  const [unreadThreadIds, setUnreadThreadIds] = useState<Set<string>>(() => new Set());
+  const [reconnectEpoch, setReconnectEpoch] = useState(0);
+  const [activeThreadId, setActiveThreadIdState] = useState<string | null>(null);
   const [threadsLoading, setThreadsLoading] = useState(false);
   const refreshDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const localThreadsRef = useRef<Map<string, Thread>>(new Map());
+  const forkParentCacheRef = useRef<Map<string, string | null>>(new Map());
+  const forkProbeInFlightRef = useRef<Set<string>>(new Set());
   const threadSectionsRef = useRef<ThreadSection[]>([]);
   threadSectionsRef.current = threadSections;
+  const activeThreadIdRef = useRef<string | null>(null);
+  activeThreadIdRef.current = activeThreadId;
+  const initializedOnceRef = useRef(false);
+
+  const markThreadRead = useCallback((threadId: string) => {
+    if (!threadId) return;
+    setUnreadThreadIds((prev) => {
+      if (!prev.has(threadId)) return prev;
+      const next = new Set(prev);
+      next.delete(threadId);
+      return next;
+    });
+  }, []);
+
+  const setActiveThreadId = useCallback(
+    (threadId: string | null) => {
+      setActiveThreadIdState(threadId);
+      if (threadId) {
+        markThreadRead(threadId);
+      }
+    },
+    [markThreadRead],
+  );
 
   const refreshConfig = useCallback(async () => {
     try {
@@ -174,12 +204,73 @@ export function CodexProvider({ children }: { children: ReactNode }) {
   const refreshRecentThreads = useCallback(async () => {
     setThreadsLoading(true);
     try {
-      const resp = await client.listThreads(20, null, {
+      const resp = await client.listThreads(30, null, {
         archived: false,
         sortKey: "updated_at",
       });
-      const merged = mergeRecentThreads(resp?.data ?? [], localThreadsRef.current, 12);
+      const serverData = resp?.data ?? [];
+      const serverIds = new Set(serverData.map((entry) => entry.id));
+      for (const [tid, entry] of localThreadsRef.current.entries()) {
+        if (
+          !serverIds.has(tid) &&
+          tid !== activeThreadIdRef.current &&
+          !entry.name?.trim() &&
+          !entry.preview?.trim()
+        ) {
+          localThreadsRef.current.delete(tid);
+        }
+      }
+      const merged = mergeRecentThreads(serverData, localThreadsRef.current, 30).map((entry) => {
+        if (entry.forkedFromId) {
+          forkParentCacheRef.current.set(entry.id, entry.forkedFromId);
+          return entry;
+        }
+        const cachedParent = forkParentCacheRef.current.get(entry.id);
+        return cachedParent !== undefined ? { ...entry, forkedFromId: cachedParent } : entry;
+      });
       setRecentThreads(merged);
+
+      // `thread/list` returns `forkedFromId: null` on persisted threads; hydrate once via lightweight `thread/read(includeTurns: false)`
+      const toProbe = merged.filter(
+        (entry) =>
+          entry.forkedFromId === null &&
+          !forkParentCacheRef.current.has(entry.id) &&
+          !forkProbeInFlightRef.current.has(entry.id) &&
+          serverIds.has(entry.id),
+      );
+      if (toProbe.length > 0) {
+        for (const entry of toProbe) {
+          forkProbeInFlightRef.current.add(entry.id);
+        }
+        void Promise.allSettled(
+          toProbe.map(async (entry) => {
+            try {
+              const detail = await client.readThread(entry.id, false);
+              const parentId = detail?.thread?.forkedFromId ?? null;
+              forkParentCacheRef.current.set(entry.id, parentId);
+              return { id: entry.id, forkedFromId: parentId };
+            } finally {
+              forkProbeInFlightRef.current.delete(entry.id);
+            }
+          }),
+        ).then((results) => {
+          const updates = new Map<string, string | null>();
+          for (const res of results) {
+            if (res.status === "fulfilled" && res.value.forkedFromId) {
+              updates.set(res.value.id, res.value.forkedFromId);
+            }
+          }
+          if (updates.size > 0) {
+            setRecentThreads((prev) =>
+              prev.map((item) =>
+                updates.has(item.id)
+                  ? { ...item, forkedFromId: updates.get(item.id) ?? null }
+                  : item,
+              ),
+            );
+          }
+        });
+      }
     } catch {
       // Ignore transient sidebar fetch errors
     } finally {
@@ -247,15 +338,19 @@ export function CodexProvider({ children }: { children: ReactNode }) {
 
   const upsertRecentThread = useCallback((thread: Thread) => {
     if (!thread?.id) return;
+    if (thread.forkedFromId) {
+      forkParentCacheRef.current.set(thread.id, thread.forkedFromId);
+    }
     const existing = localThreadsRef.current.get(thread.id);
     localThreadsRef.current.set(thread.id, {
       ...existing,
       ...thread,
       name: thread.name || existing?.name || null,
       preview: thread.preview || existing?.preview || "",
+      forkedFromId: thread.forkedFromId ?? existing?.forkedFromId ?? null,
       updatedAt: Math.max(thread.updatedAt, existing?.updatedAt ?? 0),
     });
-    setRecentThreads((prev) => upsertThreadInList(prev, thread, 12));
+    setRecentThreads((prev) => upsertThreadInList(prev, thread, 30));
   }, []);
 
   const touchRecentThread = useCallback(
@@ -291,6 +386,11 @@ export function CodexProvider({ children }: { children: ReactNode }) {
       setServerInfo(info);
       setInitialized(isReady);
       if (isReady) {
+        if (initializedOnceRef.current) {
+          setReconnectEpoch((epoch) => epoch + 1);
+        } else {
+          initializedOnceRef.current = true;
+        }
         refreshConfig();
         refreshModels();
         refreshSkills();
@@ -315,6 +415,24 @@ export function CodexProvider({ children }: { children: ReactNode }) {
         const nextName = typeof payload.threadName === "string" ? payload.threadName : null;
         if (targetId && nextName !== null) {
           touchRecentThread(targetId, { name: nextName });
+        }
+      } else if (method === "thread/readState/changed") {
+        const targetId = typeof payload.threadId === "string" ? payload.threadId : null;
+        const readState = payload.readState as { firstUnread?: unknown } | undefined;
+        if (targetId && readState) {
+          const hasUnread = readState.firstUnread !== null && readState.firstUnread !== undefined;
+          setUnreadThreadIds((prev) => {
+            if (hasUnread && targetId !== activeThreadIdRef.current) {
+              if (prev.has(targetId)) return prev;
+              const next = new Set(prev);
+              next.add(targetId);
+              return next;
+            }
+            if (!prev.has(targetId)) return prev;
+            const next = new Set(prev);
+            next.delete(targetId);
+            return next;
+          });
         }
       } else if (method === "thread/section/changed") {
         const targetId = typeof payload.threadId === "string" ? payload.threadId : null;
@@ -410,6 +528,29 @@ export function CodexProvider({ children }: { children: ReactNode }) {
     upsertRecentThread,
   ]);
 
+  useEffect(() => {
+    let hiddenAtMs: number | null = null;
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") {
+        hiddenAtMs = Date.now();
+        return;
+      }
+      if (hiddenAtMs !== null && Date.now() - hiddenAtMs >= 30_000) {
+        void client.verifyAliveOrReconnect();
+      }
+      hiddenAtMs = null;
+    };
+    const onOnline = () => {
+      void client.verifyAliveOrReconnect();
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("online", onOnline);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("online", onOnline);
+    };
+  }, [client]);
+
   return (
     <CodexContext.Provider
       value={{
@@ -425,8 +566,11 @@ export function CodexProvider({ children }: { children: ReactNode }) {
         rateLimits,
         recentThreads,
         threadSections,
+        unreadThreadIds,
+        reconnectEpoch,
         activeThreadId,
         setActiveThreadId,
+        markThreadRead,
         threadsLoading,
         refreshConfig,
         refreshModels,

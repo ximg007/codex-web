@@ -3,6 +3,7 @@ import {
   applyServerNotification,
   createInitialThreadState,
   hydrateThread,
+  reconcileHydratedThread,
 } from "./thread-reducer";
 import type { Thread } from "./types";
 
@@ -74,6 +75,56 @@ describe("High-cardinality streaming stress benchmark (1,500 deltas)", () => {
     expect(state.streamingCommandOutput["cmd-1"].split("\n").length).toBe(501);
     expect(state.streamingMessages["msg-1"]).toContain("tok0 ");
     expect(state.streamingMessages["msg-1"]).toContain("tok499 ");
+    expect(elapsedMs).toBeLessThan(250);
+  });
+
+  it("keeps 240-item thread streaming deltas + reconnect reconciliation well within budget", () => {
+    const seedItems = Array.from({ length: 240 }, (_, idx) => ({
+      type: "agentMessage" as const,
+      id: `hist-${idx}`,
+      text: `Historical message ${idx}`,
+    }));
+    let state = hydrateThread(createInitialThreadState(1), 1, {
+      thread: {
+        id: "long-thread",
+        name: "Long",
+        preview: "",
+        ephemeral: false,
+        turns: [{ id: "turn-hist", status: "completed", error: null, items: seedItems }],
+      } as unknown as Thread,
+    });
+    state = applyServerNotification(state, "item/started", {
+      threadId: "long-thread",
+      turnId: "turn-live",
+      item: { type: "agentMessage", id: "live-msg", text: "" },
+    });
+
+    const startedMs = performance.now();
+    for (let idx = 0; idx < 1000; idx += 1) {
+      state = applyServerNotification(state, "item/agentMessage/delta", {
+        threadId: "long-thread",
+        itemId: "live-msg",
+        delta: "x",
+      });
+    }
+    state = reconcileHydratedThread(state, {
+      id: "long-thread",
+      name: "Long",
+      preview: "",
+      ephemeral: false,
+      turns: [
+        {
+          id: "turn-hist",
+          status: "completed",
+          error: null,
+          items: [...seedItems, { type: "agentMessage", id: "live-msg", text: "done" }],
+        },
+      ],
+    } as unknown as Thread);
+    const elapsedMs = performance.now() - startedMs;
+
+    expect(state.items).toHaveLength(241);
+    expect(state.turnActive).toBe(false);
     expect(elapsedMs).toBeLessThan(250);
   });
 });

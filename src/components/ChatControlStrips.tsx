@@ -14,9 +14,19 @@ import {
   ChevronUp,
   ChevronDown,
   Loader2,
+  Shield,
+  Webhook,
+  Sparkles,
+  CheckCircle2,
+  XCircle,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import type { QueuedPrompt } from "@/lib/thread-reducer";
+import type {
+  GuardianReviewView,
+  HookRunView,
+  QueuedPrompt,
+  ThreadPredictionState,
+} from "@/lib/thread-reducer";
 import type { ThreadGoal, ThreadGoalStatus } from "@/lib/types";
 
 function formatCompact(value: number): string {
@@ -477,6 +487,258 @@ export function ThreadSearchBar({
           aria-label="Close search"
         >
           <X className="h-3.5 w-3.5" />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// ── P3-2: Hook Execution & Guardian Auto-Review Telemetry Strip ──────
+
+export function TurnTelemetryStrip({
+  hookRuns,
+  guardianReviews,
+  strictReviewRequired,
+}: {
+  hookRuns: HookRunView[];
+  guardianReviews: GuardianReviewView[];
+  strictReviewRequired: boolean;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  if (hookRuns.length === 0 && guardianReviews.length === 0 && !strictReviewRequired) {
+    return null;
+  }
+
+  const runningHooks = hookRuns.filter((h) => h.status === "running").length;
+  const failedHooks = hookRuns.filter((h) => h.status === "failed" || h.status === "blocked").length;
+  const activeReviews = guardianReviews.filter((r) => r.status === "inProgress").length;
+  const deniedReviews = guardianReviews.filter((r) => r.status === "denied").length;
+
+  return (
+    <div
+      role="status"
+      aria-label="Execution telemetry"
+      className="border-b border-border-subtle bg-bg-surface/60 px-4 py-1.5 text-xs"
+    >
+      <div className="mx-auto max-w-3xl space-y-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {strictReviewRequired && (
+              <span className="inline-flex items-center gap-1 rounded bg-warning/15 px-1.5 py-0.5 text-[10px] font-medium text-warning">
+                <Shield className="h-3 w-3" />
+                Strict Guardian Review
+              </span>
+            )}
+            {hookRuns.length > 0 && (
+              <span
+                className={cn(
+                  "inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-mono",
+                  failedHooks > 0
+                    ? "bg-danger/15 text-danger"
+                    : runningHooks > 0
+                      ? "bg-accent/15 text-accent"
+                      : "bg-bg-elevated text-text-secondary",
+                )}
+              >
+                {runningHooks > 0 ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <Webhook className="h-3 w-3" />
+                )}
+                Hooks: {hookRuns.length}
+                {runningHooks > 0 ? ` (${runningHooks} running)` : ""}
+                {failedHooks > 0 ? ` · ${failedHooks} failed` : ""}
+              </span>
+            )}
+            {guardianReviews.length > 0 && (
+              <span
+                className={cn(
+                  "inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-mono",
+                  deniedReviews > 0
+                    ? "bg-danger/15 text-danger"
+                    : activeReviews > 0
+                      ? "bg-info/15 text-info"
+                      : "bg-success/15 text-success",
+                )}
+              >
+                {activeReviews > 0 ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <Shield className="h-3 w-3" />
+                )}
+                Guardian: {guardianReviews.length}
+                {activeReviews > 0 ? ` (${activeReviews} reviewing)` : ""}
+                {deniedReviews > 0 ? ` · ${deniedReviews} denied` : ""}
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => setExpanded((prev) => !prev)}
+            className="text-[10px] text-text-tertiary hover:text-text-primary"
+          >
+            {expanded ? "Hide details" : "Details"}
+          </button>
+        </div>
+
+        {expanded && (
+          <div className="space-y-1 border-t border-border-subtle/70 pt-1.5 text-[11px]">
+            {hookRuns.map((hook) => (
+              <div
+                key={hook.id}
+                className="flex items-center justify-between gap-2 rounded bg-bg-base/70 px-2 py-1"
+              >
+                <div className="flex min-w-0 items-center gap-1.5">
+                  {hook.status === "running" ? (
+                    <Loader2 className="h-3 w-3 shrink-0 animate-spin text-accent" />
+                  ) : hook.status === "completed" ? (
+                    <CheckCircle2 className="h-3 w-3 shrink-0 text-success" />
+                  ) : (
+                    <XCircle className="h-3 w-3 shrink-0 text-danger" />
+                  )}
+                  <span className="font-mono text-text-primary">{hook.eventName}</span>
+                  {(hook.statusMessage || hook.outputSummary) && (
+                    <span className="truncate text-text-tertiary">
+                      — {hook.statusMessage || hook.outputSummary}
+                    </span>
+                  )}
+                </div>
+                <span className="shrink-0 font-mono text-[10px] text-text-tertiary">
+                  {hook.durationMs !== null ? `${hook.durationMs}ms` : hook.status}
+                </span>
+              </div>
+            ))}
+            {guardianReviews.map((review) => (
+              <div
+                key={review.reviewId}
+                className="flex items-center justify-between gap-2 rounded bg-bg-base/70 px-2 py-1"
+              >
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <Shield
+                    className={cn(
+                      "h-3 w-3 shrink-0",
+                      review.status === "denied"
+                        ? "text-danger"
+                        : review.status === "approved"
+                          ? "text-success"
+                          : "text-info",
+                    )}
+                  />
+                  <span className="truncate font-mono text-text-primary">{review.actionLabel}</span>
+                  {review.rationale && (
+                    <span className="truncate text-text-tertiary">— {review.rationale}</span>
+                  )}
+                </div>
+                <span className="shrink-0 font-mono text-[10px] text-text-tertiary">
+                  {review.riskLevel ? `${review.riskLevel} · ` : ""}
+                  {review.status}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ── P3-3: Next-Step Prediction Capsule ────────────────────────────────
+
+export function PredictionCapsule({
+  prediction,
+  onAccept,
+  onDismiss,
+}: {
+  prediction: ThreadPredictionState | null;
+  onAccept: (text: string) => void;
+  onDismiss: () => void;
+}) {
+  if (!prediction?.text) return null;
+  return (
+    <div className="border-t border-border-subtle/70 bg-bg-surface/60 px-4 py-1.5">
+      <div className="mx-auto flex max-w-3xl items-center gap-2 text-xs">
+        <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent" />
+        <button
+          type="button"
+          onClick={() => onAccept(prediction.text)}
+          className="min-w-0 flex-1 truncate rounded-md border border-accent/25 bg-accent/5 px-2.5 py-1 text-left text-text-secondary hover:border-accent/50 hover:text-text-primary transition-colors"
+          title="Insert suggested follow-up into composer"
+        >
+          <span className="mr-1.5 text-[10px] font-medium uppercase tracking-wide text-accent">
+            Next
+          </span>
+          {prediction.text}
+        </button>
+        <button
+          type="button"
+          onClick={onDismiss}
+          className="rounded p-1 text-text-tertiary hover:bg-bg-elevated hover:text-text-primary"
+          aria-label="Dismiss prediction"
+        >
+          <X className="h-3.5 w-3.5" />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// ── P5-3: DeepSeek-Harness Style Context Overflow Recovery Bar ────────
+
+export function ContextOverflowBanner({
+  message,
+  compacting,
+  forking,
+  turnActive,
+  onCompact,
+  onFork,
+  onDismiss,
+}: {
+  message: string;
+  compacting: boolean;
+  forking: boolean;
+  turnActive: boolean;
+  onCompact: () => void;
+  onFork: () => void;
+  onDismiss: () => void;
+}) {
+  return (
+    <div
+      role="alert"
+      aria-label="Context window overflow"
+      className="flex flex-wrap items-center justify-between gap-2 border-b border-danger/40 bg-danger/15 px-4 py-2 text-xs text-danger"
+    >
+      <div className="flex min-w-0 items-center gap-2">
+        <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+        <span className="truncate">
+          <strong>Context overflow:</strong> {message}
+        </span>
+      </div>
+      <div className="flex shrink-0 items-center gap-1.5">
+        <button
+          type="button"
+          onClick={onCompact}
+          disabled={compacting || turnActive}
+          className="flex items-center gap-1 rounded bg-bg-surface/90 px-2 py-0.5 text-[11px] text-text-primary hover:bg-bg-elevated disabled:opacity-40"
+        >
+          <Minimize2 className="h-3 w-3" />
+          {compacting ? "Compacting..." : "Compact & recover"}
+        </button>
+        <button
+          type="button"
+          onClick={onFork}
+          disabled={forking}
+          className="flex items-center gap-1 rounded bg-bg-surface/90 px-2 py-0.5 text-[11px] text-text-primary hover:bg-bg-elevated disabled:opacity-40"
+        >
+          <GitFork className="h-3 w-3" />
+          Fork
+        </button>
+        <button
+          type="button"
+          onClick={onDismiss}
+          className="rounded p-0.5 hover:bg-bg-elevated"
+          aria-label="Dismiss context overflow notice"
+        >
+          <X className="h-3 w-3" />
         </button>
       </div>
     </div>

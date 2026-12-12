@@ -4,8 +4,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type DragEvent,
-  type MouseEvent,
 } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import {
@@ -13,22 +11,15 @@ import {
   Terminal,
   ChevronDown as ArrowDown,
   GitFork,
-  FileDiff,
   Minimize2,
   X,
   AlertTriangle,
   PanelRight,
   Download,
-  Copy,
-  Clipboard,
-  Quote,
-  Pencil,
-  RotateCcw,
-  Plus,
-  Paperclip,
   Upload,
   Target,
   Search,
+  History,
 } from "lucide-react";
 import { useCodex } from "@/contexts/CodexContext";
 import { cn, formatTime } from "@/lib/utils";
@@ -36,14 +27,8 @@ import type {
   PendingServerRequest,
   SandboxMode,
   ThreadGoalStatus,
-  ThreadItem,
   UserInput,
 } from "@/lib/types";
-import {
-  buildUploadPaths,
-  formatQuoteMarkdown,
-  readFileAsBase64,
-} from "@/lib/attachments";
 import {
   normalizeApprovalPolicy,
   sandboxModeToPolicy,
@@ -54,58 +39,43 @@ import { exportThreadToMarkdown } from "@/lib/thread-export";
 import { searchThreadItems } from "@/lib/thread-search";
 import {
   appendOptimisticUserMessage,
-  applyServerNotification,
-  applyServerRequest,
-  beginThreadLoad,
   createInitialThreadState,
-  dequeueSubmission,
+  dismissContextOverflow,
   dismissNotice,
-  enqueueSubmission,
+  dismissPrediction,
   hydrateThread,
-  popNextQueuedSubmission,
-  prependQueuedSubmission,
+  prependEarlierTurns,
   removeOptimisticUserMessage,
   resolveServerRequest,
   setThreadGoalState,
-  updateQueuedSubmission,
-  type QueuedPrompt,
   type ThreadViewState,
 } from "@/lib/thread-reducer";
 import {
-  MessageItem,
-  CommandItem,
-  FileChangeItem,
-  ReasoningItem,
-  PlanItem,
   TurnPlanStrip,
-  McpToolCallItem,
-  WebSearchThreadItem,
-  CollabAgentItem,
-  ContextCompactionItem,
-  GenericThreadItem,
   ServerRequestCard,
   UnifiedDiffView,
 } from "@/components/ChatItems";
+import { ThreadTimelineItem } from "@/components/ThreadTimelineItem";
 import ModelSelector from "@/components/ModelSelector";
 import {
   ChatComposer,
-  type ComposerDraftInsert,
-  type ComposerExternalFiles,
   type SlashCommandId,
 } from "@/components/ChatComposer";
+import { ContextMenu } from "@/components/ContextMenu";
 import {
-  ContextMenu,
-  type ContextMenuItem,
-  type ContextMenuState,
-} from "@/components/ContextMenu";
-import {
+  ContextOverflowBanner,
   GoalPinBar,
   MemoryPressureBanner,
+  PredictionCapsule,
   QueuedSubmissionsStrip,
   ThreadSearchBar,
 } from "@/components/ChatControlStrips";
 import { InspectorDrawer, type InspectorTab } from "@/components/InspectorDrawer";
 import { useThreadModel, type ThreadModel } from "@/hooks/useThreadModel";
+import { useThreadAttachments } from "@/hooks/useThreadAttachments";
+import { useThreadQueue } from "@/hooks/useThreadQueue";
+import { useThreadContextMenu } from "@/hooks/useThreadContextMenu";
+import { useThreadLifecycle } from "@/hooks/useThreadLifecycle";
 
 function formatCompactNumber(value: number): string {
   if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`;
@@ -118,10 +88,12 @@ export default function ChatPage() {
     client,
     initialized,
     connectionState,
+    reconnectEpoch,
     serverInfo,
     config,
     models,
     skills,
+    activeThreadId,
     setActiveThreadId,
     upsertRecentThread,
     touchRecentThread,
@@ -160,13 +132,9 @@ export default function ChatPage() {
   const [cwdOverride, setCwdOverride] = useState("");
   const [approvalPolicy, setApprovalPolicy] = useState<SimpleApprovalPolicy>("on-request");
   const [sandboxMode, setSandboxMode] = useState<SandboxMode>("workspace-write");
-  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
-  const [draftInsert, setDraftInsert] = useState<ComposerDraftInsert | null>(null);
-  const [droppedFiles, setDroppedFiles] = useState<ComposerExternalFiles | null>(null);
-  const [openFilePickerNonce, setOpenFilePickerNonce] = useState(0);
-  const [paneDragging, setPaneDragging] = useState(false);
   const [editingGoal, setEditingGoal] = useState(false);
   const [savingGoal, setSavingGoal] = useState(false);
+  const [loadingEarlierTurns, setLoadingEarlierTurns] = useState(false);
   const [dismissedPressureBand, setDismissedPressureBand] = useState<number>(0);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
@@ -176,10 +144,7 @@ export default function ChatPage() {
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const nameInputRef = useRef<HTMLInputElement>(null);
   const generationRef = useRef(0);
-  const activeThreadIdRef = useRef<string | null>(null);
-  const paneDragDepthRef = useRef(0);
-  const prevTurnActiveRef = useRef(false);
-  const flushingQueueRef = useRef(false);
+  const activeThreadIdRef = useRef<string | null>(activeThreadId);
 
   const defaultModel: ThreadModel = useMemo(() => {
     const serverDefault = models.find((entry) => entry.isDefault) ?? models[0];
@@ -201,13 +166,11 @@ export default function ChatPage() {
   const [editNameValue, setEditNameValue] = useState("");
 
   useEffect(() => {
-    activeThreadIdRef.current = state.threadId;
-    setActiveThreadId(state.threadId);
+    if (state.threadId) {
+      activeThreadIdRef.current = state.threadId;
+      setActiveThreadId(state.threadId);
+    }
   }, [state.threadId, setActiveThreadId]);
-
-  useEffect(() => {
-    return () => setActiveThreadId(null);
-  }, [setActiveThreadId]);
 
   useEffect(() => {
     if (state.reasoningEffort) {
@@ -326,13 +289,7 @@ export default function ChatPage() {
     setScrolledUp(false);
   }, []);
 
-  useEffect(() => {
-    if (!initialized) return;
-    let cancelled = false;
-    const nextGen = generationRef.current + 1;
-    generationRef.current = nextGen;
-
-    setState((prev) => ({ ...beginThreadLoad(prev), generation: nextGen }));
+  const resetUiForThreadLoad = useCallback(() => {
     setError(null);
     setSendError(null);
     setThreadNotFound(false);
@@ -342,149 +299,28 @@ export default function ChatPage() {
     setDismissedPressureBand(0);
     setSearchOpen(false);
     setSearchQuery("");
+  }, []);
 
-    const targetThreadId = resumeThreadId || activeThreadIdRef.current;
-    const forceNewChat = !resumeThreadId && (newChatKey > 0 || newChatNonce > 0);
-
-    const setup = async () => {
-      try {
-        if (resumeThreadId) {
-          try {
-            const resumed = await client.resumeThread(resumeThreadId);
-            if (cancelled) return;
-            setState((prev) =>
-              hydrateThread(prev, nextGen, {
-                thread: resumed.thread,
-                model: resumed.model,
-                modelProvider: resumed.modelProvider,
-                reasoningEffort: resumed.reasoningEffort,
-                approvalPolicy: resumed.approvalPolicy,
-                sandbox: resumed.sandbox,
-                cwd: resumed.cwd,
-              }),
-            );
-          } catch {
-            const readResp = await client.readThread(resumeThreadId);
-            if (cancelled) return;
-            setReadOnlyMode(true);
-            setState((prev) => hydrateThread(prev, nextGen, { thread: readResp.thread }));
-          }
-        } else if (targetThreadId && !forceNewChat) {
-          try {
-            const resumed = await client.resumeThread(targetThreadId);
-            if (cancelled) return;
-            setState((prev) =>
-              hydrateThread(prev, nextGen, {
-                thread: resumed.thread,
-                model: resumed.model,
-                modelProvider: resumed.modelProvider,
-                reasoningEffort: resumed.reasoningEffort,
-                approvalPolicy: resumed.approvalPolicy,
-                sandbox: resumed.sandbox,
-                cwd: resumed.cwd,
-              }),
-            );
-          } catch {
-            const started = await client.startThread();
-            if (cancelled) return;
-            upsertRecentThread(started.thread);
-            setState((prev) =>
-              hydrateThread(prev, nextGen, {
-                thread: started.thread,
-                model: started.model,
-                modelProvider: started.modelProvider,
-                reasoningEffort: started.reasoningEffort,
-                approvalPolicy: started.approvalPolicy,
-                sandbox: started.sandbox,
-                cwd: started.cwd,
-              }),
-            );
-          }
-        } else {
-          const started = await client.startThread(
-            threadModel.model
-              ? { model: threadModel.model, modelProvider: threadModel.modelProvider }
-              : undefined,
-          );
-          if (cancelled) return;
-          upsertRecentThread(started.thread);
-          setState((prev) =>
-            hydrateThread(prev, nextGen, {
-              thread: started.thread,
-              model: started.model,
-              modelProvider: started.modelProvider,
-              reasoningEffort: started.reasoningEffort,
-              approvalPolicy: started.approvalPolicy,
-              sandbox: started.sandbox,
-              cwd: started.cwd,
-            }),
-          );
-        }
-      } catch (e) {
-        if (cancelled) return;
-        const msg = String(e);
-        if (
-          msg.toLowerCase().includes("not found") ||
-          msg.toLowerCase().includes("invalid thread")
-        ) {
-          setThreadNotFound(true);
-        } else {
-          setError(msg);
-        }
-      }
-    };
-
-    setup();
-    return () => {
-      cancelled = true;
-    };
-  }, [initialized, resumeThreadId, client, newChatKey, newChatNonce, upsertRecentThread]);
-
-  useEffect(() => {
-    if (!state.threadId) return;
-
-    if (!state.ephemeral) {
-      let cancelled = false;
-      client
-        .getThreadGoal(state.threadId)
-        .then((resp) => {
-          if (!cancelled && resp?.goal !== undefined) {
-            setState((prev) => setThreadGoalState(prev, resp.goal));
-          }
-        })
-        .catch(() => {
-          // Thread may be ephemeral or server may not support goals
-        });
-      return () => {
-        cancelled = true;
-      };
-    }
-  }, [state.threadId, state.ephemeral, client]);
-
-  useEffect(() => {
-    if (!state.threadId) return;
-
-    const unsubNotif = client.onNotification((method, params) => {
-      setState((prev) => applyServerNotification(prev, method, params));
-    });
-
-    const unsubServerReq = client.onServerRequest((method, id, params) => {
-      setState((prev) => applyServerRequest(prev, method, id, params));
-    });
-
-    return () => {
-      unsubNotif();
-      unsubServerReq();
-    };
-  }, [state.threadId, client]);
-
-  useEffect(() => {
-    if (connectionState === "closed" || connectionState === "error" || connectionState === "reconnecting") {
-      if (state.threadId) setConnectionLost(true);
-    } else if (connectionState === "open") {
-      setConnectionLost(false);
-    }
-  }, [connectionState, state.threadId]);
+  useThreadLifecycle({
+    client,
+    initialized,
+    connectionState,
+    reconnectEpoch,
+    resumeThreadId,
+    newChatKey,
+    newChatNonce,
+    threadModel,
+    state,
+    setState,
+    generationRef,
+    activeThreadIdRef,
+    upsertRecentThread,
+    onBeforeLoadReset: resetUiForThreadLoad,
+    setError,
+    setThreadNotFound,
+    setReadOnlyMode,
+    setConnectionLost,
+  });
 
   const sendOrSteerMessage = useCallback(
     async (text: string, inputItems: UserInput[]): Promise<boolean> => {
@@ -571,69 +407,36 @@ export default function ChatPage() {
     ],
   );
 
-  const handleQueueMessage = useCallback((parts: UserInput[], displayText: string) => {
-    const prompt: QueuedPrompt = {
-      id: `queue-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      displayText,
-      input: parts,
-      createdAtMs: Date.now(),
-    };
-    setState((prev) => enqueueSubmission(prev, prompt));
-  }, []);
+  const {
+    handleQueueMessage,
+    handlePromoteQueuedToSteer,
+    handleDispatchNextQueued,
+    handleEditQueued,
+    handleRemoveQueued,
+  } = useThreadQueue({
+    state,
+    setState,
+    readOnlyMode,
+    sendOrSteerMessage,
+  });
 
-  const handlePromoteQueuedToSteer = useCallback(
-    async (item: QueuedPrompt) => {
-      if (!state.threadId || !state.turnActive || !state.activeTurnId) return;
-      setState((prev) => dequeueSubmission(prev, item.id));
-      const ok = await sendOrSteerMessage(item.displayText, item.input);
-      if (!ok) {
-        setState((prev) => prependQueuedSubmission(prev, item));
-      }
-    },
-    [state.threadId, state.turnActive, state.activeTurnId, sendOrSteerMessage],
-  );
-
-  const handleDispatchNextQueued = useCallback(async () => {
-    if (state.turnActive || readOnlyMode || state.queuedSubmissions.length === 0) return;
-    const { state: nextState, next } = popNextQueuedSubmission(state);
-    if (!next) return;
-    setState(nextState);
-    const ok = await sendOrSteerMessage(next.displayText, next.input);
-    if (!ok) {
-      setState((prev) => prependQueuedSubmission(prev, next));
+  const handleLoadEarlierTurns = useCallback(async () => {
+    if (!state.threadId || !state.earlierTurnsCursor || loadingEarlierTurns) return;
+    setLoadingEarlierTurns(true);
+    try {
+      const resp = await client.listThreadTurns(state.threadId, {
+        cursor: state.earlierTurnsCursor,
+        limit: 20,
+        sortDirection: "desc",
+        itemsView: "full",
+      });
+      setState((prev) => prependEarlierTurns(prev, resp.data ?? [], resp.nextCursor ?? null));
+    } catch (e) {
+      setSendError(`Failed to load earlier turns: ${String(e)}`);
+    } finally {
+      setLoadingEarlierTurns(false);
     }
-  }, [state, readOnlyMode, sendOrSteerMessage]);
-
-  useEffect(() => {
-    const wasActive = prevTurnActiveRef.current;
-    prevTurnActiveRef.current = state.turnActive;
-    if (
-      wasActive &&
-      !state.turnActive &&
-      !state.lastTurnFailed &&
-      !readOnlyMode &&
-      state.pendingRequests.length === 0 &&
-      state.queuedSubmissions.length > 0 &&
-      !flushingQueueRef.current
-    ) {
-      flushingQueueRef.current = true;
-      const { state: nextState, next } = popNextQueuedSubmission(state);
-      if (next) {
-        setState(nextState);
-        Promise.resolve(sendOrSteerMessage(next.displayText, next.input))
-          .then((ok) => {
-            if (!ok) {
-              setState((prev) => prependQueuedSubmission(prev, next));
-            }
-          })
-          .finally(() => {
-            flushingQueueRef.current = false;
-          });
-      } else {
-        flushingQueueRef.current = false;
-      }
-    }
-  }, [state, readOnlyMode, sendOrSteerMessage]);
+  }, [state.threadId, state.earlierTurnsCursor, loadingEarlierTurns, client]);
 
   const handleRunShellCommand = useCallback(
     async (command: string) => {
@@ -804,274 +607,70 @@ export default function ChatPage() {
     [client, cwdOverride, state.cwd],
   );
 
-  const handleUploadFile = useCallback(
-    async (file: File): Promise<{ path: string }> => {
-      const { dirPath, filePath } = buildUploadPaths(
-        serverInfo?.codexHome,
-        state.threadId,
-        file.name,
-      );
-      const dataBase64 = await readFileAsBase64(file);
-      await client.createDirectory(dirPath, true);
-      await client.writeFile(filePath, dataBase64);
-      return { path: filePath };
-    },
-    [client, serverInfo?.codexHome, state.threadId],
-  );
+  const {
+    draftInsert,
+    droppedFiles,
+    openFilePickerNonce,
+    paneDragging,
+    handleUploadFile,
+    handleRemoveStagedFile,
+    insertIntoComposer,
+    triggerFilePicker,
+    handlePaneDragEnter,
+    handlePaneDragOver,
+    handlePaneDragLeave,
+    handlePaneDrop,
+  } = useThreadAttachments({
+    client,
+    codexHome: serverInfo?.codexHome,
+    threadId: state.threadId,
+  });
 
-  const handleRemoveStagedFile = useCallback(
-    async (path: string) => {
-      await client.removeFile(path, false);
-    },
+  const handleNewChatAction = useCallback(() => {
+    setNewChatKey((k) => k + 1);
+    navigate("/chat", { state: { newChat: Date.now() } });
+  }, [navigate]);
+
+  const handleToggleInspector = useCallback(() => {
+    setInspectorOpen((prev) => !prev);
+  }, []);
+
+  const handleToggleTurnDiff = useCallback(() => {
+    setShowTurnDiff((prev) => !prev);
+  }, []);
+
+  const { contextMenu, closeContextMenu, openMessageContextMenu, openCanvasContextMenu } =
+    useThreadContextMenu({
+      readOnlyMode,
+      turnActive: state.turnActive,
+      itemCount: state.items.length,
+      hasTurnDiff: Boolean(state.turnDiff),
+      forking,
+      compacting,
+      inspectorOpen,
+      showTurnDiff,
+      insertIntoComposer,
+      onToggleInspector: handleToggleInspector,
+      onToggleTurnDiff: handleToggleTurnDiff,
+      onNewChat: handleNewChatAction,
+      onTriggerAttach: triggerFilePicker,
+      onCompact: handleCompact,
+      onFork: handleFork,
+      onRevertBeforeTurn: handleRevertBeforeTurn,
+      onExportMarkdown: handleExportMarkdown,
+    });
+
+  const handleFetchRemoteDiff = useCallback(
+    (targetCwd: string) => client.gitDiffToRemote(targetCwd),
     [client],
   );
 
-  const insertIntoComposer = useCallback((textToInsert: string, replace = false) => {
-    if (!textToInsert) return;
-    setDraftInsert({ nonce: Date.now() + Math.random(), text: textToInsert, replace });
-  }, []);
-
-  const handlePaneDragEnter = useCallback((e: DragEvent<HTMLDivElement>) => {
-    if (!e.dataTransfer?.types?.includes("Files")) return;
-    e.preventDefault();
-    paneDragDepthRef.current += 1;
-    setPaneDragging(true);
-  }, []);
-
-  const handlePaneDragOver = useCallback((e: DragEvent<HTMLDivElement>) => {
-    if (!e.dataTransfer?.types?.includes("Files")) return;
-    e.preventDefault();
-    e.dataTransfer.dropEffect = "copy";
-  }, []);
-
-  const handlePaneDragLeave = useCallback((e: DragEvent<HTMLDivElement>) => {
-    if (!e.dataTransfer?.types?.includes("Files")) return;
-    e.preventDefault();
-    paneDragDepthRef.current = Math.max(0, paneDragDepthRef.current - 1);
-    if (paneDragDepthRef.current === 0) {
-      setPaneDragging(false);
-    }
-  }, []);
-
-  const handlePaneDrop = useCallback((e: DragEvent<HTMLDivElement>) => {
-    if (!e.dataTransfer?.types?.includes("Files")) return;
-    e.preventDefault();
-    paneDragDepthRef.current = 0;
-    setPaneDragging(false);
-    const files = Array.from(e.dataTransfer?.files ?? []);
-    if (files.length > 0) {
-      setDroppedFiles({ nonce: Date.now() + Math.random(), files });
-    }
-  }, []);
-
-  const openMessageContextMenu = useCallback(
-    (
-      e: MouseEvent<HTMLDivElement>,
-      options: {
-        role: "user" | "assistant";
-        text: string;
-        streaming?: boolean;
-        itemTurnId?: string;
-      },
-    ) => {
-      if (e.shiftKey) return;
-      e.preventDefault();
-      e.stopPropagation();
-
-      const selectedText = window.getSelection()?.toString().trim() ?? "";
-      const roleLabel = options.role === "user" ? "User" : "Assistant";
-      const items: ContextMenuItem[] = [];
-
-      if (selectedText) {
-        items.push(
-          {
-            id: "copy-selection",
-            label: "Copy selected text",
-            icon: <Copy className="h-3.5 w-3.5" />,
-            onSelect: () => {
-              navigator.clipboard?.writeText(selectedText).catch(() => {});
-            },
-          },
-          {
-            id: "quote-selection",
-            label: "Quote selection",
-            icon: <Quote className="h-3.5 w-3.5" />,
-            disabled: readOnlyMode,
-            onSelect: () => insertIntoComposer(formatQuoteMarkdown(selectedText)),
-          },
-        );
-      }
-
-      items.push(
-        {
-          id: "copy-message",
-          label: "Copy message",
-          icon: <Copy className="h-3.5 w-3.5" />,
-          dividerBefore: selectedText.length > 0,
-          disabled: !options.text,
-          onSelect: () => {
-            navigator.clipboard?.writeText(options.text).catch(() => {});
-          },
-        },
-        {
-          id: "copy-markdown",
-          label: "Copy as Markdown",
-          icon: <Clipboard className="h-3.5 w-3.5" />,
-          disabled: !options.text,
-          onSelect: () => {
-            navigator.clipboard?.writeText(`**${roleLabel}:**\n\n${options.text}`).catch(() => {});
-          },
-        },
-        {
-          id: "quote-message",
-          label: "Quote into composer",
-          icon: <Quote className="h-3.5 w-3.5" />,
-          disabled: !options.text || readOnlyMode,
-          onSelect: () => insertIntoComposer(formatQuoteMarkdown(options.text)),
-        },
-      );
-
-      if (options.role === "user" && !options.streaming) {
-        items.push({
-          id: "edit-reuse",
-          label: "Reuse in composer",
-          icon: <Pencil className="h-3.5 w-3.5" />,
-          dividerBefore: true,
-          disabled: !options.text || readOnlyMode,
-          onSelect: () => insertIntoComposer(options.text, true),
-        });
-        if (options.itemTurnId) {
-          const turnId = options.itemTurnId;
-          items.push({
-            id: "revert-before",
-            label: "Revert before this turn",
-            icon: <RotateCcw className="h-3.5 w-3.5" />,
-            danger: true,
-            disabled: state.turnActive || readOnlyMode,
-            onSelect: () => {
-              void handleRevertBeforeTurn(turnId);
-            },
-          });
-        }
-      }
-
-      if (options.role === "assistant" && !options.streaming && options.itemTurnId) {
-        const turnId = options.itemTurnId;
-        items.push({
-          id: "fork-here",
-          label: "Branch from this turn",
-          icon: <GitFork className="h-3.5 w-3.5" />,
-          dividerBefore: true,
-          disabled: state.turnActive || forking,
-          onSelect: () => {
-            void handleFork(turnId);
-          },
-        });
-      }
-
-      items.push(
-        {
-          id: "toggle-inspector",
-          label: inspectorOpen ? "Close Inspector" : "Open Inspector",
-          icon: <PanelRight className="h-3.5 w-3.5" />,
-          dividerBefore: true,
-          onSelect: () => setInspectorOpen((prev) => !prev),
-        },
-        {
-          id: "export-md",
-          label: "Export Markdown",
-          icon: <Download className="h-3.5 w-3.5" />,
-          disabled: state.items.length === 0,
-          onSelect: handleExportMarkdown,
-        },
-      );
-
-      setContextMenu({ x: e.clientX, y: e.clientY, items });
+  const handleFetchSummary = useCallback(
+    async (threadId: string) => {
+      const resp = await client.getConversationSummary(threadId);
+      return resp?.summary ?? null;
     },
-    [
-      readOnlyMode,
-      state.turnActive,
-      state.items.length,
-      forking,
-      inspectorOpen,
-      insertIntoComposer,
-      handleRevertBeforeTurn,
-      handleFork,
-      handleExportMarkdown,
-    ],
-  );
-
-  const openCanvasContextMenu = useCallback(
-    (e: MouseEvent<HTMLDivElement>) => {
-      if (e.shiftKey) return;
-      const target = e.target as HTMLElement | null;
-      if (target?.closest("input, textarea, select, a")) return;
-      e.preventDefault();
-      const items: ContextMenuItem[] = [
-        {
-          id: "canvas-new-chat",
-          label: "New chat",
-          icon: <Plus className="h-3.5 w-3.5" />,
-          shortcut: "⇧⌘N",
-          onSelect: () => {
-            setNewChatKey((k) => k + 1);
-            navigate("/chat", { state: { newChat: Date.now() } });
-          },
-        },
-        {
-          id: "canvas-attach",
-          label: "Attach file or image...",
-          icon: <Paperclip className="h-3.5 w-3.5" />,
-          disabled: readOnlyMode,
-          onSelect: () => setOpenFilePickerNonce((n) => n + 1),
-        },
-        {
-          id: "canvas-compact",
-          label: "Compact context",
-          icon: <Minimize2 className="h-3.5 w-3.5" />,
-          dividerBefore: true,
-          disabled: compacting || state.turnActive || state.items.length === 0,
-          onSelect: () => {
-            void handleCompact();
-          },
-        },
-        {
-          id: "canvas-inspector",
-          label: inspectorOpen ? "Close Inspector" : "Open Inspector",
-          icon: <PanelRight className="h-3.5 w-3.5" />,
-          onSelect: () => setInspectorOpen((prev) => !prev),
-        },
-      ];
-      if (state.turnDiff) {
-        items.push({
-          id: "canvas-diff",
-          label: showTurnDiff ? "Hide Turn Diff" : "Show Turn Diff",
-          icon: <FileDiff className="h-3.5 w-3.5" />,
-          onSelect: () => setShowTurnDiff((prev) => !prev),
-        });
-      }
-      items.push({
-        id: "canvas-export",
-        label: "Export Markdown",
-        icon: <Download className="h-3.5 w-3.5" />,
-        dividerBefore: true,
-        disabled: state.items.length === 0,
-        onSelect: handleExportMarkdown,
-      });
-      setContextMenu({ x: e.clientX, y: e.clientY, items });
-    },
-    [
-      navigate,
-      readOnlyMode,
-      compacting,
-      state.turnActive,
-      state.items.length,
-      state.turnDiff,
-      inspectorOpen,
-      showTurnDiff,
-      handleCompact,
-      handleExportMarkdown,
-    ],
+    [client],
   );
 
   const handleSlashCommand = useCallback(
@@ -1215,151 +814,6 @@ export default function ChatPage() {
     );
   }
 
-  const renderThreadItem = (item: ThreadItem, idx: number) => {
-    const key = item.id || String(idx);
-    const itemTurnId = item.id ? state.itemTurnIds[item.id] : undefined;
-    const isSearchHit = activeSearchMatch?.itemId === key;
-    const wrapItem = (node: React.ReactNode) => {
-      if (!node) return null;
-      return (
-        <div
-          key={key}
-          data-thread-item-id={key}
-          className={cn(isSearchHit && "rounded-lg ring-2 ring-accent/60 bg-accent/5")}
-        >
-          {node}
-        </div>
-      );
-    };
-    switch (item.type) {
-      case "userMessage": {
-        const textParts: string[] = [];
-        const attachments: Array<{
-          kind: "mention" | "skill" | "image" | "file";
-          label: string;
-          url?: string;
-          path?: string;
-        }> = [];
-        for (const part of item.content) {
-          if (part.type === "text") {
-            textParts.push(part.text);
-          } else if (part.type === "mention") {
-            const isStagedUpload = part.path.includes("/uploads/");
-            attachments.push({
-              kind: isStagedUpload ? "file" : "mention",
-              label: isStagedUpload ? part.name : `@${part.name}`,
-              path: part.path,
-            });
-          } else if (part.type === "skill") {
-            attachments.push({ kind: "skill", label: `$${part.name}`, path: part.path });
-          } else if (part.type === "image") {
-            attachments.push({
-              kind: "image",
-              label: "image",
-              url: "url" in part ? part.url : undefined,
-            });
-          } else if (part.type === "localImage") {
-            attachments.push({ kind: "image", label: part.path, path: part.path });
-          }
-        }
-        const joinedText = textParts.join("\n");
-        return wrapItem(
-          <MessageItem
-            role="user"
-            text={joinedText}
-            attachments={attachments}
-            onRevertBefore={
-              itemTurnId && !state.turnActive && !readOnlyMode
-                ? () => handleRevertBeforeTurn(itemTurnId)
-                : undefined
-            }
-            onContextMenu={(e) =>
-              openMessageContextMenu(e, {
-                role: "user",
-                text: joinedText,
-                itemTurnId,
-              })
-            }
-          />,
-        );
-      }
-      case "agentMessage": {
-        const liveDelta = state.streamingMessages[item.id];
-        const isStreaming = liveDelta !== undefined;
-        const displayText = isStreaming ? liveDelta : item.text;
-        if (!displayText && !isStreaming) return null;
-        return wrapItem(
-          <MessageItem
-            role="assistant"
-            text={displayText}
-            streaming={isStreaming}
-            onForkHere={
-              itemTurnId && !state.turnActive
-                ? () => handleFork(itemTurnId)
-                : undefined
-            }
-            onContextMenu={(e) =>
-              openMessageContextMenu(e, {
-                role: "assistant",
-                text: displayText,
-                streaming: isStreaming,
-                itemTurnId,
-              })
-            }
-          />,
-        );
-      }
-      case "reasoning": {
-        const live = state.streamingReasoning[item.id];
-        const durationMs =
-          item.startedAtMs && item.completedAtMs
-            ? Math.max(0, item.completedAtMs - item.startedAtMs)
-            : null;
-        return wrapItem(
-          <ReasoningItem
-            summary={live ? live.summary : item.summary}
-            content={live ? live.content : item.content}
-            streaming={Boolean(live)}
-            durationMs={durationMs}
-          />,
-        );
-      }
-      case "commandExecution":
-        return wrapItem(
-          <CommandItem
-            item={item}
-            liveOutput={state.streamingCommandOutput[item.id]}
-          />,
-        );
-      case "fileChange":
-        return wrapItem(<FileChangeItem changes={item.changes} status={item.status} />);
-      case "plan": {
-        const livePlan = state.streamingPlans[item.id];
-        return wrapItem(
-          <PlanItem
-            text={livePlan !== undefined ? livePlan : item.text}
-            streaming={livePlan !== undefined}
-          />,
-        );
-      }
-      case "mcpToolCall":
-        return wrapItem(
-          <McpToolCallItem
-            item={item}
-            progress={state.streamingMcpProgress[item.id]}
-          />,
-        );
-      case "webSearch":
-        return wrapItem(<WebSearchThreadItem item={item} />);
-      case "collabAgentToolCall":
-        return wrapItem(<CollabAgentItem item={item} />);
-      case "contextCompaction":
-        return wrapItem(<ContextCompactionItem />);
-      default:
-        return wrapItem(<GenericThreadItem item={item} />);
-    }
-  };
-
   return (
     <div className="flex min-h-0 flex-1">
     <div className="flex min-w-0 min-h-0 flex-1 flex-col">
@@ -1418,22 +872,6 @@ export default function ChatPage() {
             >
               <Minimize2 className="h-3 w-3" />
               <span>{contextRatio.pct}%</span>
-            </button>
-          )}
-          {state.turnDiff && (
-            <button
-              type="button"
-              onClick={() => setShowTurnDiff((prev) => !prev)}
-              className={cn(
-                "flex items-center gap-1 rounded-md border px-2 py-1 text-xs transition-colors",
-                showTurnDiff
-                  ? "border-accent/50 bg-accent/15 text-accent"
-                  : "border-border-subtle bg-bg-surface text-text-secondary hover:text-text-primary",
-              )}
-              title="Toggle turn unified diff"
-            >
-              <FileDiff className="h-3 w-3" />
-              <span className="hidden md:inline">Diff</span>
             </button>
           )}
           <button
@@ -1560,6 +998,22 @@ export default function ChatPage() {
         />
       )}
 
+      {state.contextOverflow && (
+        <ContextOverflowBanner
+          message={state.contextOverflow.message}
+          compacting={compacting}
+          forking={forking}
+          turnActive={state.turnActive}
+          onCompact={() => {
+            void handleCompact();
+          }}
+          onFork={() => {
+            void handleFork();
+          }}
+          onDismiss={() => setState((prev) => dismissContextOverflow(prev))}
+        />
+      )}
+
       <GoalPinBar
         goal={state.goal}
         editing={editingGoal}
@@ -1678,6 +1132,23 @@ export default function ChatPage() {
           </div>
         )}
         <div className="mx-auto max-w-3xl space-y-2">
+          {state.earlierTurnsCursor && (
+            <div className="flex justify-center pb-2">
+              <button
+                type="button"
+                onClick={() => void handleLoadEarlierTurns()}
+                disabled={loadingEarlierTurns}
+                className="inline-flex items-center gap-1.5 rounded-full border border-border-default bg-bg-surface px-3 py-1 text-xs text-text-secondary hover:border-accent/50 hover:text-text-primary disabled:opacity-40"
+              >
+                {loadingEarlierTurns ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <History className="h-3 w-3" />
+                )}
+                {loadingEarlierTurns ? "Loading earlier turns..." : "Load earlier turns"}
+              </button>
+            </div>
+          )}
           {state.items.length === 0 && Object.keys(state.streamingMessages).length === 0 && (
             <div className="flex flex-col items-center justify-center py-20 text-center">
               <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-xl bg-accent/10">
@@ -1691,7 +1162,28 @@ export default function ChatPage() {
             </div>
           )}
 
-          {state.items.map(renderThreadItem)}
+          {state.items.map((item, idx) => {
+            const itemKey = item.id || String(idx);
+            return (
+              <ThreadTimelineItem
+                key={itemKey}
+                item={item}
+                itemKey={itemKey}
+                itemTurnId={item.id ? state.itemTurnIds[item.id] : undefined}
+                isSearchHit={activeSearchMatch?.itemId === itemKey}
+                turnActive={state.turnActive}
+                readOnlyMode={readOnlyMode}
+                streamingText={state.streamingMessages[item.id]}
+                streamingReasoning={state.streamingReasoning[item.id]}
+                streamingCommandOutput={state.streamingCommandOutput[item.id]}
+                streamingPlan={state.streamingPlans[item.id]}
+                streamingMcpProgress={state.streamingMcpProgress[item.id]}
+                onRevertBeforeTurn={handleRevertBeforeTurn}
+                onFork={handleFork}
+                onOpenMessageContextMenu={openMessageContextMenu}
+              />
+            );
+          })}
 
           {state.turnPlan && (
             <TurnPlanStrip
@@ -1733,13 +1225,20 @@ export default function ChatPage() {
         onPromoteSteer={(item) => {
           void handlePromoteQueuedToSteer(item);
         }}
-        onEdit={(id, nextText) =>
-          setState((prev) => updateQueuedSubmission(prev, id, nextText))
-        }
-        onRemove={(id) => setState((prev) => dequeueSubmission(prev, id))}
+        onEdit={handleEditQueued}
+        onRemove={handleRemoveQueued}
         onDispatchNext={() => {
           void handleDispatchNextQueued();
         }}
+      />
+
+      <PredictionCapsule
+        prediction={!state.turnActive && !readOnlyMode ? state.prediction : null}
+        onAccept={(text) => {
+          insertIntoComposer(text, false);
+          setState((prev) => dismissPrediction(prev));
+        }}
+        onDismiss={() => setState((prev) => dismissPrediction(prev))}
       />
 
       <ChatComposer
@@ -1769,7 +1268,7 @@ export default function ChatPage() {
         onRunShellCommand={handleRunShellCommand}
         onInterrupt={handleInterrupt}
       />
-      <ContextMenu menu={contextMenu} onClose={() => setContextMenu(null)} />
+      <ContextMenu menu={contextMenu} onClose={closeContextMenu} />
     </div>
     <InspectorDrawer
       open={inspectorOpen}
@@ -1784,6 +1283,8 @@ export default function ChatPage() {
       sandboxMode={sandboxMode}
       compacting={compacting}
       onCompact={handleCompact}
+      onFetchRemoteDiff={handleFetchRemoteDiff}
+      onFetchSummary={handleFetchSummary}
     />
     </div>
   );

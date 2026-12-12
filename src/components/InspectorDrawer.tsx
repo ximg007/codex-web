@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   X,
   FileDiff,
@@ -14,12 +14,21 @@ import {
   XCircle,
   Loader2,
   ListChecks,
+  Target,
+  GitCompare,
+  RefreshCw,
+  FileText,
 } from "lucide-react";
 import { cn, formatDuration } from "@/lib/utils";
 import { formatApprovalLabel, formatSandboxLabel, type SimpleApprovalPolicy } from "@/lib/policy";
 import { UnifiedDiffView } from "@/components/ChatItems";
 import type { ThreadViewState } from "@/lib/thread-reducer";
-import type { SandboxMode, ThreadItem } from "@/lib/types";
+import type {
+  ConversationSummary,
+  GitDiffToRemoteResponse,
+  SandboxMode,
+  ThreadItem,
+} from "@/lib/types";
 
 export type InspectorTab = "context" | "diff" | "activity";
 
@@ -140,6 +149,8 @@ interface InspectorDrawerProps {
   sandboxMode: SandboxMode;
   onCompact: () => void;
   compacting: boolean;
+  onFetchRemoteDiff?: (cwd: string) => Promise<GitDiffToRemoteResponse>;
+  onFetchSummary?: (threadId: string) => Promise<ConversationSummary | null>;
 }
 
 export function InspectorDrawer({
@@ -155,8 +166,51 @@ export function InspectorDrawer({
   sandboxMode,
   onCompact,
   compacting,
+  onFetchRemoteDiff,
+  onFetchSummary,
 }: InspectorDrawerProps) {
   const displayCwd = cwd || state.cwd || "";
+  const [remoteDiff, setRemoteDiff] = useState<GitDiffToRemoteResponse | null>(null);
+  const [remoteDiffLoading, setRemoteDiffLoading] = useState(false);
+  const [remoteDiffError, setRemoteDiffError] = useState<string | null>(null);
+  const [summary, setSummary] = useState<ConversationSummary | null>(null);
+  const [summaryLoading, setSummaryLoading] = useState(false);
+  const [summaryError, setSummaryError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setRemoteDiff(null);
+    setRemoteDiffError(null);
+    setSummary(null);
+    setSummaryError(null);
+  }, [state.threadId]);
+
+  const handleLoadRemoteDiff = async () => {
+    if (!onFetchRemoteDiff || !displayCwd || remoteDiffLoading) return;
+    setRemoteDiffLoading(true);
+    setRemoteDiffError(null);
+    try {
+      const resp = await onFetchRemoteDiff(displayCwd);
+      setRemoteDiff(resp);
+    } catch (e) {
+      setRemoteDiffError(String(e));
+    } finally {
+      setRemoteDiffLoading(false);
+    }
+  };
+
+  const handleLoadSummary = async () => {
+    if (!onFetchSummary || !state.threadId || summaryLoading) return;
+    setSummaryLoading(true);
+    setSummaryError(null);
+    try {
+      const resp = await onFetchSummary(state.threadId);
+      setSummary(resp);
+    } catch (e) {
+      setSummaryError(String(e));
+    } finally {
+      setSummaryLoading(false);
+    }
+  };
   const changedFiles = useMemo(() => {
     const map = new Map<string, { path: string; type: string; diff: string }>();
     for (const item of state.items) {
@@ -327,6 +381,83 @@ export function InspectorDrawer({
               </dl>
             </section>
 
+            {state.goal && (
+              <section className="rounded-lg border border-accent/25 bg-accent/5 p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-wide text-accent">
+                    <Target className="h-3 w-3" />
+                    Pinned Goal
+                  </span>
+                  <span className="rounded bg-bg-surface px-1.5 py-0.5 font-mono text-[10px] text-text-secondary">
+                    {state.goal.status}
+                  </span>
+                </div>
+                <p className="text-xs text-text-primary">{state.goal.objective}</p>
+                {state.goal.tokenBudget !== null && state.goal.tokenBudget > 0 && (
+                  <div className="space-y-1">
+                    <div className="flex justify-between font-mono text-[10px] text-text-tertiary">
+                      <span>Budget</span>
+                      <span>
+                        {formatNumber(state.goal.tokensUsed)} / {formatNumber(state.goal.tokenBudget)}
+                      </span>
+                    </div>
+                    <div className="h-1 w-full overflow-hidden rounded-full bg-bg-elevated">
+                      <div
+                        className="h-full rounded-full bg-accent"
+                        style={{
+                          width: `${Math.min(100, Math.round((state.goal.tokensUsed / state.goal.tokenBudget) * 100))}%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
+              </section>
+            )}
+
+            {onFetchSummary && state.threadId && (
+              <section className="rounded-lg border border-border-subtle bg-bg-base/70 p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-wide text-text-tertiary">
+                    <FileText className="h-3 w-3" />
+                    Session Summary
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleLoadSummary()}
+                    disabled={summaryLoading}
+                    className="flex items-center gap-1 rounded bg-bg-elevated px-2 py-0.5 text-[11px] text-text-secondary hover:text-text-primary disabled:opacity-40"
+                  >
+                    <RefreshCw className={cn("h-3 w-3", summaryLoading && "animate-spin")} />
+                    {summary ? "Refresh" : "Load"}
+                  </button>
+                </div>
+                {summaryError && (
+                  <p className="text-[11px] text-danger break-words">{summaryError}</p>
+                )}
+                {summary && (
+                  <dl className="space-y-1 text-[11px]">
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-text-tertiary">CLI</dt>
+                      <dd className="font-mono text-text-secondary">{summary.cliVersion || "—"}</dd>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-text-tertiary">Provider</dt>
+                      <dd className="font-mono text-text-secondary">{summary.modelProvider || "—"}</dd>
+                    </div>
+                    {summary.gitInfo?.branch && (
+                      <div className="flex justify-between gap-2">
+                        <dt className="text-text-tertiary">Branch</dt>
+                        <dd className="truncate font-mono text-accent">{summary.gitInfo.branch}</dd>
+                      </div>
+                    )}
+                    {summary.preview && (
+                      <p className="pt-1 text-text-secondary line-clamp-3">{summary.preview}</p>
+                    )}
+                  </dl>
+                )}
+              </section>
+            )}
+
             {state.turnPlan && (
               <section className="rounded-lg border border-border-subtle bg-bg-base/70 p-3 space-y-2">
                 <div className="flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-wide text-info">
@@ -397,6 +528,41 @@ export function InspectorDrawer({
               <p className="py-10 text-center text-xs text-text-tertiary">
                 No file diffs recorded in this session yet.
               </p>
+            )}
+
+            {onFetchRemoteDiff && displayCwd && (
+              <div className="rounded-lg border border-border-subtle bg-bg-base/70 p-2.5 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-wide text-text-tertiary">
+                    <GitCompare className="h-3 w-3" />
+                    Remote Diff
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleLoadRemoteDiff()}
+                    disabled={remoteDiffLoading}
+                    className="flex items-center gap-1 rounded bg-bg-elevated px-2 py-0.5 text-[11px] text-text-secondary hover:text-text-primary disabled:opacity-40"
+                  >
+                    <RefreshCw className={cn("h-3 w-3", remoteDiffLoading && "animate-spin")} />
+                    {remoteDiff ? "Refresh" : "Compare to remote"}
+                  </button>
+                </div>
+                {remoteDiffError && (
+                  <p className="text-[11px] text-danger break-words">{remoteDiffError}</p>
+                )}
+                {remoteDiff && (
+                  <div className="space-y-1.5">
+                    <div className="font-mono text-[10px] text-text-tertiary">
+                      Base SHA: {remoteDiff.sha.slice(0, 12)}
+                    </div>
+                    {remoteDiff.diff.trim() ? (
+                      <UnifiedDiffView diff={remoteDiff.diff} />
+                    ) : (
+                      <p className="text-[11px] text-success">Working tree matches remote.</p>
+                    )}
+                  </div>
+                )}
+              </div>
             )}
           </div>
         )}

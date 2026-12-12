@@ -92,6 +92,27 @@ export type { ThreadSectionCreateResponse } from "./protocol/generated/v2/Thread
 export type { ModelReroutedNotification } from "./protocol/generated/v2/ModelReroutedNotification";
 export type { AuthRecoveryNotification } from "./protocol/generated/v2/AuthRecoveryNotification";
 export type { GuardianWarningNotification } from "./protocol/generated/v2/GuardianWarningNotification";
+export type { ThreadTurnsListParams } from "./protocol/generated/v2/ThreadTurnsListParams";
+export type { ThreadTurnsListResponse } from "./protocol/generated/v2/ThreadTurnsListResponse";
+export type { ThreadTurnsListTurn } from "./protocol/generated/v2/ThreadTurnsListTurn";
+export type { TurnItemsView } from "./protocol/generated/v2/TurnItemsView";
+export type { SortDirection } from "./protocol/generated/v2/SortDirection";
+export type { HookRunSummary } from "./protocol/generated/v2/HookRunSummary";
+export type { HookRunStatus } from "./protocol/generated/v2/HookRunStatus";
+export type { HookOutputEntry } from "./protocol/generated/v2/HookOutputEntry";
+export type { HookStartedNotification } from "./protocol/generated/v2/HookStartedNotification";
+export type { HookCompletedNotification } from "./protocol/generated/v2/HookCompletedNotification";
+export type { GuardianApprovalReview } from "./protocol/generated/v2/GuardianApprovalReview";
+export type { GuardianApprovalReviewAction } from "./protocol/generated/v2/GuardianApprovalReviewAction";
+export type { GuardianApprovalReviewStatus } from "./protocol/generated/v2/GuardianApprovalReviewStatus";
+export type { GuardianRiskLevel } from "./protocol/generated/v2/GuardianRiskLevel";
+export type { ThreadPredictionResult } from "./protocol/generated/v2/ThreadPredictionResult";
+export type { ThreadPredictionUpdatedNotification } from "./protocol/generated/v2/ThreadPredictionUpdatedNotification";
+export type { ThreadReadState } from "./protocol/generated/v2/ThreadReadState";
+export type { ThreadReadStateChangedNotification } from "./protocol/generated/v2/ThreadReadStateChangedNotification";
+export type { GitDiffToRemoteResponse } from "./protocol/generated/GitDiffToRemoteResponse";
+export type { GetConversationSummaryResponse } from "./protocol/generated/GetConversationSummaryResponse";
+export type { ConversationSummary } from "./protocol/generated/ConversationSummary";
 
 import type { RequestId } from "./protocol/generated/RequestId";
 

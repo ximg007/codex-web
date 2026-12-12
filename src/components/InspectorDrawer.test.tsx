@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { InspectorDrawer } from "./InspectorDrawer";
 import { createInitialThreadState } from "@/lib/thread-reducer";
 
@@ -94,5 +94,86 @@ describe("InspectorDrawer", () => {
     );
 
     expect(screen.getAllByText("npm test").length).toBeGreaterThan(0);
+  });
+
+  it("renders pinned goal progress, loads conversation summary, and fetches gitDiffToRemote", async () => {
+    const onFetchSummary = vi.fn().mockResolvedValue({
+      conversationId: "t-2",
+      path: "/tmp/rollout.jsonl",
+      preview: "Investigate bundle size",
+      timestamp: null,
+      updatedAt: null,
+      modelProvider: "openai",
+      cwd: "/repo/codex-web",
+      cliVersion: "0.177.1",
+      source: "cli",
+      gitInfo: { sha: "abc", branch: "main", originUrl: null },
+    });
+    const onFetchRemoteDiff = vi.fn().mockResolvedValue({
+      sha: "abcdef1234567890",
+      diff: "--- a/a.ts\n+++ b/a.ts\n+export const ok = true;",
+    });
+    const state = {
+      ...createInitialThreadState(),
+      threadId: "t-2",
+      cwd: "/repo/codex-web",
+      goal: {
+        threadId: "t-2",
+        objective: "Ship P3 optimizations",
+        status: "active" as const,
+        tokenBudget: 100_000,
+        tokensUsed: 25_000,
+        timeUsedSeconds: 12,
+        createdAt: 1,
+        updatedAt: 2,
+      },
+    };
+
+    const { rerender } = render(
+      <InspectorDrawer
+        open={true}
+        activeTab="context"
+        onTabChange={vi.fn()}
+        onClose={vi.fn()}
+        state={state}
+        cwd="/repo/codex-web"
+        model="gpt-5.3-codex"
+        effort="high"
+        approvalPolicy="on-request"
+        sandboxMode="workspace-write"
+        onCompact={vi.fn()}
+        compacting={false}
+        onFetchSummary={onFetchSummary}
+        onFetchRemoteDiff={onFetchRemoteDiff}
+      />,
+    );
+
+    expect(screen.getAllByText("Ship P3 optimizations").length).toBeGreaterThan(0);
+    fireEvent.click(screen.getAllByRole("button", { name: /Load/i })[0]);
+    await waitFor(() => expect(onFetchSummary).toHaveBeenCalledWith("t-2"));
+    expect((await screen.findAllByText("0.177.1")).length).toBeGreaterThan(0);
+
+    rerender(
+      <InspectorDrawer
+        open={true}
+        activeTab="diff"
+        onTabChange={vi.fn()}
+        onClose={vi.fn()}
+        state={state}
+        cwd="/repo/codex-web"
+        model="gpt-5.3-codex"
+        effort="high"
+        approvalPolicy="on-request"
+        sandboxMode="workspace-write"
+        onCompact={vi.fn()}
+        compacting={false}
+        onFetchSummary={onFetchSummary}
+        onFetchRemoteDiff={onFetchRemoteDiff}
+      />,
+    );
+
+    fireEvent.click(screen.getAllByRole("button", { name: /Compare to remote/i })[0]);
+    await waitFor(() => expect(onFetchRemoteDiff).toHaveBeenCalledWith("/repo/codex-web"));
+    expect((await screen.findAllByText(/Base SHA: abcdef123456/)).length).toBeGreaterThan(0);
   });
 });

@@ -8,6 +8,7 @@ import type {
   ThreadGoal,
   ThreadItem,
   ThreadTokenUsage,
+  ThreadTurnsListTurn,
   TurnPlanStep,
   UserInput,
 } from "./types";
@@ -37,6 +38,47 @@ export interface AuthRecoveryState {
   message: string;
 }
 
+export interface HookRunView {
+  id: string;
+  eventName: string;
+  status: string;
+  durationMs: number | null;
+  statusMessage: string | null;
+  outputSummary: string | null;
+}
+
+export interface GuardianReviewView {
+  reviewId: string;
+  status: string;
+  riskLevel: string | null;
+  rationale: string | null;
+  actionLabel: string;
+  targetItemId: string | null;
+}
+
+export interface ThreadPredictionState {
+  text: string;
+  sourceTurnId: string;
+}
+
+export const MAX_STREAMING_COMMAND_OUTPUT_CHARS = 256_000;
+const TRUNCATION_BANNER = "... [earlier output truncated to preserve responsiveness] ...\n";
+
+export function appendBoundedOutput(existing: string, delta: string): string {
+  const combined = `${existing}${delta}`;
+  if (combined.length <= MAX_STREAMING_COMMAND_OUTPUT_CHARS) {
+    return combined;
+  }
+  const keepLen = Math.max(1024, MAX_STREAMING_COMMAND_OUTPUT_CHARS - TRUNCATION_BANNER.length);
+  return `${TRUNCATION_BANNER}${combined.slice(-keepLen)}`;
+}
+
+export function isContextOverflowError(message: string): boolean {
+  return /context[_\s-]*(window|length)[_\s-]*(exceeded|limit|overflow)|maximum context length|prompt is too long|too many tokens|input length.*exceeds/i.test(
+    message,
+  );
+}
+
 export interface ThreadViewState {
   generation: number;
   threadId: string | null;
@@ -51,6 +93,7 @@ export interface ThreadViewState {
   goal: ThreadGoal | null;
   items: ThreadItem[];
   itemTurnIds: Record<string, string>;
+  earlierTurnsCursor: string | null;
   activeTurnId: string | null;
   turnActive: boolean;
   lastTurnFailed: boolean;
@@ -65,6 +108,11 @@ export interface ThreadViewState {
   pendingRequests: PendingServerRequest[];
   queuedSubmissions: QueuedPrompt[];
   authRecovery: AuthRecoveryState | null;
+  hookRuns: HookRunView[];
+  guardianReviews: GuardianReviewView[];
+  strictReviewRequired: boolean;
+  prediction: ThreadPredictionState | null;
+  contextOverflow: { message: string } | null;
   notices: ThreadNotice[];
 }
 
@@ -83,6 +131,7 @@ export function createInitialThreadState(generation = 0): ThreadViewState {
     goal: null,
     items: [],
     itemTurnIds: {},
+    earlierTurnsCursor: null,
     activeTurnId: null,
     turnActive: false,
     lastTurnFailed: false,
@@ -97,6 +146,11 @@ export function createInitialThreadState(generation = 0): ThreadViewState {
     pendingRequests: [],
     queuedSubmissions: [],
     authRecovery: null,
+    hookRuns: [],
+    guardianReviews: [],
+    strictReviewRequired: false,
+    prediction: null,
+    contextOverflow: null,
     notices: [],
   };
 }
@@ -162,6 +216,105 @@ export function setThreadGoalState(
   goal: ThreadGoal | null,
 ): ThreadViewState {
   return { ...state, goal };
+}
+
+export function setEarlierTurnsCursor(
+  state: ThreadViewState,
+  cursor: string | null,
+): ThreadViewState {
+  if (state.earlierTurnsCursor === cursor) return state;
+  return { ...state, earlierTurnsCursor: cursor };
+}
+
+export function prependEarlierTurns(
+  state: ThreadViewState,
+  turns: ThreadTurnsListTurn[],
+  nextCursor: string | null,
+): ThreadViewState {
+  const existingIds = new Set(state.items.map((item) => item.id));
+  const olderItems: ThreadItem[] = [];
+  const nextItemTurnIds = { ...state.itemTurnIds };
+
+  // Descending pages arrive newest-first; sort chronologically by reversing when needed
+  const chronological = [...turns].reverse();
+  for (const turn of chronological) {
+    for (const item of turn.items ?? []) {
+      if (!item?.id || existingIds.has(item.id)) continue;
+      existingIds.add(item.id);
+      olderItems.push(item);
+      if (turn.id) {
+        nextItemTurnIds[item.id] = turn.id;
+      }
+    }
+  }
+
+  return {
+    ...state,
+    items: olderItems.length > 0 ? [...olderItems, ...state.items] : state.items,
+    itemTurnIds: nextItemTurnIds,
+    earlierTurnsCursor: nextCursor,
+  };
+}
+
+export function dismissPrediction(state: ThreadViewState): ThreadViewState {
+  if (!state.prediction) return state;
+  return { ...state, prediction: null };
+}
+
+export function dismissContextOverflow(state: ThreadViewState): ThreadViewState {
+  if (!state.contextOverflow) return state;
+  return { ...state, contextOverflow: null };
+}
+
+export function reconcileHydratedThread(
+  state: ThreadViewState,
+  thread: Thread,
+): ThreadViewState {
+  if (!state.threadId || thread.id !== state.threadId) {
+    return state;
+  }
+  const serverItems: ThreadItem[] = [];
+  const itemTurnIds: Record<string, string> = { ...state.itemTurnIds };
+  let activeTurnId: string | null = null;
+  for (const turn of thread.turns ?? []) {
+    for (const item of turn.items ?? []) {
+      serverItems.push(item);
+      if (item.id && turn.id) {
+        itemTurnIds[item.id] = turn.id;
+      }
+    }
+    if (turn.status === "inProgress") {
+      activeTurnId = turn.id;
+    }
+  }
+
+  const serverIds = new Set(serverItems.map((item) => item.id));
+  // Preserve any older paginated items loaded via thread/turns/list that precede server snapshot
+  const preservedEarlier: ThreadItem[] = [];
+  for (const existing of state.items) {
+    if (serverIds.has(existing.id)) break;
+    if (!existing.id.startsWith("client-")) {
+      preservedEarlier.push(existing);
+    }
+  }
+  const mergedItems = serverItems.length > 0 ? [...preservedEarlier, ...serverItems] : state.items;
+  const turnActive = activeTurnId !== null;
+
+  return {
+    ...state,
+    threadName: thread.name ?? state.threadName,
+    cwd: thread.cwd ?? state.cwd,
+    model: thread.model ?? state.model,
+    items: mergedItems,
+    itemTurnIds,
+    activeTurnId,
+    turnActive,
+    streamingMessages: turnActive ? state.streamingMessages : {},
+    streamingReasoning: turnActive ? state.streamingReasoning : {},
+    streamingCommandOutput: turnActive ? state.streamingCommandOutput : {},
+    streamingPlans: turnActive ? state.streamingPlans : {},
+    streamingMcpProgress: turnActive ? state.streamingMcpProgress : {},
+  };
 }
 
 export function enqueueSubmission(
@@ -341,6 +494,79 @@ function extractThreadId(params: Record<string, unknown>): string | null {
   return null;
 }
 
+function toFiniteNumber(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "bigint") return Number(value);
+  if (typeof value === "string" && value.trim()) {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+function parseHookRunView(run: unknown): HookRunView | null {
+  if (!run || typeof run !== "object") return null;
+  const rec = run as Record<string, unknown>;
+  const id = typeof rec.id === "string" ? rec.id : null;
+  if (!id) return null;
+  const entries = Array.isArray(rec.entries) ? rec.entries : [];
+  const lastEntry = entries.length > 0 ? (entries[entries.length - 1] as Record<string, unknown>) : null;
+  const outputSummary =
+    lastEntry && typeof lastEntry.text === "string" && lastEntry.text.trim()
+      ? lastEntry.text.trim().slice(0, 160)
+      : null;
+  return {
+    id,
+    eventName: typeof rec.eventName === "string" ? rec.eventName : "hook",
+    status: typeof rec.status === "string" ? rec.status : "running",
+    durationMs: toFiniteNumber(rec.durationMs),
+    statusMessage: typeof rec.statusMessage === "string" && rec.statusMessage.trim()
+      ? rec.statusMessage.trim()
+      : null,
+    outputSummary,
+  };
+}
+
+function describeGuardianAction(action: unknown): string {
+  if (!action || typeof action !== "object") return "action";
+  const rec = action as Record<string, unknown>;
+  const type = typeof rec.type === "string" ? rec.type : "action";
+  if (type === "command" && typeof rec.command === "string") {
+    return rec.command.slice(0, 72);
+  }
+  if (type === "execve" && typeof rec.program === "string") {
+    return rec.program;
+  }
+  if (type === "networkAccess" && typeof rec.host === "string") {
+    return `${rec.host}:${typeof rec.port === "number" ? rec.port : ""}`.replace(/:$/, "");
+  }
+  if (type === "mcpToolCall" && typeof rec.toolName === "string") {
+    return `${typeof rec.server === "string" ? `${rec.server}:` : ""}${rec.toolName}`;
+  }
+  if (type === "applyPatch" && Array.isArray(rec.files)) {
+    return `patch (${rec.files.length} files)`;
+  }
+  return type;
+}
+
+function parseGuardianReviewView(payload: Record<string, unknown>): GuardianReviewView | null {
+  const reviewId = typeof payload.reviewId === "string" ? payload.reviewId : null;
+  if (!reviewId) return null;
+  const review = (payload.review && typeof payload.review === "object"
+    ? payload.review
+    : {}) as Record<string, unknown>;
+  return {
+    reviewId,
+    status: typeof review.status === "string" ? review.status : "inProgress",
+    riskLevel: typeof review.riskLevel === "string" ? review.riskLevel : null,
+    rationale: typeof review.rationale === "string" && review.rationale.trim()
+      ? review.rationale.trim()
+      : null,
+    actionLabel: describeGuardianAction(payload.action),
+    targetItemId: typeof payload.targetItemId === "string" ? payload.targetItemId : null,
+  };
+}
+
 export function applyServerRequest(
   state: ThreadViewState,
   method: string,
@@ -388,12 +614,16 @@ export function applyServerNotification(
         turnActive: true,
         lastTurnFailed: false,
         activeTurnId: turn?.id ?? state.activeTurnId,
+        prediction: null,
+        strictReviewRequired: false,
+        contextOverflow: null,
       };
     }
 
     case "turn/completed": {
       const turn = payload.turn as { status?: string; error?: { message?: string } | null } | undefined;
       const failed = turn?.status === "failed" || Boolean(turn?.error?.message);
+      const turnErrorMessage = turn?.error?.message ?? "";
       const nextNotices =
         turn?.error?.message
           ? [
@@ -415,6 +645,10 @@ export function applyServerNotification(
         streamingCommandOutput: {},
         streamingPlans: {},
         streamingMcpProgress: {},
+        strictReviewRequired: false,
+        contextOverflow: isContextOverflowError(turnErrorMessage)
+          ? { message: turnErrorMessage }
+          : state.contextOverflow,
         notices: nextNotices,
       };
     }
@@ -575,7 +809,7 @@ export function applyServerNotification(
         ...state,
         streamingCommandOutput: {
           ...state.streamingCommandOutput,
-          [itemId]: `${state.streamingCommandOutput[itemId] ?? ""}${delta}`,
+          [itemId]: appendBoundedOutput(state.streamingCommandOutput[itemId] ?? "", delta),
         },
       };
     }
@@ -675,10 +909,11 @@ export function applyServerNotification(
         },
       ];
       if (alreadyHasCompaction) {
-        return { ...state, notices };
+        return { ...state, contextOverflow: null, notices };
       }
       return {
         ...state,
+        contextOverflow: null,
         items: [
           ...state.items,
           {
@@ -784,6 +1019,48 @@ export function applyServerNotification(
       return state;
     }
 
+    case "hook/started":
+    case "hook/completed": {
+      const parsed = parseHookRunView(payload.run);
+      if (!parsed) return state;
+      const existingIdx = state.hookRuns.findIndex((entry) => entry.id === parsed.id);
+      const nextHooks =
+        existingIdx >= 0
+          ? state.hookRuns.map((entry, idx) => (idx === existingIdx ? parsed : entry))
+          : [...state.hookRuns.slice(-7), parsed];
+      return { ...state, hookRuns: nextHooks };
+    }
+
+    case "item/autoApprovalReview/started":
+    case "item/autoApprovalReview/completed": {
+      const parsed = parseGuardianReviewView(payload);
+      if (!parsed) return state;
+      const existingIdx = state.guardianReviews.findIndex(
+        (entry) => entry.reviewId === parsed.reviewId,
+      );
+      const nextReviews =
+        existingIdx >= 0
+          ? state.guardianReviews.map((entry, idx) => (idx === existingIdx ? parsed : entry))
+          : [...state.guardianReviews.slice(-5), parsed];
+      return { ...state, guardianReviews: nextReviews };
+    }
+
+    case "autoApprovalReview/strictReviewRequired": {
+      return { ...state, strictReviewRequired: true };
+    }
+
+    case "thread/prediction/updated": {
+      const result = payload.result as { type?: string; text?: string | null } | undefined;
+      const sourceTurnId = typeof payload.sourceTurnId === "string" ? payload.sourceTurnId : "";
+      if (result?.type === "completed" && typeof result.text === "string" && result.text.trim()) {
+        return {
+          ...state,
+          prediction: { text: result.text.trim(), sourceTurnId },
+        };
+      }
+      return { ...state, prediction: null };
+    }
+
     case "serverRequest/resolved": {
       const requestId = payload.requestId as RequestId | undefined;
       if (requestId === undefined) return state;
@@ -816,6 +1093,9 @@ export function applyServerNotification(
       return {
         ...state,
         turnActive: willRetry ? state.turnActive : false,
+        contextOverflow: isContextOverflowError(message)
+          ? { message }
+          : state.contextOverflow,
         notices: [
           ...state.notices.slice(-4),
           {

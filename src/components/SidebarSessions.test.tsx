@@ -23,6 +23,7 @@ const mockCreateThreadSection = vi.fn().mockResolvedValue({
 });
 const mockDeleteThreadSection = vi.fn().mockResolvedValue(undefined);
 const mockMoveThreadToSection = vi.fn().mockResolvedValue(undefined);
+const mockMarkThreadRead = vi.fn();
 
 const SAMPLE_SECTIONS = [
   { id: "sec-pinned", name: "Pinned", appearance: null },
@@ -34,8 +35,36 @@ const SAMPLE_THREADS = [
     id: "thread-alpha-1234",
     name: "Alpha Session",
     preview: "Hello world",
+    forkedFromId: null,
     section: null,
     updatedAt: Math.floor(Date.now() / 1000) - 60,
+    status: { type: "idle" },
+  },
+  {
+    id: "thread-beta-5678",
+    name: "Beta Unread",
+    preview: "New CLI update",
+    forkedFromId: null,
+    section: null,
+    updatedAt: Math.floor(Date.now() / 1000) - 30,
+    status: { type: "idle" },
+  },
+  {
+    id: "thread-alpha-fork-1",
+    name: "Alpha Fork 1",
+    preview: "Child branch 1",
+    forkedFromId: "thread-alpha-1234",
+    section: null,
+    updatedAt: Math.floor(Date.now() / 1000) - 20,
+    status: { type: "idle" },
+  },
+  {
+    id: "thread-alpha-fork-2",
+    name: "Alpha Fork 1.1",
+    preview: "Grandchild branch",
+    forkedFromId: "thread-alpha-fork-1",
+    section: null,
+    updatedAt: Math.floor(Date.now() / 1000) - 10,
     status: { type: "idle" },
   },
 ] as unknown as Thread[];
@@ -45,8 +74,10 @@ vi.mock("@/contexts/CodexContext", () => ({
     client: mockClient,
     recentThreads: SAMPLE_THREADS,
     threadSections: SAMPLE_SECTIONS,
+    unreadThreadIds: new Set(["thread-beta-5678"]),
     threadsLoading: false,
     activeThreadId: "thread-alpha-1234",
+    markThreadRead: mockMarkThreadRead,
     upsertRecentThread: mockUpsertRecentThread,
     touchRecentThread: mockTouchRecentThread,
     refreshRecentThreads: mockRefreshRecentThreads,
@@ -93,7 +124,7 @@ describe("SidebarSessions context menu", () => {
       </MemoryRouter>,
     );
 
-    const sessionBtn = screen.getByText("Alpha Session").closest("button")!;
+    const sessionBtn = screen.getByText("Beta Unread").closest("button")!;
     fireEvent.contextMenu(sessionBtn, { clientX: 80, clientY: 120, shiftKey: true });
     expect(screen.queryByRole("menu")).toBeNull();
 
@@ -105,7 +136,7 @@ describe("SidebarSessions context menu", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Delete" }));
     await waitFor(() =>
-      expect(mockClient.deleteThread).toHaveBeenCalledWith("thread-alpha-1234"),
+      expect(mockClient.deleteThread).toHaveBeenCalledWith("thread-beta-5678"),
     );
   });
 
@@ -128,5 +159,87 @@ describe("SidebarSessions context menu", () => {
     await waitFor(() =>
       expect(mockMoveThreadToSection).toHaveBeenCalledWith("thread-alpha-1234", "sec-pinned"),
     );
+  });
+
+  it("renders unread indicator from thread/readState/changed and clears it on click", () => {
+    render(
+      <MemoryRouter initialEntries={["/chat"]}>
+        <SidebarSessions collapsed={false} />
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByLabelText("Unread activity")).toBeTruthy();
+    fireEvent.click(screen.getByText("Beta Unread").closest("button")!);
+    expect(mockMarkThreadRead).toHaveBeenCalledWith("thread-beta-5678");
+  });
+
+  it("collapses child forks under their main thread and expands/collapses on click", () => {
+    render(
+      <MemoryRouter initialEntries={["/chat"]}>
+        <SidebarSessions collapsed={false} />
+      </MemoryRouter>,
+    );
+
+    // Child forks are collapsed by default when main root is active
+    expect(screen.queryByText("Alpha Fork 1")).toBeNull();
+    expect(screen.queryByText("Alpha Fork 1.1")).toBeNull();
+
+    const toggleBtn = screen.getByRole("button", { name: "Expand 2 child forks" });
+    fireEvent.click(toggleBtn);
+    expect(screen.getByText("Alpha Fork 1")).toBeTruthy();
+    expect(screen.getByText("Alpha Fork 1.1")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Collapse 2 child forks" }));
+    expect(screen.queryByText("Alpha Fork 1")).toBeNull();
+  });
+
+  it("deletes parent thread with child forks in strict child->parent order and shows explicit errors on failure", async () => {
+    const deleteOrder: string[] = [];
+    mockClient.deleteThread.mockImplementation(async (id: string) => {
+      deleteOrder.push(id);
+    });
+
+    render(
+      <MemoryRouter initialEntries={["/chat"]}>
+        <SidebarSessions collapsed={false} />
+      </MemoryRouter>,
+    );
+
+    const rootBtn = screen.getByText("Alpha Session").closest("button")!;
+    fireEvent.contextMenu(rootBtn, { clientX: 80, clientY: 120 });
+    fireEvent.click(screen.getByRole("menuitem", { name: "Delete..." }));
+
+    expect(screen.getByText(/子 Fork 分支/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Archive" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Delete tree (3)" }));
+
+    await waitFor(() =>
+      expect(deleteOrder).toEqual([
+        "thread-alpha-fork-2",
+        "thread-alpha-fork-1",
+        "thread-alpha-1234",
+      ]),
+    );
+
+    // Surface explicit error alert + Archive fallback when server rejects deletion
+    mockClient.deleteThread.mockRejectedValueOnce(new Error("cannot delete thread with child forks"));
+    const betaBtn = screen.getByText("Beta Unread").closest("button")!;
+    fireEvent.contextMenu(betaBtn, { clientX: 80, clientY: 120 });
+    fireEvent.click(screen.getByRole("menuitem", { name: "Delete..." }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+
+    await waitFor(() => expect(screen.getByRole("alert")).toBeTruthy());
+    expect(screen.getByText(/cannot delete thread with child forks/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Archive" })).toBeTruthy();
+
+    // Surface active-writer lock explanation + Archive fallback
+    mockClient.deleteThread.mockRejectedValueOnce(
+      new Error("thread thread-beta-5678 already has an active writer"),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    await waitFor(() =>
+      expect(screen.getByText(/正被另一个 Codex 终端\/桌面端或标签页占用写入/)).toBeTruthy(),
+    );
+    expect(screen.getByRole("button", { name: "Archive" })).toBeTruthy();
   });
 });

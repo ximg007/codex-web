@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { MessageSquare, Trash2, Loader2, Plus, AlertTriangle, Search, X, Archive, ArchiveRestore } from "lucide-react";
 import { useCodex } from "@/contexts/CodexContext";
 import { cn } from "@/lib/utils";
+import { isActiveWriterDeleteError, isChildForkDeleteError } from "@/lib/thread-tree";
 import type { Thread } from "@/lib/types";
 
 // ── Helpers ───────────────────────────────────────────────────────────
@@ -69,18 +70,27 @@ function ConfirmDialog({
   open,
   onConfirm,
   onCancel,
+  onArchive,
   title,
   message,
+  errorMessage,
   loading,
 }: {
   open: boolean;
   onConfirm: () => void;
   onCancel: () => void;
+  onArchive?: () => void;
   title: string;
   message: string;
+  errorMessage?: string | null;
   loading?: boolean;
 }) {
   if (!open) return null;
+  const showArchiveFallback = Boolean(
+    onArchive &&
+      errorMessage &&
+      (isChildForkDeleteError(errorMessage) || isActiveWriterDeleteError(errorMessage)),
+  );
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center">
       <div className="absolute inset-0 bg-bg-overlay" onClick={onCancel} />
@@ -94,13 +104,42 @@ function ConfirmDialog({
             <p className="mt-1 text-xs text-text-secondary">{message}</p>
           </div>
         </div>
-        <div className="mt-4 flex justify-end gap-2">
+        {errorMessage && (
+          <div
+            role="alert"
+            className="mt-3 space-y-1 rounded-md border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger"
+          >
+            <div className="font-medium">删除失败</div>
+            <div className="break-words font-mono text-[11px] opacity-90">{errorMessage}</div>
+            {isChildForkDeleteError(errorMessage) && (
+              <div className="text-[11px] text-warning">
+                提示：该会话存在子 Fork 分支，请先删除子分支或改用「Archive」。
+              </div>
+            )}
+            {isActiveWriterDeleteError(errorMessage) && (
+              <div className="text-[11px] text-warning">
+                提示：该会话正被其他终端/桌面端或标签页占用写入，请先关闭占用窗口，或点击「Archive」隐藏。
+              </div>
+            )}
+          </div>
+        )}
+        <div className="mt-4 flex flex-wrap justify-end gap-2">
           <button
             onClick={onCancel}
             className="rounded-md bg-bg-elevated px-3 py-1.5 text-xs text-text-secondary hover:text-text-primary"
           >
             Cancel
           </button>
+          {showArchiveFallback && onArchive && (
+            <button
+              onClick={onArchive}
+              disabled={loading}
+              className="flex items-center gap-1.5 rounded-md bg-bg-elevated px-3 py-1.5 text-xs text-text-primary hover:bg-accent/15 hover:text-accent disabled:opacity-50"
+            >
+              <Archive className="h-3 w-3" />
+              Archive
+            </button>
+          )}
           <button
             onClick={onConfirm}
             disabled={loading}
@@ -202,6 +241,7 @@ export default function SessionsPage() {
   const [loadingMore, setLoadingMore] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Thread | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [showArchived, setShowArchived] = useState(false);
 
@@ -244,6 +284,7 @@ export default function SessionsPage() {
   const handleResume = (threadId: string) => navigate(`/chat?thread=${threadId}`);
   const handleDeleteClick = (e: React.MouseEvent, thread: Thread) => {
     e.stopPropagation();
+    setDeleteError(null);
     setDeleteTarget(thread);
   };
 
@@ -265,13 +306,31 @@ export default function SessionsPage() {
   const handleDeleteConfirm = async () => {
     if (!deleteTarget) return;
     setDeleting(true);
+    setDeleteError(null);
     try {
       await client.deleteThread(deleteTarget.id);
       setThreads((prev) => prev.filter((t) => t.id !== deleteTarget.id));
       refreshRecentThreads();
       setDeleteTarget(null);
+      setDeleteError(null);
     } catch (err) {
-      setError(String(err));
+      setDeleteError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const handleArchiveFromDeleteDialog = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      await client.archiveThread(deleteTarget.id);
+      setThreads((prev) => prev.filter((item) => item.id !== deleteTarget.id));
+      refreshRecentThreads();
+      setDeleteTarget(null);
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : String(err));
     } finally {
       setDeleting(false);
     }
@@ -460,9 +519,14 @@ export default function SessionsPage() {
       <ConfirmDialog
         open={deleteTarget !== null}
         onConfirm={handleDeleteConfirm}
-        onCancel={() => setDeleteTarget(null)}
+        onCancel={() => {
+          setDeleteTarget(null);
+          setDeleteError(null);
+        }}
+        onArchive={!showArchived ? handleArchiveFromDeleteDialog : undefined}
         title="Delete session?"
         message={`This will permanently delete "${deleteTarget ? getDisplayName(deleteTarget) : "this session"}" and all its messages.`}
+        errorMessage={deleteError}
         loading={deleting}
       />
     </div>

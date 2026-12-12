@@ -6,6 +6,12 @@ import { Check, Copy } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useThrottleMarkdownRender } from "@/hooks/useThrottleMarkdownRender";
 
+const REMARK_PLUGINS = [remarkGfm];
+
+const REHYPE_PLUGINS = [
+  [rehypeHighlight, { detect: true, ignoreMissing: true }] as const,
+];
+
 // ── Code block with copy button ──────────────────────────────────────
 
 function CodeBlock({ className, children }: { className?: string; children: React.ReactNode }) {
@@ -154,8 +160,8 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
   return (
     <div className={cn("text-sm text-text-primary", className)}>
       <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        rehypePlugins={[[rehypeHighlight, { detect: true, ignoreMissing: true }]]}
+        remarkPlugins={REMARK_PLUGINS}
+        rehypePlugins={REHYPE_PLUGINS as never}
         components={markdownComponents}
       >
         {renderedContent}
