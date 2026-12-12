@@ -607,6 +607,70 @@ describe("thread-reducer", () => {
     expect(state.items.map((item) => item.id)).toEqual(["msg-1", "msg-2"]);
   });
 
+  it("preserves pending optimistic user messages during reconnect reconciliation until echoed by server", () => {
+    let state = hydrateThread(beginThreadLoad(createInitialThreadState()), 1, {
+      thread: makeThread({
+        id: "thr-opt",
+        turns: [
+          {
+            id: "turn-1",
+            status: "completed",
+            error: null,
+            items: [{ type: "agentMessage", id: "msg-1", text: "Earlier" } as never],
+          } as never,
+        ],
+      }),
+    });
+    state = appendOptimisticUserMessage(state, "client-pending-1", "Just sent before refresh");
+
+    // Server snapshot doesn't yet include client-pending-1
+    state = reconcileHydratedThread(
+      state,
+      makeThread({
+        id: "thr-opt",
+        turns: [
+          {
+            id: "turn-1",
+            status: "completed",
+            error: null,
+            items: [{ type: "agentMessage", id: "msg-1", text: "Earlier" } as never],
+          } as never,
+        ],
+      }),
+    );
+    expect(state.items.map((item) => item.id)).toEqual(["msg-1", "client-pending-1"]);
+
+    // Once server snapshot echoes clientId, optimistic duplicate is replaced
+    state = reconcileHydratedThread(
+      state,
+      makeThread({
+        id: "thr-opt",
+        turns: [
+          {
+            id: "turn-1",
+            status: "completed",
+            error: null,
+            items: [{ type: "agentMessage", id: "msg-1", text: "Earlier" } as never],
+          } as never,
+          {
+            id: "turn-2",
+            status: "inProgress",
+            error: null,
+            items: [
+              {
+                type: "userMessage",
+                id: "server-msg-2",
+                clientId: "client-pending-1",
+                content: [{ type: "text", text: "Just sent before refresh", text_elements: [] }],
+              } as never,
+            ],
+          } as never,
+        ],
+      }),
+    );
+    expect(state.items.map((item) => item.id)).toEqual(["msg-1", "server-msg-2"]);
+  });
+
   it("bounds runaway streaming command output and classifies context window overflow errors", () => {
     const huge = "a".repeat(MAX_STREAMING_COMMAND_OUTPUT_CHARS + 5_000);
     const bounded = appendBoundedOutput(huge, "TAIL_MARKER");

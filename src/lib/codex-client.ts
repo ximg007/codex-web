@@ -680,4 +680,44 @@ export class CodexClient {
   async writeConfigBatch(edits: { keyPath: string; value: unknown; mergeStrategy?: string }[]): Promise<unknown> {
     return this.request("config/batchWrite", { edits });
   }
+
+  async getGatewayStatus(): Promise<Record<string, unknown>> {
+    return this.request<Record<string, unknown>>("gateway/status", {});
+  }
+
+  async getGatewayCapabilities(): Promise<Record<string, unknown>> {
+    return this.request<Record<string, unknown>>("gateway/capabilities", {});
+  }
+
+  async listGatewayQueue(threadId: string): Promise<{
+    items: Array<{
+      id: string;
+      threadId: string;
+      idempotencyKey: string;
+      payload: { input?: UserInput[]; displayText?: string };
+      mode: "queue" | "steer";
+      status: string;
+      createdAt: number;
+    }>;
+  }> {
+    return this.request("gateway/queue/list", { threadId });
+  }
+
+  async enqueueGatewaySubmission(params: {
+    threadId: string;
+    idempotencyKey: string;
+    payload: { input: UserInput[]; displayText?: string };
+    mode?: "queue" | "steer";
+  }): Promise<{
+    dispatchedImmediately: boolean;
+    degraded: boolean;
+    deduplicated?: boolean;
+    record?: { id: string; createdAt: number };
+  }> {
+    return this.request("gateway/queue/enqueue", params);
+  }
+
+  async removeGatewayQueueItem(id: string): Promise<{ removed: boolean }> {
+    return this.request("gateway/queue/remove", { id });
+  }
 }

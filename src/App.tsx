@@ -65,7 +65,7 @@ function NavTooltip({ label, children, collapsed }: { label: string; children: R
 
 function Sidebar() {
   const { pathname } = useLocation();
-  const { connectionState, serverInfo, rateLimits, mcpServers } = useCodex();
+  const { connectionState, serverInfo, rateLimits, mcpServers, activeThreadId } = useCodex();
   const primaryQuota = rateLimits?.rateLimits?.primary ?? null;
   const quotaRemaining = primaryQuota
     ? Math.max(0, 100 - Math.round(primaryQuota.usedPercent))
@@ -146,10 +146,14 @@ function Sidebar() {
         {NAV_ITEMS.map((item) => {
           const active = pathname === item.path || pathname.startsWith(item.path + "/");
           const Icon = item.icon;
+          const targetTo =
+            item.path === "/chat" && activeThreadId
+              ? `/chat?thread=${activeThreadId}`
+              : item.path;
           return (
             <NavTooltip key={item.path} label={item.label} collapsed={collapsed}>
               <NavLink
-                to={item.path}
+                to={targetTo}
                 className={cn(
                   "flex items-center gap-3 text-sm transition-colors",
                   collapsed ? "justify-center py-2.5 mx-auto w-10 rounded-md" : "px-4 py-2.5 rounded-r-md border-l-2",
@@ -276,20 +280,33 @@ function RouteFallback() {
 }
 
 function AppShell() {
+  const { pathname } = useLocation();
+  const isNonChatRoute =
+    pathname === "/sessions" ||
+    pathname.startsWith("/sessions/") ||
+    pathname === "/tools" ||
+    pathname.startsWith("/tools/") ||
+    pathname === "/config" ||
+    pathname.startsWith("/config/");
+
   return (
     <div className="flex h-dvh overflow-hidden bg-bg-base text-text-primary">
       <Sidebar />
       <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        <Suspense fallback={<RouteFallback />}>
-          <Routes>
-            <Route path="/" element={<ErrorBoundary><ChatPage /></ErrorBoundary>} />
-            <Route path="/chat" element={<ErrorBoundary><ChatPage /></ErrorBoundary>} />
-            <Route path="/sessions" element={<ErrorBoundary><SessionsPage /></ErrorBoundary>} />
-            <Route path="/tools" element={<ErrorBoundary><ToolsPage /></ErrorBoundary>} />
-            <Route path="/config" element={<ErrorBoundary><ConfigPage /></ErrorBoundary>} />
-            <Route path="*" element={<ErrorBoundary><ChatPage /></ErrorBoundary>} />
-          </Routes>
-        </Suspense>
+        <div className={cn("min-h-0 flex-1 flex-col", isNonChatRoute ? "hidden" : "flex")}>
+          <ErrorBoundary>
+            <ChatPage isActive={!isNonChatRoute} />
+          </ErrorBoundary>
+        </div>
+        {isNonChatRoute && (
+          <Suspense fallback={<RouteFallback />}>
+            <Routes>
+              <Route path="/sessions" element={<ErrorBoundary><SessionsPage /></ErrorBoundary>} />
+              <Route path="/tools" element={<ErrorBoundary><ToolsPage /></ErrorBoundary>} />
+              <Route path="/config" element={<ErrorBoundary><ConfigPage /></ErrorBoundary>} />
+            </Routes>
+          </Suspense>
+        )}
       </main>
     </div>
   );

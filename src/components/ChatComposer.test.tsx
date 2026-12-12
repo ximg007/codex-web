@@ -219,4 +219,35 @@ describe("ChatComposer", () => {
     fireEvent.keyDown(textarea, { key: "Enter" });
     expect(onRunShellCommand).toHaveBeenCalledWith("git status");
   });
+
+  it("restores message text and attachments when onSend returns false", async () => {
+    const onSend = vi.fn().mockResolvedValue(false);
+    renderComposer({ threadId: "thread-fail", onSend });
+    const textarea = screen.getByRole("textbox") as HTMLTextAreaElement;
+
+    fireEvent.change(textarea, { target: { value: "Do not swallow this message" } });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(textarea.value).toBe("Do not swallow this message"));
+  });
+
+  it("persists unsent draft per thread across remounts and clears it after successful send", async () => {
+    sessionStorage.clear();
+    const onSend = vi.fn().mockResolvedValue(true);
+    const first = renderComposer({ threadId: "thread-draft-1", onSend });
+    const firstTextarea = screen.getByRole("textbox") as HTMLTextAreaElement;
+
+    fireEvent.change(firstTextarea, { target: { value: "Draft surviving refresh" } });
+    first.unmount();
+
+    renderComposer({ threadId: "thread-draft-1", onSend });
+    const restoredTextarea = screen.getByRole("textbox") as HTMLTextAreaElement;
+    expect(restoredTextarea.value).toBe("Draft surviving refresh");
+
+    fireEvent.keyDown(restoredTextarea, { key: "Enter" });
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(restoredTextarea.value).toBe(""));
+    expect(sessionStorage.getItem("codex-web-draft:thread-draft-1")).toBeNull();
+  });
 });

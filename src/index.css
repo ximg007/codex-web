@@ -7,16 +7,16 @@
   --color-bg-overlay: #0a0b10cc;
   --color-border-default: #2a2e3d;
   --color-border-subtle: #1e2230;
-  --color-text-primary: #e2e4ec;
-  --color-text-secondary: #8b90a3;
-  --color-text-tertiary: #5a6075;
-  --color-accent: #00d4aa;
-  --color-accent-dim: #00d4aa20;
-  --color-accent-glow: #00d4aa40;
-  --color-warning: #f5a623;
-  --color-danger: #f0506e;
-  --color-success: #00d4aa;
-  --color-info: #4a9eff;
+  --color-text-primary: #e6e9f2;
+  --color-text-secondary: #98a0b8;
+  --color-text-tertiary: #646c86;
+  --color-accent: #7aa2f7;
+  --color-accent-dim: #7aa2f71f;
+  --color-accent-glow: #7aa2f740;
+  --color-warning: #e5a94c;
+  --color-danger: #f06a7e;
+  --color-success: #67b7e8;
+  --color-info: #a78bfa;
   --font-mono: "SF Mono", "Cascadia Code", "Fira Code", "JetBrains Mono", monospace;
 }
 
@@ -113,53 +113,53 @@ body {
 /* ── Highlight.js dark theme (custom, matches codex-web palette) ──── */
 
 .hljs {
-  color: #e2e4ec;
+  color: #e6e9f2;
   background: transparent;
 }
 
 .hljs-comment, .hljs-quote {
-  color: #5a6075;
+  color: #646c86;
   font-style: italic;
 }
 
 .hljs-keyword, .hljs-selector-tag, .hljs-literal, .hljs-section, .hljs-link {
-  color: #c678dd;
+  color: #bb9af7;
 }
 
 .hljs-string, .hljs-attr, .hljs-symbol, .hljs-attribute, .hljs-addition {
-  color: #00d4aa;
+  color: #e0af68;
 }
 
 .hljs-number, .hljs-meta, .hljs-built_in, .hljs-builtin-name, .hljs-literal {
-  color: #d19a66;
+  color: #ff9e64;
 }
 
 .hljs-title, .hljs-name, .hljs-type {
-  color: #61afef;
+  color: #7aa2f7;
 }
 
 .hljs-function .hljs-title {
-  color: #61afef;
+  color: #7aa2f7;
 }
 
 .hljs-params {
-  color: #e2e4ec;
+  color: #e6e9f2;
 }
 
 .hljs-variable, .hljs-template-variable, .hljs-class .hljs-title {
-  color: #e06c75;
+  color: #f06a7e;
 }
 
 .hljs-tag, .hljs-selector-id, .hljs-selector-class {
-  color: #e06c75;
+  color: #f06a7e;
 }
 
 .hljs-deletion {
-  color: #f0506e;
+  color: #f06a7e;
 }
 
 .hljs-regexp, .hljs-important {
-  color: #f5a623;
+  color: #e5a94c;
 }
 
 .hljs-emphasis {
@@ -171,11 +171,11 @@ body {
 }
 
 .hljs-code, .hljs-formula {
-  color: #00d4aa;
+  color: #7dcfff;
 }
 
 .hljs-bullet {
-  color: #d19a66;
+  color: #ff9e64;
 }
 
 /* ── Scrollbar for code blocks ────────────────────────────────────── */

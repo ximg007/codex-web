@@ -66,6 +66,28 @@ interface CodexContextValue {
 }
 
 const CodexContext = createContext<CodexContextValue | null>(null);
+const ACTIVE_THREAD_STORAGE_KEY = "codex-web-active-thread-id";
+
+function readStoredActiveThreadId(): string | null {
+  try {
+    const stored = sessionStorage.getItem(ACTIVE_THREAD_STORAGE_KEY);
+    return stored && stored.trim() ? stored : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredActiveThreadId(threadId: string | null): void {
+  try {
+    if (threadId) {
+      sessionStorage.setItem(ACTIVE_THREAD_STORAGE_KEY, threadId);
+    } else {
+      sessionStorage.removeItem(ACTIVE_THREAD_STORAGE_KEY);
+    }
+  } catch {
+    // sessionStorage unavailable
+  }
+}
 
 export function CodexProvider({ children }: { children: ReactNode }) {
   const clientRef = useRef<CodexClient | null>(null);
@@ -93,7 +115,9 @@ export function CodexProvider({ children }: { children: ReactNode }) {
   const [threadSections, setThreadSections] = useState<ThreadSection[]>([]);
   const [unreadThreadIds, setUnreadThreadIds] = useState<Set<string>>(() => new Set());
   const [reconnectEpoch, setReconnectEpoch] = useState(0);
-  const [activeThreadId, setActiveThreadIdState] = useState<string | null>(null);
+  const [activeThreadId, setActiveThreadIdState] = useState<string | null>(() =>
+    readStoredActiveThreadId(),
+  );
   const [threadsLoading, setThreadsLoading] = useState(false);
   const refreshDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const localThreadsRef = useRef<Map<string, Thread>>(new Map());
@@ -118,6 +142,7 @@ export function CodexProvider({ children }: { children: ReactNode }) {
   const setActiveThreadId = useCallback(
     (threadId: string | null) => {
       setActiveThreadIdState(threadId);
+      writeStoredActiveThreadId(threadId);
       if (threadId) {
         markThreadRead(threadId);
       }
@@ -476,6 +501,10 @@ export function CodexProvider({ children }: { children: ReactNode }) {
         if (targetId) {
           localThreadsRef.current.delete(targetId);
           setRecentThreads((prev) => prev.filter((item) => item.id !== targetId));
+          if (activeThreadIdRef.current === targetId) {
+            setActiveThreadIdState(null);
+            writeStoredActiveThreadId(null);
+          }
         }
       } else if (method === "thread/unarchived" || method === "turn/completed") {
         scheduleThreadRefresh();

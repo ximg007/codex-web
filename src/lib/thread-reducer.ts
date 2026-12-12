@@ -289,6 +289,12 @@ export function reconcileHydratedThread(
   }
 
   const serverIds = new Set(serverItems.map((item) => item.id));
+  const serverClientIds = new Set(
+    serverItems
+      .filter((item): item is Extract<ThreadItem, { type: "userMessage" }> => item.type === "userMessage")
+      .map((item) => item.clientId)
+      .filter((clientId): clientId is string => typeof clientId === "string" && clientId.length > 0),
+  );
   // Preserve any older paginated items loaded via thread/turns/list that precede server snapshot
   const preservedEarlier: ThreadItem[] = [];
   for (const existing of state.items) {
@@ -297,7 +303,17 @@ export function reconcileHydratedThread(
       preservedEarlier.push(existing);
     }
   }
-  const mergedItems = serverItems.length > 0 ? [...preservedEarlier, ...serverItems] : state.items;
+  const pendingOptimistic = state.items.filter(
+    (existing) =>
+      existing.type === "userMessage" &&
+      existing.id.startsWith("client-") &&
+      !serverIds.has(existing.id) &&
+      !(existing.clientId && serverClientIds.has(existing.clientId)),
+  );
+  const mergedItems =
+    serverItems.length > 0
+      ? [...preservedEarlier, ...serverItems, ...pendingOptimistic]
+      : state.items;
   const turnActive = activeTurnId !== null;
 
   return {
@@ -573,9 +589,10 @@ export function applyServerRequest(
   requestId: RequestId,
   params: unknown,
 ): ThreadViewState {
+  if (!state.threadId) return state;
   const record = (params ?? {}) as Record<string, unknown>;
   const reqThreadId = extractThreadId(record);
-  if (reqThreadId && state.threadId && reqThreadId !== state.threadId) {
+  if (reqThreadId && reqThreadId !== state.threadId) {
     return state;
   }
 

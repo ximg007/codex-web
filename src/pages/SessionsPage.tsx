@@ -280,7 +280,7 @@ export default function SessionsPage() {
     loadThreads();
   }, [initialized, loadThreads]);
 
-  const handleNew = () => navigate("/chat");
+  const handleNew = () => navigate("/chat", { state: { newChat: Date.now() } });
   const handleResume = (threadId: string) => navigate(`/chat?thread=${threadId}`);
   const handleDeleteClick = (e: React.MouseEvent, thread: Thread) => {
     e.stopPropagation();

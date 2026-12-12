@@ -83,7 +83,7 @@ function formatCompactNumber(value: number): string {
   return String(value);
 }
 
-export default function ChatPage() {
+export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
   const {
     client,
     initialized,
@@ -145,6 +145,7 @@ export default function ChatPage() {
   const nameInputRef = useRef<HTMLInputElement>(null);
   const generationRef = useRef(0);
   const activeThreadIdRef = useRef<string | null>(activeThreadId);
+  activeThreadIdRef.current = activeThreadId;
 
   const defaultModel: ThreadModel = useMemo(() => {
     const serverDefault = models.find((entry) => entry.isDefault) ?? models[0];
@@ -171,6 +172,21 @@ export default function ChatPage() {
       setActiveThreadId(state.threadId);
     }
   }, [state.threadId, setActiveThreadId]);
+
+  const handleSyncThreadUrl = useCallback(
+    (threadId: string) => {
+      if (!isActive || !threadId) return;
+      const urlThread = searchParams.get("thread");
+      const hasStaleNewChat = Boolean(navState?.newChat);
+      if (urlThread !== threadId || hasStaleNewChat) {
+        navigate(`/chat?thread=${threadId}`, {
+          replace: true,
+          state: navState?.forkedFrom ? { forkedFrom: navState.forkedFrom } : null,
+        });
+      }
+    },
+    [isActive, searchParams, navState?.newChat, navState?.forkedFrom, navigate],
+  );
 
   useEffect(() => {
     if (state.reasoningEffort) {
@@ -229,10 +245,11 @@ export default function ChatPage() {
     const handler = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key === "k") {
         e.preventDefault();
-        if (inputRef.current) inputRef.current.focus();
-        else navigate("/chat");
+        if (isActive && inputRef.current) inputRef.current.focus();
+        else navigate(activeThreadIdRef.current ? `/chat?thread=${activeThreadIdRef.current}` : "/chat");
         return;
       }
+      if (!isActive) return;
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "f") {
         e.preventDefault();
         setSearchOpen((prev) => !prev);
@@ -241,7 +258,7 @@ export default function ChatPage() {
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === "N") {
         e.preventDefault();
         setNewChatKey((k) => k + 1);
-        navigate("/chat");
+        navigate("/chat", { state: { newChat: Date.now() } });
         return;
       }
       if ((e.ctrlKey || e.metaKey) && e.key === ",") {
@@ -251,7 +268,7 @@ export default function ChatPage() {
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [navigate]);
+  }, [navigate, isActive]);
 
   const streamingActivityKey = useMemo(
     () =>
@@ -304,11 +321,12 @@ export default function ChatPage() {
   useThreadLifecycle({
     client,
     initialized,
+    isActive,
     connectionState,
     reconnectEpoch,
-    resumeThreadId,
+    resumeThreadId: isActive ? resumeThreadId : null,
     newChatKey,
-    newChatNonce,
+    newChatNonce: isActive ? newChatNonce : 0,
     threadModel,
     state,
     setState,
@@ -316,6 +334,7 @@ export default function ChatPage() {
     activeThreadIdRef,
     upsertRecentThread,
     onBeforeLoadReset: resetUiForThreadLoad,
+    onSyncThreadUrl: handleSyncThreadUrl,
     setError,
     setThreadNotFound,
     setReadOnlyMode,
@@ -325,47 +344,32 @@ export default function ChatPage() {
   const sendOrSteerMessage = useCallback(
     async (text: string, inputItems: UserInput[]): Promise<boolean> => {
       if ((!text && inputItems.length === 0) || !state.threadId || readOnlyMode) return false;
+      if (connectionState !== "open") {
+        setSendError("Connection lost — waiting to reconnect before sending.");
+        return false;
+      }
 
       const clientMessageId = `client-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       const effectiveCwd = cwdOverride.trim() || state.cwd || undefined;
       setSendError(null);
 
-      if (state.turnActive && state.activeTurnId) {
-        setState((prev) => appendOptimisticUserMessage(prev, clientMessageId, inputItems));
-        try {
-          await client.steerTurn(
-            state.threadId,
-            state.activeTurnId,
-            text,
-            clientMessageId,
-            inputItems,
-          );
-          return true;
-        } catch (e) {
-          setState((prev) => removeOptimisticUserMessage(prev, clientMessageId));
-          setSendError(`Steer failed: ${String(e)}`);
-          return false;
-        }
-      }
-
-      setState((prev) => appendOptimisticUserMessage(prev, clientMessageId, inputItems));
-      const previewText =
-        text ||
-        inputItems
-          .map((part) =>
-            part.type === "mention"
-              ? `@${part.name}`
-              : part.type === "skill"
-                ? `$${part.name}`
-                : "[attachment]",
-          )
-          .join(" ");
-      touchRecentThread(state.threadId, {
-        preview: previewText,
-        updatedAt: Math.floor(Date.now() / 1000),
-      });
-      try {
-        const resp = await client.startTurn(state.threadId, text, {
+      const startNewTurn = async (): Promise<boolean> => {
+        const previewText =
+          text ||
+          inputItems
+            .map((part) =>
+              part.type === "mention"
+                ? `@${part.name}`
+                : part.type === "skill"
+                  ? `$${part.name}`
+                  : "[attachment]",
+            )
+            .join(" ");
+        touchRecentThread(state.threadId!, {
+          preview: previewText,
+          updatedAt: Math.floor(Date.now() / 1000),
+        });
+        const resp = await client.startTurn(state.threadId!, text, {
           model: threadModel.model || undefined,
           effort: effort || undefined,
           approvalPolicy,
@@ -385,6 +389,44 @@ export default function ChatPage() {
           }));
         }
         return true;
+      };
+
+      setState((prev) => appendOptimisticUserMessage(prev, clientMessageId, inputItems));
+
+      if (state.turnActive && state.activeTurnId) {
+        try {
+          await client.steerTurn(
+            state.threadId,
+            state.activeTurnId,
+            text,
+            clientMessageId,
+            inputItems,
+          );
+          return true;
+        } catch (steerErr) {
+          const lower = String(steerErr).toLowerCase();
+          const isTurnMismatch =
+            lower.includes("turn") ||
+            lower.includes("expected") ||
+            lower.includes("not active") ||
+            lower.includes("no active");
+          if (isTurnMismatch && client.connectionState === "open") {
+            try {
+              return await startNewTurn();
+            } catch (startErr) {
+              setState((prev) => removeOptimisticUserMessage(prev, clientMessageId));
+              setSendError(String(startErr));
+              return false;
+            }
+          }
+          setState((prev) => removeOptimisticUserMessage(prev, clientMessageId));
+          setSendError(`Steer failed: ${String(steerErr)}`);
+          return false;
+        }
+      }
+
+      try {
+        return await startNewTurn();
       } catch (e) {
         setState((prev) => removeOptimisticUserMessage(prev, clientMessageId));
         setSendError(String(e));
@@ -396,6 +438,7 @@ export default function ChatPage() {
       state.turnActive,
       state.activeTurnId,
       state.cwd,
+      connectionState,
       readOnlyMode,
       cwdOverride,
       approvalPolicy,
@@ -414,6 +457,7 @@ export default function ChatPage() {
     handleEditQueued,
     handleRemoveQueued,
   } = useThreadQueue({
+    client,
     state,
     setState,
     readOnlyMode,
@@ -1243,6 +1287,7 @@ export default function ChatPage() {
 
       <ChatComposer
         inputRef={inputRef}
+        threadId={state.threadId}
         disabled={readOnlyMode}
         turnActive={state.turnActive}
         activeTurnId={state.activeTurnId}
@@ -1261,9 +1306,7 @@ export default function ChatPage() {
         externalFiles={droppedFiles}
         openFilePickerNonce={openFilePickerNonce}
         onSlashCommand={handleSlashCommand}
-        onSend={async (parts, displayText) => {
-          await sendOrSteerMessage(displayText, parts);
-        }}
+        onSend={(parts, displayText) => sendOrSteerMessage(displayText, parts)}
         onQueue={handleQueueMessage}
         onRunShellCommand={handleRunShellCommand}
         onInterrupt={handleInterrupt}

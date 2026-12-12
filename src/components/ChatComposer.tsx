@@ -131,6 +131,7 @@ export function detectTrigger(value: string, cursor: number): TriggerMatch | nul
 
 interface ChatComposerProps {
   inputRef?: RefObject<HTMLTextAreaElement | null>;
+  threadId?: string | null;
   disabled?: boolean;
   turnActive: boolean;
   activeTurnId: string | null;
@@ -147,7 +148,7 @@ interface ChatComposerProps {
   draftInsert?: ComposerDraftInsert | null;
   externalFiles?: ComposerExternalFiles | null;
   openFilePickerNonce?: number;
-  onSend: (parts: UserInput[], displayText: string) => Promise<void> | void;
+  onSend: (parts: UserInput[], displayText: string) => Promise<boolean | void> | boolean | void;
   onQueue?: (parts: UserInput[], displayText: string) => void;
   onRunShellCommand?: (command: string) => Promise<void> | void;
   onInterrupt: () => void;
@@ -155,8 +156,34 @@ interface ChatComposerProps {
   sendError?: string | null;
 }
 
+const DRAFT_STORAGE_PREFIX = "codex-web-draft:";
+
+function readStoredDraft(threadId: string | null | undefined): string {
+  if (!threadId) return "";
+  try {
+    return sessionStorage.getItem(`${DRAFT_STORAGE_PREFIX}${threadId}`) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function writeStoredDraft(threadId: string | null | undefined, value: string): void {
+  if (!threadId) return;
+  try {
+    const key = `${DRAFT_STORAGE_PREFIX}${threadId}`;
+    if (value) {
+      sessionStorage.setItem(key, value);
+    } else {
+      sessionStorage.removeItem(key);
+    }
+  } catch {
+    // sessionStorage unavailable
+  }
+}
+
 export function ChatComposer({
   inputRef: externalInputRef,
+  threadId,
   disabled = false,
   turnActive,
   activeTurnId,
@@ -189,9 +216,10 @@ export function ChatComposer({
   const lastFilePickerNonceRef = useRef(0);
   const attachmentsRef = useRef<ComposerAttachment[]>([]);
   const removedIdsRef = useRef<Set<string>>(new Set());
+  const lastThreadIdRef = useRef<string | null | undefined>(threadId);
 
-  const [text, setText] = useState("");
-  const [cursorPos, setCursorPos] = useState(0);
+  const [text, setText] = useState(() => readStoredDraft(threadId));
+  const [cursorPos, setCursorPos] = useState(() => readStoredDraft(threadId).length);
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
   attachmentsRef.current = attachments;
   const [uploadError, setUploadError] = useState<string | null>(null);
@@ -205,6 +233,25 @@ export function ChatComposer({
   useEffect(() => {
     setCwdDraft(cwd);
   }, [cwd]);
+
+  useEffect(() => {
+    if (threadId === lastThreadIdRef.current) return;
+    lastThreadIdRef.current = threadId;
+    const restored = readStoredDraft(threadId);
+    setText(restored);
+    setCursorPos(restored.length);
+    if (textareaRef.current) {
+      textareaRef.current.style.height = "auto";
+    }
+  }, [threadId, textareaRef]);
+
+  const updateText = useCallback(
+    (nextValue: string) => {
+      setText(nextValue);
+      writeStoredDraft(lastThreadIdRef.current, nextValue);
+    },
+    [],
+  );
 
   const trigger = useMemo(() => detectTrigger(text, cursorPos), [text, cursorPos]);
 
@@ -273,19 +320,19 @@ export function ChatComposer({
       const before = text.slice(0, match.start);
       const after = text.slice(match.end);
       const next = `${before}${after}`.replace(/^\s+/, "");
-      setText(next);
+      updateText(next);
       setCursorPos(before.length);
     },
-    [text],
+    [text, updateText],
   );
 
   const applySlashCommand = useCallback(
     (cmd: SlashCommandDef) => {
-      setText("");
+      updateText("");
       setCursorPos(0);
       onSlashCommand(cmd.id);
     },
-    [onSlashCommand],
+    [onSlashCommand, updateText],
   );
 
   const attachSkill = useCallback(
@@ -435,6 +482,7 @@ export function ChatComposer({
           ? `${prev}${prev.endsWith("\n") ? "" : "\n"}${draftInsert.text}`
           : draftInsert.text;
       setCursorPos(next.length);
+      writeStoredDraft(lastThreadIdRef.current, next);
       return next;
     });
     requestAnimationFrame(() => {
@@ -542,14 +590,14 @@ export function ChatComposer({
   }, [text, attachments]);
 
   const clearComposer = useCallback(() => {
-    setText("");
+    updateText("");
     setCursorPos(0);
     setAttachments([]);
     setUploadError(null);
     if (textareaRef.current) {
       textareaRef.current.style.height = "auto";
     }
-  }, [textareaRef]);
+  }, [textareaRef, updateText]);
 
   const handleQueue = useCallback(() => {
     if (disabled || hasPendingUploads || !onQueue) return;
@@ -559,7 +607,7 @@ export function ChatComposer({
     onQueue(parts, displayText);
   }, [disabled, hasPendingUploads, onQueue, buildSubmission, attachments.length, clearComposer]);
 
-  const handleSubmit = useCallback(() => {
+  const handleSubmit = useCallback(async () => {
     if (disabled || hasPendingUploads) return;
     const { trimmed, parts, displayText } = buildSubmission();
     if (!trimmed && attachments.length === 0) return;
@@ -579,13 +627,36 @@ export function ChatComposer({
       return;
     }
 
+    const submittedText = text;
+    const submittedAttachments = attachments;
+    const submittedThreadId = lastThreadIdRef.current;
     clearComposer();
-    onSend(parts, displayText);
+    const restoreSubmitted = () => {
+      if (lastThreadIdRef.current === submittedThreadId) {
+        setText((current) => {
+          const restored = current || submittedText;
+          writeStoredDraft(submittedThreadId, restored);
+          return restored;
+        });
+        setAttachments((current) => (current.length > 0 ? current : submittedAttachments));
+      } else {
+        writeStoredDraft(submittedThreadId, submittedText);
+      }
+    };
+    try {
+      const sent = await onSend(parts, displayText);
+      if (sent === false) {
+        restoreSubmitted();
+      }
+    } catch {
+      restoreSubmitted();
+    }
   }, [
     disabled,
     hasPendingUploads,
     buildSubmission,
-    attachments.length,
+    text,
+    attachments,
     applySlashCommand,
     isShellMode,
     onRunShellCommand,
@@ -933,7 +1004,7 @@ export function ChatComposer({
               ref={textareaRef}
               value={text}
               onChange={(e) => {
-                setText(e.target.value);
+                updateText(e.target.value);
                 setCursorPos(e.target.selectionStart ?? e.target.value.length);
               }}
               onClick={(e) => setCursorPos(e.currentTarget.selectionStart ?? text.length)}

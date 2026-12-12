@@ -16,6 +16,7 @@ import type { ThreadModel } from "@/hooks/useThreadModel";
 export function useThreadLifecycle({
   client,
   initialized,
+  isActive = true,
   connectionState,
   reconnectEpoch,
   resumeThreadId,
@@ -28,6 +29,7 @@ export function useThreadLifecycle({
   activeThreadIdRef,
   upsertRecentThread,
   onBeforeLoadReset,
+  onSyncThreadUrl,
   setError,
   setThreadNotFound,
   setReadOnlyMode,
@@ -35,6 +37,7 @@ export function useThreadLifecycle({
 }: {
   client: CodexClient;
   initialized: boolean;
+  isActive?: boolean;
   connectionState: ConnectionState;
   reconnectEpoch: number;
   resumeThreadId: string | null;
@@ -47,6 +50,7 @@ export function useThreadLifecycle({
   activeThreadIdRef: MutableRefObject<string | null>;
   upsertRecentThread: (thread: Thread) => void;
   onBeforeLoadReset: () => void;
+  onSyncThreadUrl?: (threadId: string) => void;
   setError: Dispatch<SetStateAction<string | null>>;
   setThreadNotFound: Dispatch<SetStateAction<boolean>>;
   setReadOnlyMode: Dispatch<SetStateAction<boolean>>;
@@ -57,18 +61,44 @@ export function useThreadLifecycle({
   threadModelRef.current = threadModel;
   const onBeforeLoadResetRef = useRef(onBeforeLoadReset);
   onBeforeLoadResetRef.current = onBeforeLoadReset;
+  const onSyncThreadUrlRef = useRef(onSyncThreadUrl);
+  onSyncThreadUrlRef.current = onSyncThreadUrl;
+  const upsertRecentThreadRef = useRef(upsertRecentThread);
+  upsertRecentThreadRef.current = upsertRecentThread;
+  const loadedThreadIdRef = useRef<string | null>(state.threadId);
+  const lastHandledNewChatKeyRef = useRef(0);
+  const lastHandledNewChatNonceRef = useRef(0);
 
   useEffect(() => {
-    if (!initialized) return;
+    if (!initialized || !isActive) return;
+
+    const forceNewChat =
+      !resumeThreadId &&
+      ((newChatKey > 0 && newChatKey !== lastHandledNewChatKeyRef.current) ||
+        (newChatNonce > 0 && newChatNonce !== lastHandledNewChatNonceRef.current));
+    const targetThreadId = resumeThreadId || loadedThreadIdRef.current || activeThreadIdRef.current;
+
+    if (!forceNewChat && targetThreadId && loadedThreadIdRef.current === targetThreadId) {
+      if (!resumeThreadId) {
+        onSyncThreadUrlRef.current?.(targetThreadId);
+      }
+      return;
+    }
+
     let cancelled = false;
     const nextGen = generationRef.current + 1;
     generationRef.current = nextGen;
+    loadedThreadIdRef.current = null;
 
     setState((prev) => ({ ...beginThreadLoad(prev), generation: nextGen }));
     onBeforeLoadResetRef.current();
 
-    const targetThreadId = resumeThreadId || activeThreadIdRef.current;
-    const forceNewChat = !resumeThreadId && (newChatKey > 0 || newChatNonce > 0);
+    const markNewChatHandled = () => {
+      if (forceNewChat) {
+        lastHandledNewChatKeyRef.current = newChatKey;
+        lastHandledNewChatNonceRef.current = newChatNonce;
+      }
+    };
 
     const setup = async () => {
       try {
@@ -76,6 +106,7 @@ export function useThreadLifecycle({
           try {
             const resumed = await client.resumeThread(resumeThreadId);
             if (cancelled) return;
+            loadedThreadIdRef.current = resumed.thread.id;
             setState((prev) =>
               hydrateThread(prev, nextGen, {
                 thread: resumed.thread,
@@ -87,16 +118,20 @@ export function useThreadLifecycle({
                 cwd: resumed.cwd,
               }),
             );
+            onSyncThreadUrlRef.current?.(resumed.thread.id);
           } catch {
             const readResp = await client.readThread(resumeThreadId);
             if (cancelled) return;
+            loadedThreadIdRef.current = readResp.thread.id;
             setReadOnlyMode(true);
             setState((prev) => hydrateThread(prev, nextGen, { thread: readResp.thread }));
+            onSyncThreadUrlRef.current?.(readResp.thread.id);
           }
         } else if (targetThreadId && !forceNewChat) {
           try {
             const resumed = await client.resumeThread(targetThreadId);
             if (cancelled) return;
+            loadedThreadIdRef.current = resumed.thread.id;
             setState((prev) =>
               hydrateThread(prev, nextGen, {
                 thread: resumed.thread,
@@ -108,10 +143,12 @@ export function useThreadLifecycle({
                 cwd: resumed.cwd,
               }),
             );
+            onSyncThreadUrlRef.current?.(resumed.thread.id);
           } catch {
             const started = await client.startThread();
             if (cancelled) return;
-            upsertRecentThread(started.thread);
+            loadedThreadIdRef.current = started.thread.id;
+            upsertRecentThreadRef.current(started.thread);
             setState((prev) =>
               hydrateThread(prev, nextGen, {
                 thread: started.thread,
@@ -123,6 +160,7 @@ export function useThreadLifecycle({
                 cwd: started.cwd,
               }),
             );
+            onSyncThreadUrlRef.current?.(started.thread.id);
           }
         } else {
           const currentModel = threadModelRef.current;
@@ -132,7 +170,9 @@ export function useThreadLifecycle({
               : undefined,
           );
           if (cancelled) return;
-          upsertRecentThread(started.thread);
+          markNewChatHandled();
+          loadedThreadIdRef.current = started.thread.id;
+          upsertRecentThreadRef.current(started.thread);
           setState((prev) =>
             hydrateThread(prev, nextGen, {
               thread: started.thread,
@@ -144,6 +184,7 @@ export function useThreadLifecycle({
               cwd: started.cwd,
             }),
           );
+          onSyncThreadUrlRef.current?.(started.thread.id);
         }
       } catch (e) {
         if (cancelled) return;
@@ -165,11 +206,11 @@ export function useThreadLifecycle({
     };
   }, [
     initialized,
+    isActive,
     resumeThreadId,
     client,
     newChatKey,
     newChatNonce,
-    upsertRecentThread,
     generationRef,
     activeThreadIdRef,
     setState,
@@ -214,13 +255,22 @@ export function useThreadLifecycle({
     let cancelled = false;
     const tid = state.threadId;
     client
-      .readThread(tid)
+      .resumeThread(tid)
       .then((resp) => {
         if (!cancelled && resp?.thread) {
           setState((prev) => reconcileHydratedThread(prev, resp.thread));
         }
       })
-      .catch(() => {});
+      .catch(() =>
+        client
+          .readThread(tid)
+          .then((resp) => {
+            if (!cancelled && resp?.thread) {
+              setState((prev) => reconcileHydratedThread(prev, resp.thread));
+            }
+          })
+          .catch(() => {}),
+      );
     client
       .getThreadGoal(tid)
       .then((resp) => {
@@ -235,9 +285,13 @@ export function useThreadLifecycle({
   }, [reconnectEpoch, state.threadId, state.ephemeral, client, setState]);
 
   useEffect(() => {
-    if (!state.threadId) return;
-    const activeId = state.threadId;
     const unsubNotif = client.onNotification((method, params) => {
+      if (method === "thread/deleted") {
+        const deletedId = (params as { threadId?: unknown } | null)?.threadId;
+        if (typeof deletedId === "string" && deletedId === loadedThreadIdRef.current) {
+          loadedThreadIdRef.current = null;
+        }
+      }
       setState((prev) => applyServerNotification(prev, method, params));
     });
     const unsubServerReq = client.onServerRequest((method, id, params) => {
@@ -246,9 +300,8 @@ export function useThreadLifecycle({
     return () => {
       unsubNotif();
       unsubServerReq();
-      client.unsubscribeThread(activeId).catch(() => {});
     };
-  }, [state.threadId, client, setState]);
+  }, [client, setState]);
 
   useEffect(() => {
     if (connectionState === "closed" || connectionState === "error" || connectionState === "reconnecting") {
