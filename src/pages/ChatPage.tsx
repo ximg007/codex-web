@@ -35,6 +35,7 @@ import {
   type SimpleApprovalPolicy,
 } from "@/lib/policy";
 import { exportThreadToMarkdown } from "@/lib/thread-export";
+import { sanitizeSafeFilename, triggerUtf8Download } from "@/lib/text-encoding";
 import { searchThreadItems } from "@/lib/thread-search";
 import {
   appendOptimisticUserMessage,
@@ -55,6 +56,8 @@ import {
   UnifiedDiffView,
 } from "@/components/ChatItems";
 import { ThreadTimelineItem } from "@/components/ThreadTimelineItem";
+import { countDiffLines } from "@/components/ChatItems";
+import type { TurnFileChangeSummary } from "@/lib/structured-output";
 import { ActiveWorkStrip, LiveElapsed } from "@/components/ChatTiming";
 import { ProcessTraceGroup } from "@/components/ProcessTraceGroup";
 import { ProcessVisibilityControl } from "@/components/ProcessVisibilityControl";
@@ -772,20 +775,11 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
 
   const handleExportMarkdown = useCallback(() => {
     const markdown = exportThreadToMarkdown(state);
-    const blob = new Blob([markdown], { type: "text/markdown;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement("a");
-    const safeName = (state.threadName || state.threadId || "codex-session")
-      .toLowerCase()
-      .replace(/[^a-z0-9-_]+/g, "-")
-      .replace(/^-+|-+$/g, "")
-      .slice(0, 48);
-    anchor.href = url;
-    anchor.download = `${safeName || "codex-session"}.md`;
-    document.body.appendChild(anchor);
-    anchor.click();
-    document.body.removeChild(anchor);
-    URL.revokeObjectURL(url);
+    const safeName = sanitizeSafeFilename(
+      state.threadName || state.threadId || "codex-session",
+      "codex-session",
+    );
+    triggerUtf8Download(markdown, `${safeName}.md`, "text/markdown", { bom: true });
   }, [state]);
 
   const handleSearchFiles = useCallback(
@@ -1379,6 +1373,73 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
     return map;
   }, [state.items, state.itemTurnIds]);
 
+  const turnFileChangesByTurn = useMemo(() => {
+    const map: Record<string, TurnFileChangeSummary> = {};
+    for (let idx = 0; idx < state.items.length; idx++) {
+      const entry = state.items[idx];
+      if (entry.type !== "fileChange") continue;
+      const itemKey = entry.id || String(idx);
+      const turnId = entry.id ? state.itemTurnIds[entry.id] : undefined;
+      if (!turnId) continue;
+      const changes = Array.isArray(entry.changes) ? entry.changes : [];
+      let added = 0;
+      let removed = 0;
+      for (const ch of changes) {
+        const diff = typeof ch?.diff === "string" ? ch.diff : "";
+        if (diff) {
+          const stats = countDiffLines(diff);
+          added += stats.added;
+          removed += stats.removed;
+        }
+      }
+      const prev = map[turnId];
+      if (!prev) {
+        map[turnId] = {
+          fileCount: changes.length,
+          added,
+          removed,
+          firstItemKey: itemKey,
+        };
+      } else {
+        prev.fileCount += changes.length;
+        prev.added += added;
+        prev.removed += removed;
+      }
+    }
+    return map;
+  }, [state.items, state.itemTurnIds]);
+
+  const handleJumpToTimelineItem = useCallback((itemKey: string) => {
+    if (!scrollRef.current) return;
+    const escaped = CSS.escape ? CSS.escape(itemKey) : itemKey;
+    const scrollToTarget = () => {
+      const targetEl = scrollRef.current?.querySelector(
+        `[data-thread-item-id="${escaped}"]`,
+      );
+      if (targetEl && "scrollIntoView" in targetEl) {
+        targetEl.scrollIntoView({ behavior: "smooth", block: "center" });
+        return true;
+      }
+      return false;
+    };
+    if (scrollToTarget()) return;
+
+    const containingGroup = timelineSegments.find(
+      (seg) => seg.kind === "processGroup" && seg.summary.itemKeys.has(itemKey),
+    );
+    if (containingGroup && containingGroup.kind === "processGroup") {
+      if (processVisibility === "clean") {
+        handleProcessVisibilityChange("compact");
+      }
+      setExpandedProcessGroups((prev) => ({ ...prev, [containingGroup.id]: true }));
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          scrollToTarget();
+        });
+      });
+    }
+  }, [timelineSegments, processVisibility, handleProcessVisibilityChange]);
+
   useEffect(() => {
     if (!activeSearchMatch || !scrollRef.current) return;
     const targetEl = scrollRef.current.querySelector(
@@ -1847,6 +1908,7 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
                       lastAssistantIdByTurn[itemTurnId] === item.id,
                   )}
                   turnCheckpoint={itemTurnId ? turnCheckpoints[itemTurnId] ?? null : null}
+                  turnFileChanges={itemTurnId ? turnFileChangesByTurn[itemTurnId] ?? null : null}
                   isSearchHit={activeSearchMatch?.itemId === itemKey}
                   isEditing={editingItemKey === itemKey}
                   isPinned={Boolean(item.id && pinnedItemIds.includes(item.id))}
@@ -1864,6 +1926,7 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
                   onCancelEditMessage={handleCancelEditMessage}
                   onSubmitEditMessage={handleSubmitEditMessage}
                   onPreviewCheckpoint={previewWorkspaceCheckpoint}
+                  onJumpToFileChange={handleJumpToTimelineItem}
                   onTogglePinItem={handleTogglePinItem}
                   onRevertBeforeTurn={handleRevertBeforeTurn}
                   onFork={handleFork}

@@ -8,6 +8,7 @@ import type { StreamingReasoningState } from "@/lib/thread-reducer";
 import type { TurnTiming } from "@/lib/thread-reducer";
 import type { ThreadItem, UserInput } from "@/lib/types";
 import type { CheckpointPreview, TurnCheckpoint } from "@/lib/checkpoints";
+import type { TurnFileChangeSummary } from "@/lib/structured-output";
 import {
   resolveItemDurationMs,
   resolveItemTimestampMs,
@@ -43,6 +44,7 @@ interface ThreadTimelineItemProps {
   turnTiming?: TurnTiming;
   isLastAssistantInTurn?: boolean;
   turnCheckpoint?: TurnCheckpoint | null;
+  turnFileChanges?: TurnFileChangeSummary | null;
   isSearchHit: boolean;
   isEditing?: boolean;
   isPinned?: boolean;
@@ -66,6 +68,7 @@ interface ThreadTimelineItemProps {
     options?: { restoreCheckpointId?: string },
   ) => Promise<string | null | void>;
   onPreviewCheckpoint?: (checkpointId: string) => Promise<CheckpointPreview>;
+  onJumpToFileChange?: (itemKey: string) => void;
   onTogglePinItem?: (itemId: string) => void;
   onRevertBeforeTurn: (turnId: string) => void;
   onFork: (turnId: string) => void;
@@ -82,6 +85,7 @@ export const ThreadTimelineItem = memo(function ThreadTimelineItem({
   turnTiming,
   isLastAssistantInTurn = false,
   turnCheckpoint = null,
+  turnFileChanges = null,
   isSearchHit,
   isEditing = false,
   isPinned = false,
@@ -99,6 +103,7 @@ export const ThreadTimelineItem = memo(function ThreadTimelineItem({
   onCancelEditMessage,
   onSubmitEditMessage,
   onPreviewCheckpoint,
+  onJumpToFileChange,
   onTogglePinItem,
   onRevertBeforeTurn,
   onFork,
@@ -220,6 +225,8 @@ export const ThreadTimelineItem = memo(function ThreadTimelineItem({
           timestampMs={timestampMs}
           startedAtMs={startedAtMs}
           durationMs={durationMs}
+          turnFileChanges={isLastAssistantInTurn ? turnFileChanges : null}
+          onJumpToFileChange={onJumpToFileChange}
           onTogglePin={item.id && onTogglePinItem ? handleTogglePin : undefined}
           onForkHere={itemTurnId && !turnActive ? handleFork : undefined}
           onContextMenu={(e) =>

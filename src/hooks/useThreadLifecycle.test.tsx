@@ -437,4 +437,131 @@ describe("useThreadLifecycle", () => {
     await waitFor(() => expect(getByTestId("item-count").textContent).toBe("1"));
     expect(spies.readThread).toHaveBeenCalledWith("thread-rev", false);
   });
+
+  it("batches high-frequency streaming deltas atomically and preserves FIFO order before item/completed", async () => {
+    const { client, spies, emitNotification } = createMockClient();
+    spies.resumeThread.mockResolvedValueOnce({ thread: makeThread("thread-stream") });
+
+    let renderCount = 0;
+    function StreamHarness() {
+      renderCount += 1;
+      const [state, setState] = useState(createInitialThreadState);
+      const generationRef = useRef(0);
+      const activeThreadIdRef = useRef<string | null>(null);
+      const [, setError] = useState<string | null>(null);
+      const [, setThreadNotFound] = useState(false);
+      const [, setReadOnlyMode] = useState(false);
+      const [, setConnectionLost] = useState(false);
+
+      useThreadLifecycle({
+        client,
+        initialized: true,
+        connectionState: "open",
+        reconnectEpoch: 0,
+        resumeThreadId: "thread-stream",
+        newChatKey: 0,
+        newChatNonce: 0,
+        threadModel: { model: "", modelProvider: "" },
+        state,
+        setState,
+        generationRef,
+        activeThreadIdRef,
+        upsertRecentThread: noop,
+        onBeforeLoadReset: noop,
+        setError,
+        setThreadNotFound,
+        setReadOnlyMode,
+        setConnectionLost,
+        deltaDebounceMs: 25,
+        deltaMaxWaitMs: 60,
+      });
+
+      const liveText =
+        state.streamingMessages["msg-1"] ??
+        (state.items.find((i) => i.id === "msg-1" && i.type === "agentMessage") as { text?: string } | undefined)?.text ??
+        "";
+      return (
+        <div>
+          <div data-testid="tid">{state.threadId ?? ""}</div>
+          <div data-testid="text">{liveText}</div>
+        </div>
+      );
+    }
+
+    const { getByTestId } = render(<StreamHarness />);
+    await waitFor(() => expect(getByTestId("tid").textContent).toBe("thread-stream"));
+
+    const rendersBeforeBurst = renderCount;
+    act(() => {
+      emitNotification("item/started", {
+        threadId: "thread-stream",
+        turnId: "turn-1",
+        item: { type: "agentMessage", id: "msg-1", text: "" },
+      });
+      for (let i = 0; i < 60; i++) {
+        emitNotification("item/agentMessage/delta", {
+          threadId: "thread-stream",
+          turnId: "turn-1",
+          itemId: "msg-1",
+          delta: `${i},`,
+        });
+      }
+    });
+
+    await waitFor(() => expect(getByTestId("text").textContent).toContain("59,"));
+    // 60 deltas must coalesce into a tiny handful of renders, never 60 separate renders
+    expect(renderCount - rendersBeforeBurst).toBeLessThan(8);
+
+    // Now emit a trailing delta immediately followed by item/completed boundary
+    act(() => {
+      emitNotification("item/agentMessage/delta", {
+        threadId: "thread-stream",
+        turnId: "turn-1",
+        itemId: "msg-1",
+        delta: "END",
+      });
+      emitNotification("item/completed", {
+        threadId: "thread-stream",
+        turnId: "turn-1",
+        item: {
+          type: "agentMessage",
+          id: "msg-1",
+          text: "FINAL_COMPLETE",
+        },
+      });
+    });
+
+    expect(getByTestId("text").textContent).toBe("FINAL_COMPLETE");
+  });
+
+  it("discards pending deltas when switching threads so stale data never leaks", async () => {
+    const { client, spies, emitNotification } = createMockClient();
+    spies.resumeThread
+      .mockResolvedValueOnce({ thread: makeThread("thread-a") })
+      .mockResolvedValueOnce({ thread: makeThread("thread-b") });
+
+    const { getByTestId, rerender } = render(
+      <Harness client={client} resumeThreadId="thread-a" />,
+    );
+    await waitFor(() => expect(getByTestId("thread-id").textContent).toBe("thread-a"));
+
+    act(() => {
+      emitNotification("item/started", {
+        threadId: "thread-a",
+        turnId: "t1",
+        item: { type: "agentMessage", id: "a-msg", text: "" },
+      });
+      emitNotification("item/agentMessage/delta", {
+        threadId: "thread-a",
+        turnId: "t1",
+        itemId: "a-msg",
+        delta: "stale-chunk",
+      });
+    });
+
+    // Switch immediately before debounce timer flushes
+    rerender(<Harness client={client} resumeThreadId="thread-b" />);
+    await waitFor(() => expect(getByTestId("thread-id").textContent).toBe("thread-b"));
+    expect(getByTestId("item-count").textContent).toBe("0");
+  });
 });

@@ -51,6 +51,7 @@ import type {
   TurnSteerResponse,
   UserInput,
 } from "./types";
+import { detectAndDecodeBytesToUtf8 } from "./text-encoding";
 
 type NotificationHandler = (method: string, params: unknown) => void;
 type ServerRequestHandler = (method: string, id: RequestId, params: unknown) => void;
@@ -144,7 +145,15 @@ export class CodexClient {
       };
 
       this.ws!.onmessage = (ev) => {
-        this.handleMessage(ev.data);
+        if (typeof ev.data === "string") {
+          this.handleMessage(ev.data);
+        } else if (ev.data instanceof ArrayBuffer) {
+          this.handleMessage(detectAndDecodeBytesToUtf8(ev.data).text);
+        } else if (typeof Blob !== "undefined" && ev.data instanceof Blob) {
+          void ev.data.arrayBuffer().then((buf) => {
+            this.handleMessage(detectAndDecodeBytesToUtf8(buf).text);
+          });
+        }
       };
 
       this.ws!.onerror = () => {

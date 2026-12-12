@@ -1,4 +1,4 @@
-import { memo, useCallback, useState, type MouseEvent, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import {
   AlertTriangle,
   Brain,
@@ -11,6 +11,7 @@ import {
   Search,
 } from "lucide-react";
 import { cn, formatDuration } from "@/lib/utils";
+import { copySanitizedText } from "@/lib/text-encoding";
 import { MarkdownRenderer } from "@/components/MarkdownRenderer";
 import { TimePointBadge } from "@/components/ChatTiming";
 import {
@@ -35,11 +36,23 @@ export const CommentaryMilestone = memo(function CommentaryMilestone({
   onContextMenu,
 }: CommentaryMilestoneProps) {
   const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   const handleCopy = useCallback(() => {
-    navigator.clipboard.writeText(text).then(() => {
+    void copySanitizedText(text, { includeHtml: true }).then((ok) => {
+      if (!ok) return;
       setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
+      if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopied(false);
+      }, 1800);
     });
   }, [text]);
 

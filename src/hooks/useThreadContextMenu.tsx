@@ -15,6 +15,7 @@ import {
   Pin,
 } from "lucide-react";
 import { formatQuoteMarkdown } from "@/lib/attachments";
+import { copySanitizedText, toUtf8String } from "@/lib/text-encoding";
 import type { ContextMenuItem, ContextMenuState } from "@/components/ContextMenu";
 
 export function useThreadContextMenu({
@@ -76,7 +77,8 @@ export function useThreadContextMenu({
       e.preventDefault();
       e.stopPropagation();
 
-      const selectedText = window.getSelection()?.toString().trim() ?? "";
+      const selectedText = toUtf8String(window.getSelection()?.toString() ?? "").trim();
+      const cleanText = toUtf8String(options.text);
       const roleLabel = options.role === "user" ? "用户" : "助手";
       const items: ContextMenuItem[] = [];
 
@@ -87,7 +89,7 @@ export function useThreadContextMenu({
             label: "复制选中文本",
             icon: <Copy className="h-3.5 w-3.5" />,
             onSelect: () => {
-              navigator.clipboard?.writeText(selectedText).catch(() => {});
+              void copySanitizedText(selectedText, { includeHtml: true });
             },
           },
           {
@@ -106,26 +108,26 @@ export function useThreadContextMenu({
           label: "复制消息",
           icon: <Copy className="h-3.5 w-3.5" />,
           dividerBefore: selectedText.length > 0,
-          disabled: !options.text,
+          disabled: !cleanText,
           onSelect: () => {
-            navigator.clipboard?.writeText(options.text).catch(() => {});
+            void copySanitizedText(cleanText, { includeHtml: true });
           },
         },
         {
           id: "copy-markdown",
           label: "复制为 Markdown",
           icon: <Clipboard className="h-3.5 w-3.5" />,
-          disabled: !options.text,
+          disabled: !cleanText,
           onSelect: () => {
-            navigator.clipboard?.writeText(`**${roleLabel}:**\n\n${options.text}`).catch(() => {});
+            void copySanitizedText(`**${roleLabel}:**\n\n${cleanText}`, { includeHtml: true });
           },
         },
         {
           id: "quote-message",
           label: "引用到输入框",
           icon: <Quote className="h-3.5 w-3.5" />,
-          disabled: !options.text || readOnlyMode,
-          onSelect: () => insertIntoComposer(formatQuoteMarkdown(options.text)),
+          disabled: !cleanText || readOnlyMode,
+          onSelect: () => insertIntoComposer(formatQuoteMarkdown(cleanText)),
         },
       );
 
@@ -146,8 +148,8 @@ export function useThreadContextMenu({
           label: "填充到输入框",
           icon: <Clipboard className="h-3.5 w-3.5" />,
           dividerBefore: !(options.itemTurnId && options.itemKey && onStartEditMessage),
-          disabled: !options.text || readOnlyMode,
-          onSelect: () => insertIntoComposer(options.text, true),
+          disabled: !cleanText || readOnlyMode,
+          onSelect: () => insertIntoComposer(cleanText, true),
         });
         if (options.itemTurnId) {
           const turnId = options.itemTurnId;

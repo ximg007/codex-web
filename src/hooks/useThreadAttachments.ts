@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type DragEvent } from "react";
 import { buildUploadPaths, readFileAsBase64, type UploadProgress } from "@/lib/attachments";
 import type { CodexClient } from "@/lib/codex-client";
+import { toUtf8String } from "@/lib/text-encoding";
 
 export interface DraftInsertRequest {
   nonce: number;
@@ -67,10 +68,11 @@ export function useThreadAttachments({
 
   const insertIntoComposer = useCallback(
     (textToInsert: string, replace = false) => {
-      if (!textToInsert || !threadId) return;
+      const cleanText = toUtf8String(textToInsert);
+      if (!cleanText || !threadId) return;
       setDraftInsert({
         nonce: Date.now() + Math.random(),
-        text: textToInsert,
+        text: cleanText,
         replace,
         threadId,
       });

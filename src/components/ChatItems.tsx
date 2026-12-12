@@ -36,8 +36,11 @@ import {
 } from "lucide-react";
 import { cn, formatDuration } from "@/lib/utils";
 import { MarkdownRenderer } from "@/components/MarkdownRenderer";
+import { StructuredConclusionView } from "@/components/StructuredConclusionView";
 import { McpElicitationCard } from "@/components/McpElicitationCard";
 import { LiveElapsed, TimePointBadge } from "@/components/ChatTiming";
+import type { TurnFileChangeSummary } from "@/lib/structured-output";
+import { copySanitizedText } from "@/lib/text-encoding";
 import {
   formatElapsedDuration,
   resolveItemDurationMs,
@@ -77,12 +80,14 @@ export const MessageItem = memo(function MessageItem({
   attachments = [],
   editableAttachments,
   turnCheckpoint = null,
+  turnFileChanges = null,
   isEditing = false,
   pinned = false,
   onStartEdit,
   onCancelEdit,
   onSubmitEdit,
   onPreviewCheckpoint,
+  onJumpToFileChange,
   onTogglePin,
   onForkHere,
   onRevertBefore,
@@ -102,6 +107,7 @@ export const MessageItem = memo(function MessageItem({
   }>;
   editableAttachments?: EditableMessageAttachment[];
   turnCheckpoint?: TurnCheckpoint | null;
+  turnFileChanges?: TurnFileChangeSummary | null;
   isEditing?: boolean;
   pinned?: boolean;
   onStartEdit?: () => void;
@@ -113,6 +119,7 @@ export const MessageItem = memo(function MessageItem({
     options?: { restoreCheckpointId?: string },
   ) => Promise<string | null | void> | string | null | void;
   onPreviewCheckpoint?: (checkpointId: string) => Promise<CheckpointPreview>;
+  onJumpToFileChange?: (itemKey: string) => void;
   onTogglePin?: () => void;
   onForkHere?: () => void;
   onRevertBefore?: () => void;
@@ -121,6 +128,8 @@ export const MessageItem = memo(function MessageItem({
   const isUser = role === "user";
   const [copied, setCopied] = useState(false);
   const [copiedMd, setCopiedMd] = useState(false);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copyMdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [editDraft, setEditDraft] = useState(text);
   const [keptAttachments, setKeptAttachments] = useState<EditableMessageAttachment[]>(
     () => editableAttachments ?? [],
@@ -218,18 +227,35 @@ export const MessageItem = memo(function MessageItem({
     }
   }, [turnCheckpoint, onPreviewCheckpoint, checkpointPreview]);
 
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
+      if (copyMdTimerRef.current !== null) clearTimeout(copyMdTimerRef.current);
+    };
+  }, []);
+
   const handleCopy = useCallback(() => {
-    navigator.clipboard.writeText(text).then(() => {
+    void copySanitizedText(text, { includeHtml: true }).then((ok) => {
+      if (!ok) return;
       setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+      if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopied(false);
+      }, 2000);
     });
   }, [text]);
 
   const handleCopyMarkdown = useCallback(() => {
     const prefix = isUser ? "用户" : "助手";
-    navigator.clipboard.writeText(`**${prefix}:**\n\n${text}`).then(() => {
+    void copySanitizedText(`**${prefix}:**\n\n${text}`, { includeHtml: true }).then((ok) => {
+      if (!ok) return;
       setCopiedMd(true);
-      setTimeout(() => setCopiedMd(false), 2000);
+      if (copyMdTimerRef.current !== null) clearTimeout(copyMdTimerRef.current);
+      copyMdTimerRef.current = setTimeout(() => {
+        copyMdTimerRef.current = null;
+        setCopiedMd(false);
+      }, 2000);
     });
   }, [isUser, text]);
 
@@ -589,9 +615,11 @@ export const MessageItem = memo(function MessageItem({
                 <p className="whitespace-pre-wrap break-words">{text}</p>
               ) : null
             ) : (
-              <MarkdownRenderer
+              <StructuredConclusionView
                 content={text}
                 streaming={streaming}
+                fileChanges={turnFileChanges}
+                onJumpToFileChange={onJumpToFileChange}
                 className={cn(streaming && !text.endsWith("\n") && "blink-cursor")}
               />
             )}
@@ -943,7 +971,7 @@ export const CommandItem = memo(function CommandItem({
 
 // ── Unified Diff viewer ───────────────────────────────────────────────
 
-function countDiffLines(diff: string): { added: number; removed: number } {
+export function countDiffLines(diff: string): { added: number; removed: number } {
   let added = 0;
   let removed = 0;
   for (const line of diff.split("\n")) {

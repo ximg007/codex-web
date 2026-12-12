@@ -1,4 +1,5 @@
 import type { UserInput } from "./types";
+import { toUtf8String } from "./text-encoding";
 
 export const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
 export const PROGRESS_THRESHOLD_BYTES = 2 * 1024 * 1024;
@@ -126,7 +127,7 @@ export function validateAttachmentFile(file: File): string | null {
 }
 
 export function formatQuoteMarkdown(rawText: string): string {
-  const trimmed = rawText.trim();
+  const trimmed = toUtf8String(rawText).trim();
   if (!trimmed) return "";
   return (
     trimmed

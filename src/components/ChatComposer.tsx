@@ -41,6 +41,7 @@ import {
   type UploadProgress,
 } from "@/lib/attachments";
 import { normalizeVoiceTranscript, useVoiceInput } from "@/hooks/useVoiceInput";
+import { extractSanitizedDataTransferText, toUtf8String } from "@/lib/text-encoding";
 import { usePromptAutocomplete } from "@/hooks/usePromptAutocomplete";
 import type { PromptTurnContext } from "@/lib/prompt-autocomplete";
 import type {
@@ -171,7 +172,7 @@ const DRAFT_STORAGE_PREFIX = "codex-web-draft:";
 function readStoredDraft(threadId: string | null | undefined): string {
   if (!threadId) return "";
   try {
-    return sessionStorage.getItem(`${DRAFT_STORAGE_PREFIX}${threadId}`) ?? "";
+    return toUtf8String(sessionStorage.getItem(`${DRAFT_STORAGE_PREFIX}${threadId}`) ?? "");
   } catch {
     return "";
   }
@@ -181,8 +182,9 @@ function writeStoredDraft(threadId: string | null | undefined, value: string): v
   if (!threadId) return;
   try {
     const key = `${DRAFT_STORAGE_PREFIX}${threadId}`;
-    if (value) {
-      sessionStorage.setItem(key, value);
+    const clean = toUtf8String(value);
+    if (clean) {
+      sessionStorage.setItem(key, clean);
     } else {
       sessionStorage.removeItem(key);
     }
@@ -252,7 +254,7 @@ export function ChatComposer({
 
   const handleVoiceTranscript = useCallback(
     (chunk: string) => {
-      const cleanChunk = normalizeVoiceTranscript(chunk);
+      const cleanChunk = toUtf8String(normalizeVoiceTranscript(chunk));
       if (!cleanChunk) return;
       const current = textRef.current;
       const pos = Math.max(0, Math.min(cursorPosRef.current, current.length));
@@ -586,12 +588,13 @@ export function ChatComposer({
     if (draftInsert.threadId && draftInsert.threadId !== threadId) return;
     lastDraftNonceRef.current = draftInsert.nonce;
     const targetThreadId = draftInsert.threadId ?? lastThreadIdRef.current;
+    const normalizedInsert = toUtf8String(draftInsert.text);
     setText((prev) => {
       const next = draftInsert.replace
-        ? draftInsert.text
+        ? normalizedInsert
         : prev
-          ? `${prev}${prev.endsWith("\n") ? "" : "\n"}${draftInsert.text}`
-          : draftInsert.text;
+          ? `${prev}${prev.endsWith("\n") ? "" : "\n"}${normalizedInsert}`
+          : normalizedInsert;
       setCursorPos(next.length);
       writeStoredDraft(targetThreadId, next);
       return next;
@@ -629,11 +632,31 @@ export function ChatComposer({
         .filter((item) => item.kind === "file")
         .map((item) => item.getAsFile())
         .filter((file): file is File => Boolean(file));
-      if (files.length === 0) return;
+      if (files.length > 0) {
+        e.preventDefault();
+        void attachUploadedFiles(files);
+        return;
+      }
+
+      // Auto-detect & sanitize non-UTF-8/mojibake/ANSI clipboard text on paste
+      const { clean, changed } = extractSanitizedDataTransferText(e.clipboardData);
+      if (!changed || !clean) return;
       e.preventDefault();
-      void attachUploadedFiles(files);
+      const target = e.currentTarget;
+      const start = target.selectionStart ?? text.length;
+      const end = target.selectionEnd ?? start;
+      const nextValue = `${text.slice(0, start)}${clean}${text.slice(end)}`;
+      setText(nextValue);
+      const nextCursor = start + clean.length;
+      setCursorPos(nextCursor);
+      requestAnimationFrame(() => {
+        if (textareaRef.current) {
+          textareaRef.current.selectionStart = nextCursor;
+          textareaRef.current.selectionEnd = nextCursor;
+        }
+      });
     },
-    [attachUploadedFiles],
+    [attachUploadedFiles, text],
   );
 
   const handleDragEnter = useCallback((e: DragEvent<HTMLDivElement>) => {

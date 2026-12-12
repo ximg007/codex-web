@@ -11,8 +11,15 @@ import {
 } from "@/lib/thread-reducer";
 import type { Thread } from "@/lib/types";
 import type { ThreadModel } from "@/hooks/useThreadModel";
+import {
+  createAtomicNotificationBatcher,
+  isCoalescableDeltaNotification,
+  type AtomicNotificationBatcher,
+} from "@/lib/state-sync-batcher";
 
 const INITIAL_TURNS_PAGE_SIZE = 20;
+const STREAM_DELTA_DEBOUNCE_MS = 16;
+const STREAM_DELTA_MAX_WAIT_MS = 50;
 
 async function hydrateThreadTurnsPage(
   client: CodexClient,
@@ -61,6 +68,8 @@ export function useThreadLifecycle({
   setThreadNotFound,
   setReadOnlyMode,
   setConnectionLost,
+  deltaDebounceMs = STREAM_DELTA_DEBOUNCE_MS,
+  deltaMaxWaitMs = STREAM_DELTA_MAX_WAIT_MS,
 }: {
   client: CodexClient;
   initialized: boolean;
@@ -83,6 +92,8 @@ export function useThreadLifecycle({
   setThreadNotFound: Dispatch<SetStateAction<boolean>>;
   setReadOnlyMode: Dispatch<SetStateAction<boolean>>;
   setConnectionLost: Dispatch<SetStateAction<boolean>>;
+  deltaDebounceMs?: number;
+  deltaMaxWaitMs?: number;
 }) {
   const lastReconnectEpochRef = useRef(reconnectEpoch);
   const threadModelRef = useRef(threadModel);
@@ -96,6 +107,10 @@ export function useThreadLifecycle({
   const loadedThreadIdRef = useRef<string | null>(state.threadId);
   const lastHandledNewChatKeyRef = useRef(0);
   const lastHandledNewChatNonceRef = useRef(0);
+  const notificationBatcherRef = useRef<AtomicNotificationBatcher<{
+    method: string;
+    params: unknown;
+  }> | null>(null);
 
   useEffect(() => {
     if (!initialized || !isActive) return;
@@ -117,6 +132,7 @@ export function useThreadLifecycle({
     const nextGen = generationRef.current + 1;
     generationRef.current = nextGen;
     loadedThreadIdRef.current = null;
+    notificationBatcherRef.current?.clear();
 
     setState((prev) => ({ ...beginThreadLoad(prev), generation: nextGen }));
     onBeforeLoadResetRef.current();
@@ -272,18 +288,27 @@ export function useThreadLifecycle({
     if (!state.threadId || state.ephemeral) return;
     let cancelled = false;
     const tid = state.threadId;
+    const expectedGen = generationRef.current;
     client
       .getThreadGoal(tid)
       .then((resp) => {
-        if (!cancelled && resp?.goal !== undefined) {
-          setState((prev) => setThreadGoalState(prev, resp.goal));
+        if (
+          !cancelled &&
+          generationRef.current === expectedGen &&
+          resp?.goal !== undefined
+        ) {
+          setState((prev) =>
+            prev.threadId === tid && prev.generation === expectedGen
+              ? setThreadGoalState(prev, resp.goal)
+              : prev,
+          );
         }
       })
       .catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, [state.threadId, state.ephemeral, client, setState]);
+  }, [state.threadId, state.ephemeral, client, generationRef, setState]);
 
   useEffect(() => {
     if (reconnectEpoch === lastReconnectEpochRef.current) return;
@@ -291,50 +316,92 @@ export function useThreadLifecycle({
     if (!state.threadId || state.ephemeral) return;
     let cancelled = false;
     const tid = state.threadId;
-    client
+    const expectedGen = generationRef.current;
+
+    const reconcileThreadPromise = client
       .resumeThread(tid)
       .then(async (resp) => {
-        if (cancelled || !resp?.thread) return;
+        if (!resp?.thread) return null;
         const hydrated = await hydrateThreadTurnsPage(
           client,
           resp.thread,
           resp.turnsBackwardsCursor,
         );
-        if (!cancelled) {
-          setState((prev) => reconcileHydratedThread(prev, hydrated.thread));
-        }
+        return hydrated.thread;
       })
-      .catch(() =>
-        client
-          .readThread(tid, false)
-          .then(async (resp) => {
-            if (cancelled || !resp?.thread) return;
-            const hydrated = await hydrateThreadTurnsPage(client, resp.thread);
-            if (!cancelled) {
-              setState((prev) => reconcileHydratedThread(prev, hydrated.thread));
-            }
-          })
-          .catch(() => {}),
-      );
-    client
+      .catch(async () => {
+        const resp = await client.readThread(tid, false);
+        if (!resp?.thread) return null;
+        const hydrated = await hydrateThreadTurnsPage(client, resp.thread);
+        return hydrated.thread;
+      })
+      .catch(() => null);
+
+    const goalPromise = client
       .getThreadGoal(tid)
-      .then((resp) => {
-        if (!cancelled && resp?.goal !== undefined) {
-          setState((prev) => setThreadGoalState(prev, resp.goal));
-        }
-      })
-      .catch(() => {});
+      .then((resp) => (resp?.goal !== undefined ? resp.goal : undefined))
+      .catch(() => undefined);
+
+    void Promise.all([reconcileThreadPromise, goalPromise]).then(
+      ([reconciledThread, nextGoal]) => {
+        if (cancelled || generationRef.current !== expectedGen) return;
+        if (!reconciledThread && nextGoal === undefined) return;
+        // Atomic commit: flush buffered deltas + reconcile thread & goal in a single setState
+        notificationBatcherRef.current?.drainWithBoundary((pending) => {
+          setState((prev) => {
+            if (prev.threadId !== tid || prev.generation !== expectedGen) {
+              return prev;
+            }
+            let next = prev;
+            for (const item of pending) {
+              next = applyServerNotification(next, item.method, item.params);
+            }
+            if (reconciledThread) {
+              next = reconcileHydratedThread(next, reconciledThread);
+            }
+            if (nextGoal !== undefined) {
+              next = setThreadGoalState(next, nextGoal);
+            }
+            return next;
+          });
+        });
+      },
+    );
     return () => {
       cancelled = true;
     };
-  }, [reconnectEpoch, state.threadId, state.ephemeral, client, setState]);
+  }, [reconnectEpoch, state.threadId, state.ephemeral, client, generationRef, setState]);
 
   useEffect(() => {
+    const batcher = createAtomicNotificationBatcher<{
+      method: string;
+      params: unknown;
+    }>({
+      debounceMs: deltaDebounceMs,
+      maxWaitMs: deltaMaxWaitMs,
+      onFlush: (batch) => {
+        setState((prev) => {
+          let next = prev;
+          for (const entry of batch) {
+            next = applyServerNotification(next, entry.method, entry.params);
+          }
+          return next;
+        });
+      },
+    });
+    notificationBatcherRef.current = batcher;
+
     const unsubNotif = client.onNotification((method, params) => {
+      if (isCoalescableDeltaNotification(method)) {
+        batcher.enqueueDelta({ method, params });
+        return;
+      }
+
       if (method === "thread/deleted") {
         const deletedId = (params as { threadId?: unknown } | null)?.threadId;
         if (typeof deletedId === "string" && deletedId === loadedThreadIdRef.current) {
           loadedThreadIdRef.current = null;
+          batcher.clear();
         }
       }
       if (method === "thread/reverted") {
@@ -363,6 +430,7 @@ export function useThreadLifecycle({
               ) {
                 return;
               }
+              batcher.clear();
               setState((prev) =>
                 prev.turnActive
                   ? prev
@@ -384,16 +452,38 @@ export function useThreadLifecycle({
             .catch(() => {});
         }
       }
-      setState((prev) => applyServerNotification(prev, method, params));
+
+      // Drain pending deltas + apply boundary event atomically in one setState
+      batcher.drainWithBoundary((pending) => {
+        setState((prev) => {
+          let next = prev;
+          for (const entry of pending) {
+            next = applyServerNotification(next, entry.method, entry.params);
+          }
+          return applyServerNotification(next, method, params);
+        });
+      });
     });
     const unsubServerReq = client.onServerRequest((method, id, params) => {
-      setState((prev) => applyServerRequest(prev, method, id, params));
+      batcher.drainWithBoundary((pending) => {
+        setState((prev) => {
+          let next = prev;
+          for (const entry of pending) {
+            next = applyServerNotification(next, entry.method, entry.params);
+          }
+          return applyServerRequest(next, method, id, params);
+        });
+      });
     });
     return () => {
+      batcher.clear();
+      if (notificationBatcherRef.current === batcher) {
+        notificationBatcherRef.current = null;
+      }
       unsubNotif();
       unsubServerReq();
     };
-  }, [client, generationRef, suppressRevertSyncRef, setState]);
+  }, [client, generationRef, suppressRevertSyncRef, setState, deltaDebounceMs, deltaMaxWaitMs]);
 
   useEffect(() => {
     if (connectionState === "closed" || connectionState === "error" || connectionState === "reconnecting") {

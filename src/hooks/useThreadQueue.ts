@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, type Dispatch, type SetStateAction } fr
 import {
   dequeueSubmission,
   enqueueSubmission,
-  popNextQueuedSubmission,
   prependQueuedSubmission,
   updateQueuedSubmission,
   type QueuedPrompt,
@@ -10,6 +9,12 @@ import {
 } from "@/lib/thread-reducer";
 import type { UserInput } from "@/lib/types";
 import type { CodexClient } from "@/lib/codex-client";
+import {
+  areQueuedPromptsEqual,
+  createMonotonicDebouncer,
+} from "@/lib/state-sync-batcher";
+
+const QUEUE_SYNC_DEBOUNCE_MS = 50;
 
 export function useThreadQueue({
   client,
@@ -17,16 +22,20 @@ export function useThreadQueue({
   setState,
   readOnlyMode,
   sendOrSteerMessage,
+  syncDebounceMs = QUEUE_SYNC_DEBOUNCE_MS,
 }: {
   client?: CodexClient;
   state: ThreadViewState;
   setState: Dispatch<SetStateAction<ThreadViewState>>;
   readOnlyMode: boolean;
   sendOrSteerMessage: (text: string, inputItems: UserInput[]) => Promise<boolean>;
+  syncDebounceMs?: number;
 }) {
   const prevTurnActiveRef = useRef(false);
   const flushingQueueRef = useRef(false);
   const gatewayQueueActiveRef = useRef(false);
+  const activeThreadIdRef = useRef<string | null>(state.threadId);
+  activeThreadIdRef.current = state.threadId;
 
   // Hydrate durable server-side queue from codex-gateway when switching/reopening threads
   useEffect(() => {
@@ -36,37 +45,45 @@ export function useThreadQueue({
       return;
     }
     let cancelled = false;
-    const syncFromGateway = () => {
-      client
-        .listGatewayQueue(threadId)
-        .then((res) => {
-          if (cancelled || !Array.isArray(res?.items)) return;
-          gatewayQueueActiveRef.current = true;
-          const hydrated: QueuedPrompt[] = res.items
-            .filter((item) => item.status === "pending")
-            .map((item) => {
-              const input = Array.isArray(item.payload?.input) ? item.payload.input : [];
-              const fallbackText = input
-                .map((part) => (part.type === "text" ? part.text : ""))
-                .filter(Boolean)
-                .join("\n");
-              return {
-                id: item.id,
-                displayText: item.payload?.displayText || fallbackText || "(queued prompt)",
-                input,
-                createdAtMs: item.createdAt || Date.now(),
-              };
+    const debouncer = createMonotonicDebouncer({
+      delayMs: syncDebounceMs,
+      onRun: (seq) => {
+        client
+          .listGatewayQueue(threadId)
+          .then((res) => {
+            if (cancelled || !debouncer.isCurrent(seq) || !Array.isArray(res?.items)) return;
+            gatewayQueueActiveRef.current = true;
+            const hydrated: QueuedPrompt[] = res.items
+              .filter((item) => item.status === "pending")
+              .map((item) => {
+                const input = Array.isArray(item.payload?.input) ? item.payload.input : [];
+                const fallbackText = input
+                  .map((part) => (part.type === "text" ? part.text : ""))
+                  .filter(Boolean)
+                  .join("\n");
+                return {
+                  id: item.id,
+                  displayText: item.payload?.displayText || fallbackText || "(queued prompt)",
+                  input,
+                  createdAtMs: item.createdAt || Date.now(),
+                };
+              });
+            setState((prev) => {
+              if (prev.threadId !== threadId) return prev;
+              if (areQueuedPromptsEqual(prev.queuedSubmissions, hydrated)) return prev;
+              return { ...prev, queuedSubmissions: hydrated };
             });
-          setState((prev) =>
-            prev.threadId === threadId ? { ...prev, queuedSubmissions: hydrated } : prev,
-          );
-        })
-        .catch(() => {
-          // Direct raw app-server without gateway: gracefully keep local in-memory queue
-          if (!cancelled) gatewayQueueActiveRef.current = false;
-        });
-    };
-    syncFromGateway();
+          })
+          .catch(() => {
+            // Direct raw app-server without gateway: gracefully keep local in-memory queue
+            if (!cancelled && debouncer.isCurrent(seq)) {
+              gatewayQueueActiveRef.current = false;
+            }
+          });
+      },
+    });
+
+    debouncer.runNow();
     const unsub = client.onNotification((method, params) => {
       if (
         method === "gateway/queueUpdated" ||
@@ -78,18 +95,20 @@ export function useThreadQueue({
             ? (params as { threadId?: string }).threadId
             : undefined;
         if (!notifThreadId || notifThreadId === threadId) {
-          syncFromGateway();
+          debouncer.schedule();
         }
       }
     });
     return () => {
       cancelled = true;
+      debouncer.cancel();
       unsub();
     };
-  }, [client, state.threadId, setState]);
+  }, [client, state.threadId, setState, syncDebounceMs]);
 
   const handleQueueMessage = useCallback(
     (parts: UserInput[], displayText: string) => {
+      const targetThreadId = state.threadId;
       const localId = `queue-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       const prompt: QueuedPrompt = {
         id: localId,
@@ -98,22 +117,29 @@ export function useThreadQueue({
         createdAtMs: Date.now(),
       };
       setState((prev) => enqueueSubmission(prev, prompt));
-      if (client && state.threadId && gatewayQueueActiveRef.current) {
+      if (client && targetThreadId && gatewayQueueActiveRef.current) {
         void client
           .enqueueGatewaySubmission({
-            threadId: state.threadId,
+            threadId: targetThreadId,
             idempotencyKey: localId,
             payload: { input: parts, displayText },
             mode: "queue",
           })
           .then((res) => {
-            if (res?.record?.id && res.record.id !== localId) {
-              setState((prev) => ({
-                ...prev,
-                queuedSubmissions: prev.queuedSubmissions.map((item) =>
-                  item.id === localId ? { ...item, id: res.record!.id } : item,
-                ),
-              }));
+            if (
+              activeThreadIdRef.current === targetThreadId &&
+              res?.record?.id &&
+              res.record.id !== localId
+            ) {
+              setState((prev) => {
+                if (prev.threadId !== targetThreadId) return prev;
+                return {
+                  ...prev,
+                  queuedSubmissions: prev.queuedSubmissions.map((item) =>
+                    item.id === localId ? { ...item, id: res.record!.id } : item,
+                  ),
+                };
+              });
             }
           })
           .catch(() => {
@@ -126,32 +152,54 @@ export function useThreadQueue({
 
   const handlePromoteQueuedToSteer = useCallback(
     async (item: QueuedPrompt) => {
-      if (!state.threadId || !state.turnActive || !state.activeTurnId) return;
+      const targetThreadId = state.threadId;
+      if (!targetThreadId || !state.turnActive || !state.activeTurnId) return;
       setState((prev) => dequeueSubmission(prev, item.id));
       if (client && gatewayQueueActiveRef.current) {
         void client.removeGatewayQueueItem(item.id).catch(() => {});
       }
       const ok = await sendOrSteerMessage(item.displayText, item.input);
-      if (!ok) {
-        setState((prev) => prependQueuedSubmission(prev, item));
+      if (!ok && activeThreadIdRef.current === targetThreadId) {
+        setState((prev) =>
+          prev.threadId === targetThreadId ? prependQueuedSubmission(prev, item) : prev,
+        );
       }
     },
     [client, state.threadId, state.turnActive, state.activeTurnId, setState, sendOrSteerMessage],
   );
 
   const handleDispatchNextQueued = useCallback(async () => {
-    if (state.turnActive || readOnlyMode || state.queuedSubmissions.length === 0) return;
-    const { state: nextState, next } = popNextQueuedSubmission(state);
-    if (!next) return;
-    setState(nextState);
+    const targetThreadId = state.threadId;
+    const next = state.queuedSubmissions[0] ?? null;
+    if (!targetThreadId || state.turnActive || readOnlyMode || !next || flushingQueueRef.current) {
+      return;
+    }
+    flushingQueueRef.current = true;
+    setState((prev) =>
+      prev.threadId === targetThreadId ? dequeueSubmission(prev, next.id) : prev,
+    );
     if (client && gatewayQueueActiveRef.current) {
       void client.removeGatewayQueueItem(next.id).catch(() => {});
     }
-    const ok = await sendOrSteerMessage(next.displayText, next.input);
-    if (!ok) {
-      setState((prev) => prependQueuedSubmission(prev, next));
+    try {
+      const ok = await sendOrSteerMessage(next.displayText, next.input);
+      if (!ok && activeThreadIdRef.current === targetThreadId) {
+        setState((prev) =>
+          prev.threadId === targetThreadId ? prependQueuedSubmission(prev, next) : prev,
+        );
+      }
+    } finally {
+      flushingQueueRef.current = false;
     }
-  }, [client, state, readOnlyMode, setState, sendOrSteerMessage]);
+  }, [
+    client,
+    state.threadId,
+    state.turnActive,
+    state.queuedSubmissions,
+    readOnlyMode,
+    setState,
+    sendOrSteerMessage,
+  ]);
 
   const handleEditQueued = useCallback(
     (id: string, nextText: string) => {
@@ -185,24 +233,35 @@ export function useThreadQueue({
       state.queuedSubmissions.length > 0 &&
       !flushingQueueRef.current
     ) {
+      const next = state.queuedSubmissions[0];
+      if (!next) return;
       flushingQueueRef.current = true;
-      const { state: nextState, next } = popNextQueuedSubmission(state);
-      if (next) {
-        setState(nextState);
-        Promise.resolve(sendOrSteerMessage(next.displayText, next.input))
-          .then((ok) => {
-            if (!ok) {
-              setState((prev) => prependQueuedSubmission(prev, next));
-            }
-          })
-          .finally(() => {
-            flushingQueueRef.current = false;
-          });
-      } else {
-        flushingQueueRef.current = false;
-      }
+      const targetThreadId = state.threadId;
+      setState((prev) =>
+        prev.threadId === targetThreadId ? dequeueSubmission(prev, next.id) : prev,
+      );
+      Promise.resolve(sendOrSteerMessage(next.displayText, next.input))
+        .then((ok) => {
+          if (!ok && activeThreadIdRef.current === targetThreadId) {
+            setState((prev) =>
+              prev.threadId === targetThreadId ? prependQueuedSubmission(prev, next) : prev,
+            );
+          }
+        })
+        .finally(() => {
+          flushingQueueRef.current = false;
+        });
     }
-  }, [state, readOnlyMode, setState, sendOrSteerMessage]);
+  }, [
+    state.threadId,
+    state.turnActive,
+    state.lastTurnFailed,
+    state.pendingRequests.length,
+    state.queuedSubmissions,
+    readOnlyMode,
+    setState,
+    sendOrSteerMessage,
+  ]);
 
   return {
     handleQueueMessage,
