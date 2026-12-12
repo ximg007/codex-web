@@ -1,9 +1,13 @@
 // @vitest-environment node
 import { describe, it, expect, afterAll } from "vitest";
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createServer } from "node:net";
 import WebSocket from "ws";
 import { findManagedCodexBinary } from "../../server/daemon-resolver.mjs";
+
+const resolvedCodexBin = findManagedCodexBinary() || process.env.CODEX_BIN || "codex";
+const hasCodexBinary =
+  spawnSync(resolvedCodexBin, ["--version"], { stdio: "ignore" }).status === 0;
 
 async function findFreePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -36,7 +40,7 @@ async function waitForReady(port: number, timeoutMs = 8000): Promise<void> {
   throw new Error(`codex app-server on port ${port} did not become ready`);
 }
 
-describe("Live codex app-server wire contract", () => {
+describe.skipIf(!hasCodexBinary)("Live codex app-server wire contract", () => {
   let proc: ChildProcess | null = null;
 
   afterAll(() => {
@@ -47,8 +51,7 @@ describe("Live codex app-server wire contract", () => {
 
   it("verifies initialize, model/list, thread/start, thread/resume, thread/list, and cleanup", async () => {
     const port = await findFreePort();
-    const codexBin = findManagedCodexBinary() || process.env.CODEX_BIN || "codex";
-    proc = spawn(codexBin, ["app-server", "--listen", `ws://127.0.0.1:${port}`], {
+    proc = spawn(resolvedCodexBin, ["app-server", "--listen", `ws://127.0.0.1:${port}`], {
       stdio: "ignore",
     });
 
