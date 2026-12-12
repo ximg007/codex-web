@@ -7,11 +7,11 @@ export function formatTime(unixSeconds: number | null): string {
   const d = new Date(unixSeconds * 1000);
   const now = Date.now();
   const diff = now - d.getTime();
-  if (diff < 60_000) return "just now";
-  if (diff < 3600_000) return `${Math.floor(diff / 60_000)}m ago`;
-  if (diff < 86400_000) return `${Math.floor(diff / 3600_000)}h ago`;
-  if (diff < 604800_000) return `${Math.floor(diff / 86400_000)}d ago`;
-  return d.toLocaleDateString();
+  if (diff < 60_000) return "刚刚";
+  if (diff < 3600_000) return `${Math.floor(diff / 60_000)}分钟前`;
+  if (diff < 86400_000) return `${Math.floor(diff / 3600_000)}小时前`;
+  if (diff < 604800_000) return `${Math.floor(diff / 86400_000)}天前`;
+  return d.toLocaleDateString("zh-CN");
 }
 
 export function formatDuration(ms: number | null): string {

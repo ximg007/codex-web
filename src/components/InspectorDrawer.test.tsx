@@ -68,11 +68,11 @@ describe("InspectorDrawer", () => {
     );
 
     expect(screen.getAllByText(/25%/).length).toBeGreaterThan(0);
-    const compactButtons = screen.getAllByRole("button", { name: /Compact/i });
+    const compactButtons = screen.getAllByRole("button", { name: /压缩/ });
     fireEvent.click(compactButtons[0]);
     expect(onCompact).toHaveBeenCalledTimes(1);
 
-    const activityButtons = screen.getAllByRole("button", { name: /Activity/i });
+    const activityButtons = screen.getAllByRole("button", { name: /活动/ });
     fireEvent.click(activityButtons[0]);
     expect(onTabChange).toHaveBeenCalledWith("activity");
 
@@ -149,7 +149,7 @@ describe("InspectorDrawer", () => {
     );
 
     expect(screen.getAllByText("Ship P3 optimizations").length).toBeGreaterThan(0);
-    fireEvent.click(screen.getAllByRole("button", { name: /Load/i })[0]);
+    fireEvent.click(screen.getAllByRole("button", { name: /加载/ })[0]);
     await waitFor(() => expect(onFetchSummary).toHaveBeenCalledWith("t-2"));
     expect((await screen.findAllByText("0.177.1")).length).toBeGreaterThan(0);
 
@@ -172,8 +172,8 @@ describe("InspectorDrawer", () => {
       />,
     );
 
-    fireEvent.click(screen.getAllByRole("button", { name: /Compare to remote/i })[0]);
+    fireEvent.click(screen.getAllByRole("button", { name: /与远程对比/ })[0]);
     await waitFor(() => expect(onFetchRemoteDiff).toHaveBeenCalledWith("/repo/codex-web"));
-    expect((await screen.findAllByText(/Base SHA: abcdef123456/)).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText(/基准 SHA: abcdef123456/)).length).toBeGreaterThan(0);
   });
 });

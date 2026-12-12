@@ -38,10 +38,10 @@ function timeAgoShort(unixSeconds: number | null): string {
   const d = new Date(unixSeconds * 1000);
   const now = Date.now();
   const diff = now - d.getTime();
-  if (diff < 3600_000) return `${Math.floor(diff / 60_000)}m`;
-  if (diff < 86400_000) return `${Math.floor(diff / 3600_000)}h`;
-  if (diff < 604800_000) return `${Math.floor(diff / 86400_000)}d`;
-  return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  if (diff < 3600_000) return `${Math.floor(diff / 60_000)}分`;
+  if (diff < 86400_000) return `${Math.floor(diff / 3600_000)}时`;
+  if (diff < 604800_000) return `${Math.floor(diff / 86400_000)}天`;
+  return d.toLocaleDateString("zh-CN", { month: "short", day: "numeric" });
 }
 
 function getThreadPreview(thread: Thread): string {
@@ -69,7 +69,7 @@ function getThreadTitle(thread: Thread): string {
     const title = preview.split("\n")[0].trim();
     return title.length > 40 ? title.slice(0, 40) + "..." : title;
   }
-  return "New Chat";
+  return "新对话";
 }
 
 export function SidebarSessions({ collapsed }: { collapsed: boolean }) {
@@ -195,8 +195,8 @@ export function SidebarSessions({ collapsed }: { collapsed: boolean }) {
 
   const handleForkThread = useCallback(
     async (thread: Thread) => {
-      const baseTitle = getThreadTitle(thread).replace(/\s*\(Fork\)$/i, "");
-      const forkTitle = `${baseTitle} (Fork)`;
+      const baseTitle = getThreadTitle(thread).replace(/\s*\((?:Fork|分支)\)$/i, "");
+      const forkTitle = `${baseTitle} (分支)`;
       try {
         const resp = await client.forkThread(thread.id, null);
         let forked = resp.thread;
@@ -251,7 +251,7 @@ export function SidebarSessions({ collapsed }: { collapsed: boolean }) {
         setDeleteError(null);
       } catch (err) {
         const raw = err instanceof Error ? err.message : String(err);
-        setDeleteError(raw || "Failed to delete conversation.");
+        setDeleteError(raw || "删除对话失败。");
         await refreshRecentThreads();
       } finally {
         setDeleting(false);
@@ -295,7 +295,7 @@ export function SidebarSessions({ collapsed }: { collapsed: boolean }) {
         const isPinned = sec.name.toLowerCase() === "pinned";
         sectionItems.push({
           id: `move-sec-${sec.id}`,
-          label: isPinned ? "Pin conversation" : `Move to "${sec.name}"`,
+          label: isPinned ? "置顶对话" : `移动到「${sec.name}」`,
           icon: isPinned ? <Pin className="h-3.5 w-3.5" /> : <Folder className="h-3.5 w-3.5" />,
           dividerBefore: sectionItems.length === 0,
           onSelect: () => {
@@ -304,9 +304,11 @@ export function SidebarSessions({ collapsed }: { collapsed: boolean }) {
         });
       }
       if (thread.section) {
+        const currentSecLabel =
+          thread.section.name.toLowerCase() === "pinned" ? "置顶" : thread.section.name;
         sectionItems.push({
           id: "remove-from-sec",
-          label: `Remove from "${thread.section.name}"`,
+          label: `移出「${currentSecLabel}」`,
           icon: <X className="h-3.5 w-3.5" />,
           dividerBefore: sectionItems.length === 0,
           onSelect: () => {
@@ -318,13 +320,13 @@ export function SidebarSessions({ collapsed }: { collapsed: boolean }) {
       const items: ContextMenuItem[] = [
         {
           id: "open",
-          label: "Open conversation",
+          label: "打开对话",
           icon: <MessageSquare className="h-3.5 w-3.5" />,
           onSelect: () => handleResume(thread.id),
         },
         {
           id: "rename",
-          label: "Rename",
+          label: "重命名",
           icon: <Pencil className="h-3.5 w-3.5" />,
           onSelect: () => {
             setRenameDraft(thread.name || getThreadTitle(thread));
@@ -333,7 +335,7 @@ export function SidebarSessions({ collapsed }: { collapsed: boolean }) {
         },
         {
           id: "fork",
-          label: "Fork conversation",
+          label: "创建分支",
           icon: <GitFork className="h-3.5 w-3.5" />,
           onSelect: () => {
             void handleForkThread(thread);
@@ -342,7 +344,7 @@ export function SidebarSessions({ collapsed }: { collapsed: boolean }) {
         ...sectionItems,
         {
           id: "copy-id",
-          label: "Copy thread ID",
+          label: "复制会话 ID",
           icon: <Copy className="h-3.5 w-3.5" />,
           dividerBefore: true,
           onSelect: () => {
@@ -351,7 +353,7 @@ export function SidebarSessions({ collapsed }: { collapsed: boolean }) {
         },
         {
           id: "archive",
-          label: "Archive",
+          label: "归档",
           icon: <Archive className="h-3.5 w-3.5" />,
           dividerBefore: true,
           onSelect: () => {
@@ -360,7 +362,7 @@ export function SidebarSessions({ collapsed }: { collapsed: boolean }) {
         },
         {
           id: "delete",
-          label: "Delete...",
+          label: "删除...",
           icon: <Trash2 className="h-3.5 w-3.5" />,
           danger: true,
           onSelect: () => {
@@ -385,7 +387,7 @@ export function SidebarSessions({ collapsed }: { collapsed: boolean }) {
         <button
           onClick={handleNewChat}
           className="flex h-8 w-8 items-center justify-center rounded-md bg-accent/20 text-accent hover:bg-accent/30 transition-colors"
-          title="New chat"
+          title="新建对话"
         >
           <Plus className="h-4 w-4" />
         </button>
@@ -402,14 +404,14 @@ export function SidebarSessions({ collapsed }: { collapsed: boolean }) {
           className="flex flex-1 items-center gap-2 rounded-md bg-accent/20 px-3 py-1.5 text-xs font-medium text-accent hover:bg-accent/30 transition-colors"
         >
           <Plus className="h-3 w-3" />
-          New chat
+          新建对话
         </button>
         <button
           type="button"
           onClick={() => setCreatingSection((prev) => !prev)}
           className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-border-subtle bg-bg-elevated/60 text-text-tertiary hover:text-text-primary transition-colors"
-          title="New server section"
-          aria-label="New section"
+          title="新建分组"
+          aria-label="新建分组"
         >
           <FolderPlus className="h-3.5 w-3.5" />
         </button>
@@ -420,7 +422,7 @@ export function SidebarSessions({ collapsed }: { collapsed: boolean }) {
           <input
             ref={newSectionInputRef}
             type="text"
-            aria-label="New section name"
+            aria-label="新分组名称"
             value={newSectionName}
             onChange={(e) => setNewSectionName(e.target.value)}
             onBlur={() => {
@@ -436,7 +438,7 @@ export function SidebarSessions({ collapsed }: { collapsed: boolean }) {
                 setNewSectionName("");
               }
             }}
-            placeholder="Section name..."
+            placeholder="输入分组名称..."
             className="w-full rounded border border-accent/60 bg-bg-base px-2 py-1 text-xs text-text-primary placeholder:text-text-tertiary focus:outline-none"
           />
         </div>
@@ -446,13 +448,13 @@ export function SidebarSessions({ collapsed }: { collapsed: boolean }) {
       <div className="min-h-0 flex-1 overflow-y-auto px-2 space-y-2">
         {loading && threads.length === 0 && (
           <div className="px-2 py-3 text-center text-[10px] text-text-tertiary">
-            Loading...
+            加载中...
           </div>
         )}
 
         {!loading && threads.length === 0 && (
           <div className="px-2 py-3 text-center text-[10px] text-text-tertiary">
-            No conversations yet
+            暂无对话
           </div>
         )}
 
@@ -480,7 +482,7 @@ export function SidebarSessions({ collapsed }: { collapsed: boolean }) {
                   <input
                     ref={renameInputRef}
                     type="text"
-                    aria-label="Rename conversation"
+                    aria-label="重命名对话"
                     value={renameDraft}
                     onChange={(e) => setRenameDraft(e.target.value)}
                     onBlur={() => {
@@ -519,14 +521,14 @@ export function SidebarSessions({ collapsed }: { collapsed: boolean }) {
                         ? "font-medium text-text-primary hover:bg-bg-elevated"
                         : "text-text-secondary hover:bg-bg-elevated hover:text-text-primary",
                   )}
-                  title={`${title} (${thread.id.slice(0, 8)} · right-click for actions)`}
+                  title={`${title} (${thread.id.slice(0, 8)} · 右键更多操作)`}
                 >
                   {isRunning && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent pulse-dot" />}
                   {!isRunning && isUnread && (
                     <span
                       className="h-1.5 w-1.5 shrink-0 rounded-full bg-info"
-                      aria-label="Unread activity"
-                      title="Unread activity"
+                      aria-label="有未读消息"
+                      title="有未读消息"
                     />
                   )}
                   {isChild && <GitFork className="h-3 w-3 shrink-0 text-text-tertiary/80" />}
@@ -540,8 +542,8 @@ export function SidebarSessions({ collapsed }: { collapsed: boolean }) {
                     type="button"
                     onClick={options.onToggleForks}
                     aria-expanded={Boolean(options.forksExpanded)}
-                    aria-label={`${options.forksExpanded ? "Collapse" : "Expand"} ${forkCount} child forks`}
-                    title={`${options.forksExpanded ? "Hide" : "Show"} ${forkCount} child fork${forkCount === 1 ? "" : "s"}`}
+                    aria-label={`${options.forksExpanded ? "收起" : "展开"} ${forkCount} 个子分支`}
+                    title={`${options.forksExpanded ? "隐藏" : "显示"} ${forkCount} 个子分支`}
                     className={cn(
                       "flex shrink-0 items-center gap-0.5 rounded px-1 py-1 text-[10px] font-mono transition-colors",
                       options.forksExpanded
@@ -582,7 +584,7 @@ export function SidebarSessions({ collapsed }: { collapsed: boolean }) {
                 {tree.forks.length > 0 && isExpanded && (
                   <div
                     className="ml-2.5 space-y-0.5 border-l border-border-subtle/80 pl-1.5"
-                    aria-label={`Child forks of ${getThreadTitle(tree.root)}`}
+                    aria-label={`${getThreadTitle(tree.root)} 的子分支`}
                   >
                     {tree.forks.map((entry) =>
                       renderThreadRow(entry.thread, {
@@ -623,7 +625,7 @@ export function SidebarSessions({ collapsed }: { collapsed: boolean }) {
                         ) : (
                           <Folder className="h-2.5 w-2.5 shrink-0 text-info" />
                         )}
-                        <span className="truncate">{sec.name}</span>
+                        <span className="truncate">{isPinned ? "置顶" : sec.name}</span>
                         <span className="font-mono text-[9px]">({secThreads.length})</span>
                       </button>
                       {!isPinned && (
@@ -633,8 +635,8 @@ export function SidebarSessions({ collapsed }: { collapsed: boolean }) {
                             void deleteThreadSection(sec.id);
                           }}
                           className="rounded p-0.5 opacity-0 group-hover:opacity-100 hover:text-danger transition-opacity"
-                          title={`Delete section "${sec.name}"`}
-                          aria-label={`Delete section ${sec.name}`}
+                          title={`删除分组「${sec.name}」`}
+                          aria-label={`删除分组 ${sec.name}`}
                         >
                           <X className="h-2.5 w-2.5" />
                         </button>
@@ -646,7 +648,7 @@ export function SidebarSessions({ collapsed }: { collapsed: boolean }) {
                           secThreads.map(renderThreadTree)
                         ) : (
                           <div className="px-3 py-1 text-[10px] text-text-tertiary/70">
-                            Right-click a chat to move here
+                            右键点击对话可移动到此
                           </div>
                         )}
                       </div>
@@ -659,7 +661,7 @@ export function SidebarSessions({ collapsed }: { collapsed: boolean }) {
                 <div className="space-y-0.5">
                   {grouped.sectionList.length > 0 && (
                     <div className="px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-text-tertiary">
-                      Recent
+                      最近
                     </div>
                   )}
                   {grouped.unsectioned.map(renderThreadTree)}
@@ -678,7 +680,7 @@ export function SidebarSessions({ collapsed }: { collapsed: boolean }) {
             className="flex items-center gap-1 text-[10px] text-text-tertiary hover:text-text-primary transition-colors"
           >
             <Search className="h-2.5 w-2.5" />
-            View all sessions
+            查看全部会话
           </button>
         </div>
       )}
@@ -694,7 +696,7 @@ export function SidebarSessions({ collapsed }: { collapsed: boolean }) {
           <div
             role="dialog"
             aria-modal="true"
-            aria-label="Delete conversation"
+            aria-label="删除对话"
             className="relative z-10 mx-4 w-full max-w-sm rounded-lg border border-border-default bg-bg-surface p-5 shadow-xl slide-up"
           >
             <div className="flex items-center gap-3">
@@ -702,16 +704,16 @@ export function SidebarSessions({ collapsed }: { collapsed: boolean }) {
                 <AlertTriangle className="h-4 w-4 text-danger" />
               </div>
               <div className="min-w-0">
-                <h3 className="text-sm font-medium text-text-primary">Delete conversation</h3>
+                <h3 className="text-sm font-medium text-text-primary">删除对话</h3>
                 <p className="mt-1 truncate text-xs text-text-secondary">
-                  Delete "{getThreadTitle(deleteTarget)}" permanently?
+                  确定永久删除「{getThreadTitle(deleteTarget)}」吗？
                 </p>
               </div>
             </div>
 
             {deleteDescendantIds.length > 0 && (
               <div className="mt-3 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-warning">
-                该会话包含 <strong className="font-mono">{deleteDescendantIds.length}</strong> 个子 Fork 分支。需按「子 → 父」顺序先删子分支，或改用归档（Archive）隐藏。
+                该会话包含 <strong className="font-mono">{deleteDescendantIds.length}</strong> 个子 Fork 分支。需按「子 → 父」顺序先删子分支，或改用「归档」隐藏。
               </div>
             )}
 
@@ -729,7 +731,7 @@ export function SidebarSessions({ collapsed }: { collapsed: boolean }) {
                 )}
                 {isActiveWriterDeleteError(deleteError) && (
                   <div className="text-[11px] text-warning">
-                    提示：该会话正被另一个 Codex 终端/桌面端或标签页占用写入，请先关闭占用窗口后再删除，或先点「Archive」归档隐藏。
+                    提示：该会话正被另一个 Codex 终端/桌面端或标签页占用写入，请先关闭占用窗口后再删除，或先点「归档」隐藏。
                   </div>
                 )}
               </div>
@@ -742,7 +744,7 @@ export function SidebarSessions({ collapsed }: { collapsed: boolean }) {
                 onClick={closeDeleteDialog}
                 className="rounded-md bg-bg-elevated px-3 py-1.5 text-xs text-text-secondary hover:text-text-primary"
               >
-                Cancel
+                取消
               </button>
               {(deleteDescendantIds.length > 0 ||
                 (deleteError &&
@@ -757,7 +759,7 @@ export function SidebarSessions({ collapsed }: { collapsed: boolean }) {
                   className="flex items-center gap-1.5 rounded-md bg-bg-elevated px-3 py-1.5 text-xs text-text-primary hover:bg-accent/15 hover:text-accent disabled:opacity-50"
                 >
                   <Archive className="h-3 w-3" />
-                  Archive
+                  归档
                 </button>
               )}
               {deleteDescendantIds.length > 0 ? (
@@ -770,7 +772,7 @@ export function SidebarSessions({ collapsed }: { collapsed: boolean }) {
                   className="flex items-center gap-1.5 rounded-md bg-danger/20 px-3 py-1.5 text-xs text-danger hover:bg-danger/30 disabled:opacity-50"
                 >
                   {deleting && <Loader2 className="h-3 w-3 animate-spin" />}
-                  {deleting ? "Deleting..." : `Delete tree (${deleteDescendantIds.length + 1})`}
+                  {deleting ? "删除中..." : `删除分支树 (${deleteDescendantIds.length + 1})`}
                 </button>
               ) : (
                 <button
@@ -782,7 +784,7 @@ export function SidebarSessions({ collapsed }: { collapsed: boolean }) {
                   className="flex items-center gap-1.5 rounded-md bg-danger/20 px-3 py-1.5 text-xs text-danger hover:bg-danger/30 disabled:opacity-50"
                 >
                   {deleting && <Loader2 className="h-3 w-3 animate-spin" />}
-                  {deleting ? "Deleting..." : "Delete"}
+                  {deleting ? "删除中..." : "删除"}
                 </button>
               )}
             </div>

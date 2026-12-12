@@ -41,15 +41,15 @@ export default class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBo
             <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-danger/10 mx-auto">
               <span className="text-xl text-danger">!</span>
             </div>
-            <h2 className="mb-2 text-lg font-semibold text-text-primary">Something went wrong</h2>
+            <h2 className="mb-2 text-lg font-semibold text-text-primary">页面出现异常</h2>
             <p className="mb-6 text-sm text-text-secondary">
-              {this.state.error?.message || "An unexpected error occurred"}
+              {this.state.error?.message || "发生未知错误"}
             </p>
             <button
               onClick={this.handleRetry}
               className="rounded-md bg-accent/20 px-4 py-2 text-sm text-accent hover:bg-accent/30 transition-colors"
             >
-              Try Again
+              重试
             </button>
           </div>
         </div>

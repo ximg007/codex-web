@@ -103,9 +103,9 @@ describe("SidebarSessions context menu", () => {
     fireEvent.contextMenu(sessionBtn, { clientX: 80, clientY: 120 });
 
     expect(screen.getByRole("menu")).toBeTruthy();
-    fireEvent.click(screen.getByRole("menuitem", { name: "Rename" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "重命名" }));
 
-    const renameInput = screen.getByRole("textbox", { name: "Rename conversation" });
+    const renameInput = screen.getByRole("textbox", { name: "重命名对话" });
     fireEvent.change(renameInput, { target: { value: "Renamed Session" } });
     fireEvent.keyDown(renameInput, { key: "Enter" });
 
@@ -129,12 +129,12 @@ describe("SidebarSessions context menu", () => {
     expect(screen.queryByRole("menu")).toBeNull();
 
     fireEvent.contextMenu(sessionBtn, { clientX: 80, clientY: 120 });
-    fireEvent.click(screen.getByRole("menuitem", { name: "Delete..." }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "删除..." }));
 
-    expect(screen.getByRole("dialog", { name: "Delete conversation" })).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: "删除对话" })).toBeTruthy();
     expect(mockClient.deleteThread).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    fireEvent.click(screen.getByRole("button", { name: "删除" }));
     await waitFor(() =>
       expect(mockClient.deleteThread).toHaveBeenCalledWith("thread-beta-5678"),
     );
@@ -147,15 +147,15 @@ describe("SidebarSessions context menu", () => {
       </MemoryRouter>,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "New section" }));
-    const secInput = screen.getByRole("textbox", { name: "New section name" });
+    fireEvent.click(screen.getByRole("button", { name: "新建分组" }));
+    const secInput = screen.getByRole("textbox", { name: "新分组名称" });
     fireEvent.change(secInput, { target: { value: "Quant" } });
     fireEvent.keyDown(secInput, { key: "Enter" });
     await waitFor(() => expect(mockCreateThreadSection).toHaveBeenCalledWith("Quant"));
 
     const sessionBtn = screen.getByText("Alpha Session").closest("button")!;
     fireEvent.contextMenu(sessionBtn, { clientX: 80, clientY: 120 });
-    fireEvent.click(screen.getByRole("menuitem", { name: "Pin conversation" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "置顶对话" }));
     await waitFor(() =>
       expect(mockMoveThreadToSection).toHaveBeenCalledWith("thread-alpha-1234", "sec-pinned"),
     );
@@ -168,7 +168,7 @@ describe("SidebarSessions context menu", () => {
       </MemoryRouter>,
     );
 
-    expect(screen.getByLabelText("Unread activity")).toBeTruthy();
+    expect(screen.getByLabelText("有未读消息")).toBeTruthy();
     fireEvent.click(screen.getByText("Beta Unread").closest("button")!);
     expect(mockMarkThreadRead).toHaveBeenCalledWith("thread-beta-5678");
   });
@@ -184,12 +184,12 @@ describe("SidebarSessions context menu", () => {
     expect(screen.queryByText("Alpha Fork 1")).toBeNull();
     expect(screen.queryByText("Alpha Fork 1.1")).toBeNull();
 
-    const toggleBtn = screen.getByRole("button", { name: "Expand 2 child forks" });
+    const toggleBtn = screen.getByRole("button", { name: "展开 2 个子分支" });
     fireEvent.click(toggleBtn);
     expect(screen.getByText("Alpha Fork 1")).toBeTruthy();
     expect(screen.getByText("Alpha Fork 1.1")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "Collapse 2 child forks" }));
+    fireEvent.click(screen.getByRole("button", { name: "收起 2 个子分支" }));
     expect(screen.queryByText("Alpha Fork 1")).toBeNull();
   });
 
@@ -207,11 +207,11 @@ describe("SidebarSessions context menu", () => {
 
     const rootBtn = screen.getByText("Alpha Session").closest("button")!;
     fireEvent.contextMenu(rootBtn, { clientX: 80, clientY: 120 });
-    fireEvent.click(screen.getByRole("menuitem", { name: "Delete..." }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "删除..." }));
 
     expect(screen.getByText(/子 Fork 分支/)).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Archive" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Delete tree (3)" }));
+    expect(screen.getByRole("button", { name: "归档" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "删除分支树 (3)" }));
 
     await waitFor(() =>
       expect(deleteOrder).toEqual([
@@ -225,21 +225,21 @@ describe("SidebarSessions context menu", () => {
     mockClient.deleteThread.mockRejectedValueOnce(new Error("cannot delete thread with child forks"));
     const betaBtn = screen.getByText("Beta Unread").closest("button")!;
     fireEvent.contextMenu(betaBtn, { clientX: 80, clientY: 120 });
-    fireEvent.click(screen.getByRole("menuitem", { name: "Delete..." }));
-    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "删除..." }));
+    fireEvent.click(screen.getByRole("button", { name: "删除" }));
 
     await waitFor(() => expect(screen.getByRole("alert")).toBeTruthy());
     expect(screen.getByText(/cannot delete thread with child forks/)).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Archive" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "归档" })).toBeTruthy();
 
     // Surface active-writer lock explanation + Archive fallback
     mockClient.deleteThread.mockRejectedValueOnce(
       new Error("thread thread-beta-5678 already has an active writer"),
     );
-    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    fireEvent.click(screen.getByRole("button", { name: "删除" }));
     await waitFor(() =>
       expect(screen.getByText(/正被另一个 Codex 终端\/桌面端或标签页占用写入/)).toBeTruthy(),
     );
-    expect(screen.getByRole("button", { name: "Archive" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "归档" })).toBeTruthy();
   });
 });

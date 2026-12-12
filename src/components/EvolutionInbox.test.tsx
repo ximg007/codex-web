@@ -68,16 +68,16 @@ describe("EvolutionInbox", () => {
 
     await waitFor(() => expect(screen.getByText("Fix gateway reconnect race")).toBeTruthy());
     expect(screen.getByText("tool_retry_loop")).toBeTruthy();
-    expect(screen.getByText(/4 retries addressed/)).toBeTruthy();
+    expect(screen.getByText(/覆盖 4 次重试/)).toBeTruthy();
 
     // Expand preview
     fireEvent.click(screen.getByText("~/.local/share/codex/skills/evolved-test/SKILL.md"));
     expect(screen.getByText(/Run narrow tests first/)).toBeTruthy();
 
     // Apply candidate
-    fireEvent.click(screen.getByText("Apply"));
+    fireEvent.click(screen.getByText("应用"));
     await waitFor(() =>
-      expect(screen.getByText(/Applied and written to/)).toBeTruthy(),
+      expect(screen.getByText(/已应用并写入/)).toBeTruthy(),
     );
   });
 });

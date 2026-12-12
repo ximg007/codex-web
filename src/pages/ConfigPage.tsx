@@ -35,7 +35,7 @@ export default function ConfigPage() {
     e.preventDefault();
     const trimmedKey = keyPath.trim();
     if (!trimmedKey) {
-      setSaveStatus({ ok: false, message: "Key path cannot be empty (root overwrite is disabled for safety)." });
+      setSaveStatus({ ok: false, message: "配置键路径不能为空（出于安全考虑，禁止覆盖根对象）。" });
       return;
     }
     setSaving(true);
@@ -44,10 +44,10 @@ export default function ConfigPage() {
       const parsedValue = JSON.parse(rawValue);
       await client.writeConfigValue(trimmedKey, parsedValue, "replace");
       await Promise.all([loadConfig(), refreshConfig()]);
-      setSaveStatus({ ok: true, message: `Updated "${trimmedKey}" successfully` });
+      setSaveStatus({ ok: true, message: `已成功更新「${trimmedKey}」` });
     } catch (e) {
       if (e instanceof SyntaxError) {
-        setSaveStatus({ ok: false, message: `Value must be valid JSON (e.g. "high", true, null): ${e.message}` });
+        setSaveStatus({ ok: false, message: `配置值必须是合法 JSON（例如 "high"、true、null）：${e.message}` });
       } else {
         setSaveStatus({ ok: false, message: String(e) });
       }
@@ -59,7 +59,7 @@ export default function ConfigPage() {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex h-12 items-center justify-between border-b border-border-subtle px-4 pl-12 lg:pl-4">
-        <h1 className="text-sm font-medium text-text-primary">Configuration</h1>
+        <h1 className="text-sm font-medium text-text-primary">配置管理</h1>
         <button
           onClick={() => {
             loadConfig();
@@ -67,7 +67,7 @@ export default function ConfigPage() {
           }}
           className="flex items-center gap-1.5 rounded-md bg-bg-elevated px-2.5 py-1.5 text-xs text-text-secondary hover:text-text-primary"
         >
-          <RefreshCw className="h-3 w-3" /> Refresh
+          <RefreshCw className="h-3 w-3" /> 刷新
         </button>
       </div>
 
@@ -75,25 +75,25 @@ export default function ConfigPage() {
         <div className="mx-auto max-w-3xl space-y-4">
           <div className="rounded-lg border border-border-subtle bg-bg-surface p-4">
             <h2 className="mb-3 text-xs font-medium uppercase tracking-wide text-text-tertiary">
-              Server
+              服务端信息
             </h2>
             <dl className="space-y-2">
               <div className="flex justify-between text-sm">
-                <dt className="text-text-secondary">User Agent</dt>
+                <dt className="text-text-secondary">客户端标识</dt>
                 <dd className="font-mono text-text-primary">{serverInfo?.userAgent ?? "—"}</dd>
               </div>
               <div className="flex justify-between text-sm">
-                <dt className="text-text-secondary">Platform</dt>
+                <dt className="text-text-secondary">运行平台</dt>
                 <dd className="font-mono text-text-primary">
                   {serverInfo ? `${serverInfo.platformOs} / ${serverInfo.platformFamily}` : "—"}
                 </dd>
               </div>
               <div className="flex justify-between text-sm">
-                <dt className="text-text-secondary">Codex Home</dt>
+                <dt className="text-text-secondary">Codex 主目录</dt>
                 <dd className="truncate font-mono text-text-primary">{serverInfo?.codexHome ?? "—"}</dd>
               </div>
               <div className="flex justify-between text-sm">
-                <dt className="text-text-secondary">Available Models</dt>
+                <dt className="text-text-secondary">可用模型数</dt>
                 <dd className="flex items-center gap-1 font-mono text-text-primary">
                   <Cpu className="h-3.5 w-3.5 text-accent" />
                   {models.length}
@@ -109,7 +109,7 @@ export default function ConfigPage() {
             <div className="flex items-center gap-2">
               <Settings className="h-3.5 w-3.5 text-accent" />
               <h2 className="text-xs font-medium uppercase tracking-wide text-text-tertiary">
-                Update Scoped Config Key
+                更新指定配置项
               </h2>
             </div>
             <div className="grid gap-2 sm:grid-cols-2">
@@ -117,20 +117,20 @@ export default function ConfigPage() {
                 type="text"
                 value={keyPath}
                 onChange={(e) => setKeyPath(e.target.value)}
-                placeholder="e.g. model_reasoning_effort"
+                placeholder="例如 model_reasoning_effort"
                 className="rounded-md border border-border-default bg-bg-base px-2.5 py-1.5 font-mono text-xs text-text-primary focus:border-accent/50 focus:outline-none"
               />
               <input
                 type="text"
                 value={rawValue}
                 onChange={(e) => setRawValue(e.target.value)}
-                placeholder='JSON value, e.g. "high" or null'
+                placeholder='JSON 值，例如 "high" 或 null'
                 className="rounded-md border border-border-default bg-bg-base px-2.5 py-1.5 font-mono text-xs text-text-primary focus:border-accent/50 focus:outline-none"
               />
             </div>
             <div className="flex items-center justify-between gap-2">
               <span className="text-[11px] text-text-tertiary">
-                Writes a single key via <code className="font-mono">config/value/write</code> without overwriting unrelated settings.
+                通过 <code className="font-mono">config/value/write</code> 写入单个配置项，不会覆盖其他无关配置。
               </span>
               <button
                 type="submit"
@@ -138,7 +138,7 @@ export default function ConfigPage() {
                 className="flex shrink-0 items-center gap-1.5 rounded-md bg-accent/20 px-3 py-1.5 text-xs font-medium text-accent hover:bg-accent/30 disabled:opacity-40"
               >
                 {saving ? <Loader2 className="h-3 w-3 animate-spin" /> : <Save className="h-3 w-3" />}
-                Apply
+                应用
               </button>
             </div>
             {saveStatus && (
@@ -164,13 +164,13 @@ export default function ConfigPage() {
             <div className="mb-3 flex items-center gap-2">
               <Settings className="h-3.5 w-3.5 text-text-tertiary" />
               <h2 className="text-xs font-medium uppercase tracking-wide text-text-tertiary">
-                Resolved Configuration (Read-Only)
+                当前生效配置（只读）
               </h2>
             </div>
 
             {loading && (
               <div className="flex items-center gap-2 py-8 text-sm text-text-secondary">
-                <Loader2 className="h-4 w-4 animate-spin" /> Loading config...
+                <Loader2 className="h-4 w-4 animate-spin" /> 正在加载配置...
               </div>
             )}
 

@@ -13,27 +13,27 @@ function timeAgo(unixSeconds: number | null): string {
   const d = new Date(unixSeconds * 1000);
   const now = Date.now();
   const diff = now - d.getTime();
-  if (diff < 60_000) return "just now";
-  if (diff < 3600_000) return `${Math.floor(diff / 60_000)}m ago`;
-  if (diff < 86400_000) return `${Math.floor(diff / 3600_000)}h ago`;
-  if (diff < 604800_000) return `${Math.floor(diff / 86400_000)}d ago`;
-  if (diff < 2592000_000) return `${Math.floor(diff / 604800_000)}w ago`;
-  if (diff < 31536000_000) return `${Math.floor(diff / 2592000_000)}mo ago`;
-  return d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+  if (diff < 60_000) return "刚刚";
+  if (diff < 3600_000) return `${Math.floor(diff / 60_000)}分钟前`;
+  if (diff < 86400_000) return `${Math.floor(diff / 3600_000)}小时前`;
+  if (diff < 604800_000) return `${Math.floor(diff / 86400_000)}天前`;
+  if (diff < 2592000_000) return `${Math.floor(diff / 604800_000)}周前`;
+  if (diff < 31536000_000) return `${Math.floor(diff / 2592000_000)}个月前`;
+  return d.toLocaleDateString("zh-CN", { year: "numeric", month: "short", day: "numeric" });
 }
 
 function dateGroupLabel(unixSeconds: number | null): string {
-  if (!unixSeconds) return "Older";
+  if (!unixSeconds) return "更早";
   const d = new Date(unixSeconds * 1000);
   const now = new Date();
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const yesterday = new Date(today.getTime() - 86400_000);
   const weekAgo = new Date(today.getTime() - 7 * 86400_000);
 
-  if (d >= today) return "Today";
-  if (d >= yesterday) return "Yesterday";
-  if (d >= weekAgo) return "This Week";
-  return "Older";
+  if (d >= today) return "今天";
+  if (d >= yesterday) return "昨天";
+  if (d >= weekAgo) return "本周";
+  return "更早";
 }
 
 function getPreview(thread: Thread): string {
@@ -61,7 +61,7 @@ function getDisplayName(thread: Thread): string {
     const title = preview.split("\n")[0].trim();
     return title.length > 60 ? title.slice(0, 60) + "..." : title;
   }
-  return "Untitled";
+  return "未命名会话";
 }
 
 // ── Confirm dialog ────────────────────────────────────────────────────
@@ -113,12 +113,12 @@ function ConfirmDialog({
             <div className="break-words font-mono text-[11px] opacity-90">{errorMessage}</div>
             {isChildForkDeleteError(errorMessage) && (
               <div className="text-[11px] text-warning">
-                提示：该会话存在子 Fork 分支，请先删除子分支或改用「Archive」。
+                提示：该会话存在子 Fork 分支，请先删除子分支或改用「归档」。
               </div>
             )}
             {isActiveWriterDeleteError(errorMessage) && (
               <div className="text-[11px] text-warning">
-                提示：该会话正被其他终端/桌面端或标签页占用写入，请先关闭占用窗口，或点击「Archive」隐藏。
+                提示：该会话正被其他终端/桌面端或标签页占用写入，请先关闭占用窗口，或点击「归档」隐藏。
               </div>
             )}
           </div>
@@ -128,7 +128,7 @@ function ConfirmDialog({
             onClick={onCancel}
             className="rounded-md bg-bg-elevated px-3 py-1.5 text-xs text-text-secondary hover:text-text-primary"
           >
-            Cancel
+            取消
           </button>
           {showArchiveFallback && onArchive && (
             <button
@@ -137,7 +137,7 @@ function ConfirmDialog({
               className="flex items-center gap-1.5 rounded-md bg-bg-elevated px-3 py-1.5 text-xs text-text-primary hover:bg-accent/15 hover:text-accent disabled:opacity-50"
             >
               <Archive className="h-3 w-3" />
-              Archive
+              归档
             </button>
           )}
           <button
@@ -146,7 +146,7 @@ function ConfirmDialog({
             className="flex items-center gap-1.5 rounded-md bg-danger/20 px-3 py-1.5 text-xs text-danger hover:bg-danger/30 disabled:opacity-50"
           >
             {loading ? <Loader2 className="h-3 w-3 animate-spin" /> : null}
-            {loading ? "Deleting..." : "Delete"}
+            {loading ? "删除中..." : "删除"}
           </button>
         </div>
       </div>
@@ -199,7 +199,7 @@ function ThreadCard({
           <span>{timeAgo(thread.updatedAt)}</span>
           <span className="font-mono">{thread.modelProvider}</span>
           {thread.model && <span className="font-mono">{thread.model}</span>}
-          {turnCount > 0 && <span>{turnCount} turns</span>}
+          {turnCount > 0 && <span>{turnCount} 轮对话</span>}
         </div>
         {preview && (
           <p className="mt-1 truncate text-xs text-text-secondary">
@@ -212,7 +212,7 @@ function ThreadCard({
           type="button"
           onClick={(e) => onArchiveToggle(e, thread)}
           className="rounded p-1.5 text-text-tertiary hover:text-text-primary"
-          title={archived ? "Unarchive session" : "Archive session"}
+          title={archived ? "取消归档会话" : "归档会话"}
         >
           {archived ? <ArchiveRestore className="h-3.5 w-3.5" /> : <Archive className="h-3.5 w-3.5" />}
         </button>
@@ -220,7 +220,7 @@ function ThreadCard({
           type="button"
           onClick={(e) => onDelete(e, thread)}
           className="rounded p-1.5 text-text-tertiary hover:text-danger"
-          title="Delete session"
+          title="删除会话"
         >
           <Trash2 className="h-3.5 w-3.5" />
         </button>
@@ -358,14 +358,14 @@ export default function SessionsPage() {
     return groups;
   }, [filteredThreads]);
 
-  const groupOrder = ["Today", "Yesterday", "This Week", "Older"];
+  const groupOrder = ["今天", "昨天", "本周", "更早"];
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       {/* Header */}
       <div className="flex h-12 items-center justify-between border-b border-border-subtle px-4 pl-12 lg:pl-4">
         <div className="flex items-center gap-3">
-          <h1 className="text-sm font-medium text-text-primary">Sessions</h1>
+          <h1 className="text-sm font-medium text-text-primary">会话列表</h1>
           <div className="flex rounded-md border border-border-subtle bg-bg-surface p-0.5 text-xs">
             <button
               onClick={() => setShowArchived(false)}
@@ -374,7 +374,7 @@ export default function SessionsPage() {
                 !showArchived ? "bg-accent/20 text-accent" : "text-text-tertiary hover:text-text-primary",
               )}
             >
-              Active
+              活跃
             </button>
             <button
               onClick={() => setShowArchived(true)}
@@ -383,7 +383,7 @@ export default function SessionsPage() {
                 showArchived ? "bg-accent/20 text-accent" : "text-text-tertiary hover:text-text-primary",
               )}
             >
-              Archived
+              已归档
             </button>
           </div>
         </div>
@@ -391,7 +391,7 @@ export default function SessionsPage() {
           onClick={handleNew}
           className="flex items-center gap-1.5 rounded-md bg-accent/20 px-3 py-1.5 text-xs text-accent hover:bg-accent/30"
         >
-          <Plus className="h-3 w-3" /> New chat
+          <Plus className="h-3 w-3" /> 新建对话
         </button>
       </div>
 
@@ -403,7 +403,7 @@ export default function SessionsPage() {
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search sessions..."
+            placeholder="搜索会话..."
             className="w-full rounded-md border border-border-subtle bg-bg-surface py-1.5 pl-9 pr-8 text-sm text-text-primary placeholder:text-text-tertiary focus:border-accent/50 focus:outline-none"
           />
           {searchQuery && (
@@ -433,7 +433,7 @@ export default function SessionsPage() {
                 onClick={loadThreads}
                 className="ml-3 shrink-0 rounded-md bg-bg-surface px-2.5 py-1 text-xs text-danger hover:bg-danger/20 transition-colors"
               >
-                Retry
+                重试
               </button>
             </div>
           )}
@@ -441,12 +441,14 @@ export default function SessionsPage() {
           {!loading && threads.length === 0 && (
             <div className="flex flex-col items-center justify-center py-20 text-center">
               <MessageSquare className="mb-3 h-8 w-8 text-text-tertiary" />
-              <p className="text-sm text-text-secondary">No sessions yet</p>
+              <p className="text-sm text-text-secondary">
+                {showArchived ? "暂无已归档会话" : "暂无会话"}
+              </p>
               <button
                 onClick={handleNew}
                 className="mt-3 rounded-md bg-accent/20 px-3 py-1.5 text-xs text-accent hover:bg-accent/30"
               >
-                Start your first conversation
+                开启第一段对话
               </button>
             </div>
           )}
@@ -454,12 +456,12 @@ export default function SessionsPage() {
           {!loading && threads.length > 0 && filteredThreads.length === 0 && (
             <div className="flex flex-col items-center justify-center py-20 text-center">
               <Search className="mb-3 h-8 w-8 text-text-tertiary" />
-              <p className="text-sm text-text-secondary">No sessions match "{searchQuery}"</p>
+              <p className="text-sm text-text-secondary">未找到匹配“{searchQuery}”的会话</p>
               <button
                 onClick={() => setSearchQuery("")}
                 className="mt-3 rounded-md bg-bg-elevated px-3 py-1.5 text-xs text-text-secondary hover:text-text-primary"
               >
-                Clear search
+                清除搜索
               </button>
             </div>
           )}
@@ -504,10 +506,10 @@ export default function SessionsPage() {
                 {loadingMore ? (
                   <>
                     <Loader2 className="h-3 w-3 animate-spin" />
-                    Loading...
+                    加载中...
                   </>
                 ) : (
-                  "Load more"
+                  "加载更多"
                 )}
               </button>
             </div>
@@ -524,8 +526,8 @@ export default function SessionsPage() {
           setDeleteError(null);
         }}
         onArchive={!showArchived ? handleArchiveFromDeleteDialog : undefined}
-        title="Delete session?"
-        message={`This will permanently delete "${deleteTarget ? getDisplayName(deleteTarget) : "this session"}" and all its messages.`}
+        title="删除会话？"
+        message={`此操作将永久删除「${deleteTarget ? getDisplayName(deleteTarget) : "该会话"}」及其全部消息。`}
         errorMessage={deleteError}
         loading={deleting}
       />

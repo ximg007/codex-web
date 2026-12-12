@@ -13,6 +13,13 @@ import {
 import { CodexProvider, useCodex } from "@/contexts/CodexContext";
 import { cn } from "@/lib/utils";
 import type { ConnectionState } from "@/lib/codex-client";
+import {
+  THEMES,
+  applyTheme,
+  getStoredTheme,
+  nextTheme,
+  type ThemeId,
+} from "@/lib/theme";
 import ErrorBoundary from "@/components/ErrorBoundary";
 import { SidebarSessions } from "@/components/SidebarSessions";
 import ChatPage from "@/pages/ChatPage";
@@ -24,18 +31,18 @@ const ConfigPage = lazy(() => import("@/pages/ConfigPage"));
 const SIDEBAR_COLLAPSED_KEY = "codex-sidebar-collapsed";
 
 const NAV_ITEMS = [
-  { path: "/chat", label: "Chat", icon: Terminal },
-  { path: "/sessions", label: "Sessions", icon: MessageSquare },
-  { path: "/tools", label: "Tools", icon: Wrench },
-  { path: "/config", label: "Config", icon: Settings },
+  { path: "/chat", label: "对话", icon: Terminal },
+  { path: "/sessions", label: "会话", icon: MessageSquare },
+  { path: "/tools", label: "工具", icon: Wrench },
+  { path: "/config", label: "配置", icon: Settings },
 ];
 
 const STATUS_MAP: Record<string, { color: string; label: string }> = {
-  connecting: { color: "bg-warning", label: "Connecting" },
-  reconnecting: { color: "bg-warning", label: "Reconnecting" },
-  open: { color: "bg-accent", label: "Connected" },
-  closed: { color: "bg-danger", label: "Disconnected" },
-  error: { color: "bg-danger", label: "Error" },
+  connecting: { color: "bg-warning", label: "连接中" },
+  reconnecting: { color: "bg-warning", label: "重连中" },
+  open: { color: "bg-accent", label: "已连接" },
+  closed: { color: "bg-danger", label: "已断开" },
+  error: { color: "bg-danger", label: "连接异常" },
 };
 
 function ConnectionBadge({ connectionState, collapsed }: { connectionState: ConnectionState; collapsed: boolean }) {
@@ -63,6 +70,66 @@ function NavTooltip({ label, children, collapsed }: { label: string; children: R
   );
 }
 
+function ThemeSwitcher({
+  theme,
+  onChange,
+  collapsed,
+}: {
+  theme: ThemeId;
+  onChange: (next: ThemeId) => void;
+  collapsed: boolean;
+}) {
+  const currentOption = THEMES.find((item) => item.id === theme) ?? THEMES[0];
+
+  if (collapsed) {
+    return (
+      <button
+        type="button"
+        onClick={() => onChange(nextTheme(theme))}
+        className="mx-auto flex h-5 w-5 items-center justify-center rounded-full opacity-70 hover:opacity-100 transition-opacity"
+        aria-label={`切换主题（当前：${currentOption.label}）`}
+        title={`切换主题（当前：${currentOption.label}）`}
+      >
+        <span
+          className="h-2.5 w-2.5 rounded-full border border-border-default"
+          style={{
+            background: `linear-gradient(135deg, ${currentOption.swatchBg} 50%, ${currentOption.swatchAccent} 50%)`,
+          }}
+        />
+      </button>
+    );
+  }
+
+  return (
+    <div
+      className="flex items-center gap-1.5 opacity-60 hover:opacity-100 transition-opacity"
+      role="group"
+      aria-label="切换主题"
+    >
+      {THEMES.map((item) => {
+        const active = item.id === theme;
+        return (
+          <button
+            key={item.id}
+            type="button"
+            onClick={() => onChange(item.id)}
+            className={cn(
+              "h-2.5 w-2.5 rounded-full border border-border-default transition-transform hover:scale-110",
+              active && "scale-110 ring-1 ring-text-secondary ring-offset-1 ring-offset-bg-surface",
+            )}
+            style={{
+              background: `linear-gradient(135deg, ${item.swatchBg} 50%, ${item.swatchAccent} 50%)`,
+            }}
+            aria-label={`主题：${item.label}`}
+            aria-pressed={active}
+            title={item.label}
+          />
+        );
+      })}
+    </div>
+  );
+}
+
 function Sidebar() {
   const { pathname } = useLocation();
   const { connectionState, serverInfo, rateLimits, mcpServers, activeThreadId } = useCodex();
@@ -78,6 +145,11 @@ function Sidebar() {
       return false;
     }
   });
+  const [theme, setTheme] = useState<ThemeId>(() => getStoredTheme());
+
+  useEffect(() => {
+    applyTheme(theme);
+  }, [theme]);
   const [mobileOpen, setMobileOpen] = useState(false);
 
   useEffect(() => {
@@ -111,13 +183,13 @@ function Sidebar() {
         collapsed ? "justify-center" : "justify-between px-4",
       )}>
         {collapsed ? (
-          <NavTooltip label="Expand sidebar" collapsed={true}>
+          <NavTooltip label="展开侧边栏" collapsed={true}>
             <button
               type="button"
               onClick={() => setCollapsed(false)}
               className="flex h-9 w-9 items-center justify-center rounded-md text-accent hover:bg-bg-elevated transition-colors"
-              aria-label="Expand sidebar"
-              title="Expand sidebar"
+              aria-label="展开侧边栏"
+              title="展开侧边栏"
             >
               <PanelLeftOpen className="h-4 w-4 shrink-0" />
             </button>
@@ -132,8 +204,8 @@ function Sidebar() {
               type="button"
               onClick={() => setCollapsed(true)}
               className="rounded-md p-1 text-text-tertiary hover:bg-bg-elevated hover:text-text-primary transition-colors"
-              aria-label="Collapse sidebar"
-              title="Collapse sidebar"
+              aria-label="收起侧边栏"
+              title="收起侧边栏"
             >
               <ChevronLeft className="h-4 w-4" />
             </button>
@@ -174,7 +246,7 @@ function Sidebar() {
       {!collapsed && (
         <div className="flex min-h-0 flex-1 flex-col border-t border-border-subtle pt-1">
           <div className="px-4 pb-1 text-[10px] font-medium uppercase tracking-wide text-text-tertiary">
-            Recent
+            最近会话
           </div>
           <SidebarSessions collapsed={false} />
         </div>
@@ -194,8 +266,8 @@ function Sidebar() {
         {!collapsed && quotaRemaining !== null && (
           <div className="space-y-1">
             <div className="flex items-center justify-between text-[10px] text-text-tertiary">
-              <span>Quota</span>
-              <span className="font-mono text-text-secondary">{quotaRemaining}% left</span>
+              <span>配额</span>
+              <span className="font-mono text-text-secondary">剩余 {quotaRemaining}%</span>
             </div>
             <div className="h-1 w-full overflow-hidden rounded-full bg-bg-elevated">
               <div
@@ -228,12 +300,18 @@ function Sidebar() {
       {/* Footer */}
       <div className={cn(
         "border-t border-border-subtle py-2 text-[10px] text-text-tertiary",
-        collapsed ? "text-center" : "px-4",
+        collapsed ? "flex flex-col items-center gap-1.5" : "flex items-center justify-between px-4",
       )}>
         {collapsed ? (
-          <span>CW</span>
+          <>
+            <ThemeSwitcher theme={theme} onChange={setTheme} collapsed={true} />
+            <span>CW</span>
+          </>
         ) : (
-          <span>Codex Web v0.1.0</span>
+          <>
+            <span>Codex Web v0.1.0</span>
+            <ThemeSwitcher theme={theme} onChange={setTheme} collapsed={false} />
+          </>
         )}
       </div>
     </aside>
@@ -250,7 +328,7 @@ function Sidebar() {
       <button
         onClick={() => setMobileOpen(true)}
         className="fixed top-3 left-3 z-40 flex lg:hidden items-center justify-center h-8 w-8 rounded-md bg-bg-surface border border-border-default text-text-secondary hover:text-text-primary transition-colors"
-        aria-label="Open sidebar"
+        aria-label="打开侧边栏"
       >
         <PanelRightClose className="h-4 w-4" />
       </button>
@@ -274,7 +352,7 @@ function Sidebar() {
 function RouteFallback() {
   return (
     <div className="flex flex-1 items-center justify-center text-xs text-text-tertiary">
-      Loading...
+      加载中...
     </div>
   );
 }

@@ -85,7 +85,7 @@ export const MessageItem = memo(function MessageItem({
   }, [text]);
 
   const handleCopyMarkdown = useCallback(() => {
-    const prefix = isUser ? "User" : "Assistant";
+    const prefix = isUser ? "用户" : "助手";
     navigator.clipboard.writeText(`**${prefix}:**\n\n${text}`).then(() => {
       setCopiedMd(true);
       setTimeout(() => setCopiedMd(false), 2000);
@@ -111,29 +111,29 @@ export const MessageItem = memo(function MessageItem({
             <button
               onClick={handleCopy}
               className="flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-text-tertiary hover:text-text-primary hover:bg-bg-elevated transition-colors"
-              title="Copy message"
+              title="复制消息"
             >
               {copied ? (
                 <>
                   <Check className="h-2.5 w-2.5 text-success" />
-                  <span className="text-success">Copied</span>
+                  <span className="text-success">已复制</span>
                 </>
               ) : (
                 <>
                   <Copy className="h-2.5 w-2.5" />
-                  <span>Copy</span>
+                  <span>复制</span>
                 </>
               )}
             </button>
             <button
               onClick={handleCopyMarkdown}
               className="flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-text-tertiary hover:text-text-primary hover:bg-bg-elevated transition-colors"
-              title="Copy as Markdown (with role)"
+              title="复制为 Markdown（含角色）"
             >
               {copiedMd ? (
                 <>
                   <Check className="h-2.5 w-2.5 text-success" />
-                  <span className="text-success">Copied</span>
+                  <span className="text-success">已复制</span>
                 </>
               ) : (
                 <>
@@ -147,10 +147,10 @@ export const MessageItem = memo(function MessageItem({
                 type="button"
                 onClick={onForkHere}
                 className="flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-text-tertiary hover:text-accent hover:bg-bg-elevated transition-colors"
-                title="Fork a new branch from this turn"
+                title="从此轮次创建新分支"
               >
                 <GitFork className="h-2.5 w-2.5" />
-                <span>Branch</span>
+                <span>分支</span>
               </button>
             )}
             {onRevertBefore && !streaming && (
@@ -158,10 +158,10 @@ export const MessageItem = memo(function MessageItem({
                 type="button"
                 onClick={onRevertBefore}
                 className="flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-text-tertiary hover:text-warning hover:bg-bg-elevated transition-colors"
-                title="Revert conversation history to before this turn"
+                title="回退对话历史到此轮次之前"
               >
                 <RotateCcw className="h-2.5 w-2.5" />
-                <span>Revert</span>
+                <span>回退</span>
               </button>
             )}
           </div>
@@ -260,7 +260,7 @@ export const ReasoningItem = memo(function ReasoningItem({
             <Brain className="h-3 w-3" />
           )}
         </div>
-        <span>{streaming ? "Thinking..." : "Reasoning"}</span>
+        <span>{streaming ? "思考中..." : "推理过程"}</span>
         {durationMs !== null && durationMs > 0 && !streaming && (
           <span className="font-mono text-[10px] text-text-tertiary">
             {formatDuration(durationMs)}
@@ -312,7 +312,7 @@ export const PlanItem = memo(function PlanItem({
         className="flex items-center gap-1.5 text-xs text-info hover:text-text-secondary"
       >
         <ListChecks className="h-3 w-3" />
-        <span>{streaming ? "Planning..." : "Plan"}</span>
+        <span>{streaming ? "规划中..." : "执行计划"}</span>
         <ChevronRight className={cn("h-3 w-3 transition-transform", expanded && "rotate-90")} />
       </button>
       {(expanded || streaming) && (
@@ -345,7 +345,7 @@ export const TurnPlanStrip = memo(function TurnPlanStrip({
       >
         <ListChecks className="h-3.5 w-3.5 shrink-0 text-info" />
         <span className="font-medium text-text-primary">
-          Plan ({completedCount}/{plan.length})
+          计划 ({completedCount}/{plan.length})
         </span>
         {explanation && (
           <span className="truncate text-[11px] text-text-tertiary">{explanation}</span>
@@ -390,13 +390,18 @@ export const TurnPlanStrip = memo(function TurnPlanStrip({
 // ── Command execution ────────────────────────────────────────────────
 
 const STATUS_BADGE: Record<string, { label: string; className: string }> = {
-  completed: { label: "Completed", className: "bg-success/15 text-success" },
-  failed: { label: "Failed", className: "bg-danger/15 text-danger" },
-  declined: { label: "Declined", className: "bg-danger/15 text-danger" },
-  inProgress: { label: "Running", className: "bg-warning/15 text-warning" },
-  pending: { label: "Pending", className: "bg-text-tertiary/15 text-text-tertiary" },
-  interrupted: { label: "Interrupted", className: "bg-warning/15 text-warning" },
+  completed: { label: "已完成", className: "bg-success/15 text-success" },
+  applied: { label: "已应用", className: "bg-success/15 text-success" },
+  failed: { label: "失败", className: "bg-danger/15 text-danger" },
+  declined: { label: "已拒绝", className: "bg-danger/15 text-danger" },
+  inProgress: { label: "运行中", className: "bg-warning/15 text-warning" },
+  pending: { label: "等待中", className: "bg-text-tertiary/15 text-text-tertiary" },
+  interrupted: { label: "已中断", className: "bg-warning/15 text-warning" },
 };
+
+function formatItemStatus(status: string): string {
+  return STATUS_BADGE[status]?.label ?? status;
+}
 
 export const CommandItem = memo(function CommandItem({
   item,
@@ -413,9 +418,9 @@ export const CommandItem = memo(function CommandItem({
     if (!item.commandActions?.length) return null;
     const labels = item.commandActions
       .map((action) => {
-        if (action.type === "read") return `read ${action.name}`;
-        if (action.type === "search") return `search ${action.query ?? ""}`.trim();
-        if (action.type === "listFiles") return `list ${action.path ?? "."}`;
+        if (action.type === "read") return `读取 ${action.name}`;
+        if (action.type === "search") return `搜索 ${action.query ?? ""}`.trim();
+        if (action.type === "listFiles") return `列出 ${action.path ?? "."}`;
         return null;
       })
       .filter((label): label is string => Boolean(label));
@@ -464,7 +469,7 @@ export const CommandItem = memo(function CommandItem({
           </span>
           {item.exitCode !== null && (
             <span className="text-[10px] text-text-tertiary font-mono">
-              exit: {item.exitCode}
+              退出码: {item.exitCode}
             </span>
           )}
           {item.durationMs !== null && (
@@ -528,13 +533,13 @@ export const UnifiedDiffView = memo(function UnifiedDiffView({ diff }: { diff: s
 // ── File changes ──────────────────────────────────────────────────────
 
 const CHANGE_KIND_CONFIG: Record<string, { icon: typeof Plus; label: string; className: string }> = {
-  add: { icon: Plus, label: "Add", className: "text-success" },
-  create: { icon: Plus, label: "Create", className: "text-success" },
-  delete: { icon: Minus, label: "Delete", className: "text-danger" },
-  remove: { icon: Minus, label: "Remove", className: "text-danger" },
-  update: { icon: Pencil, label: "Update", className: "text-info" },
-  edit: { icon: Pencil, label: "Edit", className: "text-info" },
-  modify: { icon: Pencil, label: "Modify", className: "text-info" },
+  add: { icon: Plus, label: "新增", className: "text-success" },
+  create: { icon: Plus, label: "新建", className: "text-success" },
+  delete: { icon: Minus, label: "删除", className: "text-danger" },
+  remove: { icon: Minus, label: "移除", className: "text-danger" },
+  update: { icon: Pencil, label: "更新", className: "text-info" },
+  edit: { icon: Pencil, label: "编辑", className: "text-info" },
+  modify: { icon: Pencil, label: "修改", className: "text-info" },
 };
 
 export type CompatibleFileChange =
@@ -596,9 +601,9 @@ export const FileChangeItem = memo(function FileChangeItem({
             <FileCode className="h-3.5 w-3.5 text-info" />
           </div>
           <span className="text-xs text-text-primary font-medium">
-            {changes.length} file{changes.length > 1 ? "s" : ""} changed
+            {changes.length} 个文件变更
           </span>
-          <span className="text-[10px] text-text-tertiary">({status})</span>
+          <span className="text-[10px] text-text-tertiary">({formatItemStatus(status)})</span>
           {(totals.added > 0 || totals.removed > 0) && (
             <span className="flex items-center gap-1 font-mono text-[10px]">
               {totals.added > 0 && <span className="text-success">+{totals.added}</span>}
@@ -647,7 +652,7 @@ export const FileChangeItem = memo(function FileChangeItem({
                       className="flex shrink-0 items-center gap-1 rounded bg-bg-elevated px-1.5 py-0.5 text-[10px] text-text-tertiary hover:text-text-primary"
                     >
                       <FileDiff className="h-3 w-3" />
-                      {diffOpen ? "Hide diff" : "Diff"}
+                      {diffOpen ? "隐藏差异" : "差异"}
                     </button>
                   )}
                 </div>
@@ -683,7 +688,7 @@ export const McpToolCallItem = memo(function McpToolCallItem({
             {item.server}/{item.tool}
           </span>
           <span className="rounded bg-bg-elevated px-1.5 py-0.5 text-[10px] text-text-tertiary">
-            {item.status}
+            {formatItemStatus(item.status)}
           </span>
           {item.durationMs !== null && (
             <span className="text-[10px] text-text-tertiary">{formatDuration(item.durationMs)}</span>
@@ -725,7 +730,7 @@ export const WebSearchThreadItem = memo(function WebSearchThreadItem({
   return (
     <div className="fade-in flex items-center gap-2 rounded-lg border border-border-subtle bg-bg-surface px-3 py-2 text-xs">
       <Globe className="h-3.5 w-3.5 shrink-0 text-info" />
-      <span className="text-text-tertiary">Web search:</span>
+      <span className="text-text-tertiary">网页搜索：</span>
       <span className="truncate font-mono text-text-primary">{item.query}</span>
     </div>
   );
@@ -747,7 +752,7 @@ export const CollabAgentItem = memo(function CollabAgentItem({
           <Users className="h-3.5 w-3.5 shrink-0 text-accent" />
           <span className="font-mono text-text-primary">{item.tool}</span>
           <span className="rounded bg-bg-elevated px-1.5 py-0.5 text-[10px] text-text-tertiary">
-            {item.status}
+            {formatItemStatus(item.status)}
           </span>
           {item.model && (
             <span className="font-mono text-[10px] text-text-tertiary">{item.model}</span>
@@ -769,7 +774,7 @@ export const ContextCompactionItem = memo(function ContextCompactionItem() {
     <div className="fade-in my-2 flex items-center gap-2 text-xs text-text-tertiary">
       <div className="h-px flex-1 bg-border-subtle" />
       <Minimize2 className="h-3 w-3 text-accent" />
-      <span>Context compacted</span>
+      <span>上下文已压缩</span>
       <div className="h-px flex-1 bg-border-subtle" />
     </div>
   );
@@ -786,7 +791,7 @@ export const GenericThreadItem = memo(function GenericThreadItem({
     return (
       <div className="fade-in flex items-center gap-2 rounded-md border border-border-subtle bg-bg-surface/60 px-3 py-1.5 text-xs text-text-secondary">
         <Sparkles className="h-3.5 w-3.5 text-accent" />
-        <span>Sub-agent</span>
+        <span>子代理</span>
         <span className="font-mono text-text-primary">{item.agentPath}</span>
         {item.model && <span className="text-[10px] text-text-tertiary">({item.model})</span>}
       </div>
@@ -807,7 +812,7 @@ export const GenericThreadItem = memo(function GenericThreadItem({
       <div className="fade-in flex items-center gap-2 rounded-md border border-border-subtle bg-bg-surface px-3 py-1.5 text-xs text-text-secondary">
         <ShieldCheck className="h-3.5 w-3.5 text-info" />
         <span>
-          {item.type === "enteredReviewMode" ? "Entered review mode" : "Exited review mode"}:{" "}
+          {item.type === "enteredReviewMode" ? "已进入审查模式" : "已退出审查模式"}：
           {item.review}
         </span>
       </div>
@@ -874,7 +879,7 @@ export function ServerRequestCard({
       >
         <div className="flex items-center gap-2">
           <HelpCircle className="h-4 w-4 text-info" />
-          <span className="text-sm font-medium text-text-primary">Input requested</span>
+          <span className="text-sm font-medium text-text-primary">需要您的输入</span>
         </div>
         {questions.map((question) => (
           <div key={question.id} className="space-y-1.5">
@@ -912,7 +917,7 @@ export function ServerRequestCard({
                 onChange={(e) =>
                   setAnswers((prev) => ({ ...prev, [question.id]: e.target.value }))
                 }
-                placeholder="Type your answer..."
+                placeholder="请输入回复..."
                 className="w-full rounded-md border border-border-default bg-bg-base px-2.5 py-1.5 text-xs text-text-primary focus:border-accent/50 focus:outline-none"
               />
             )}
@@ -923,7 +928,7 @@ export function ServerRequestCard({
             type="submit"
             className="rounded-md bg-accent/20 px-3 py-1.5 text-xs font-medium text-accent hover:bg-accent/30"
           >
-            Submit response
+            提交回复
           </button>
         </div>
       </form>
@@ -936,7 +941,7 @@ export function ServerRequestCard({
       <div className="fade-in my-2 rounded-lg border border-warning/30 bg-warning/5 p-3">
         <div className="mb-2 flex items-center gap-2">
           <ShieldCheck className="h-4 w-4 text-warning" />
-          <span className="text-sm font-medium text-text-primary">Permissions approval</span>
+          <span className="text-sm font-medium text-text-primary">权限审批</span>
         </div>
         {params.reason && <p className="mb-2 text-xs text-text-secondary">{params.reason}</p>}
         <pre className="mb-3 max-h-36 overflow-auto rounded-md bg-bg-base p-2 font-mono text-xs text-text-secondary">
@@ -949,7 +954,7 @@ export function ServerRequestCard({
             }
             className="rounded-md bg-success/20 px-3 py-1.5 text-xs font-medium text-success hover:bg-success/30"
           >
-            Allow this turn
+            本轮允许
           </button>
           <button
             onClick={() =>
@@ -957,13 +962,13 @@ export function ServerRequestCard({
             }
             className="rounded-md bg-info/20 px-3 py-1.5 text-xs font-medium text-info hover:bg-info/30"
           >
-            Allow for session
+            本次会话允许
           </button>
           <button
             onClick={() => onRespond(request, { permissions: {}, scope: "turn" })}
             className="rounded-md bg-danger/20 px-3 py-1.5 text-xs font-medium text-danger hover:bg-danger/30"
           >
-            Decline
+            拒绝
           </button>
         </div>
       </div>
@@ -990,7 +995,7 @@ export function ServerRequestCard({
       <div className="fade-in my-2 rounded-lg border border-warning/30 bg-warning/5 p-3">
         <div className="mb-1.5 flex items-center gap-2">
           <AlertCircle className="h-4 w-4 text-warning" />
-          <span className="text-sm font-medium text-text-primary">Command execution approval</span>
+          <span className="text-sm font-medium text-text-primary">命令执行审批</span>
           {params.cwd && (
             <span className="ml-auto truncate font-mono text-[10px] text-text-tertiary">
               {params.cwd}
@@ -1008,13 +1013,13 @@ export function ServerRequestCard({
             onClick={() => sendDecision("accept")}
             className="rounded-md bg-success/20 px-3 py-1.5 text-xs font-medium text-success hover:bg-success/30"
           >
-            Accept
+            允许
           </button>
           <button
             onClick={() => sendDecision("acceptForSession")}
             className="rounded-md bg-info/20 px-3 py-1.5 text-xs font-medium text-info hover:bg-info/30"
           >
-            Accept for session
+            本次会话允许
           </button>
           {params.proposedExecpolicyAmendment && (
             <button
@@ -1027,20 +1032,20 @@ export function ServerRequestCard({
               }
               className="rounded-md bg-accent/20 px-3 py-1.5 text-xs font-medium text-accent hover:bg-accent/30"
             >
-              Always allow rule
+              始终允许此规则
             </button>
           )}
           <button
             onClick={() => sendDecision("decline")}
             className="rounded-md bg-danger/20 px-3 py-1.5 text-xs font-medium text-danger hover:bg-danger/30"
           >
-            Decline
+            拒绝
           </button>
           <button
             onClick={() => sendDecision("cancel")}
             className="rounded-md bg-bg-elevated px-3 py-1.5 text-xs text-text-secondary hover:text-text-primary"
           >
-            Cancel
+            取消
           </button>
         </div>
       </div>
@@ -1060,7 +1065,7 @@ export function ServerRequestCard({
       <div className="fade-in my-2 rounded-lg border border-warning/30 bg-warning/5 p-3">
         <div className="mb-1.5 flex items-center gap-2">
           <AlertCircle className="h-4 w-4 text-warning" />
-          <span className="text-sm font-medium text-text-primary">File change approval</span>
+          <span className="text-sm font-medium text-text-primary">文件修改审批</span>
         </div>
         {params.reason && <p className="mb-2 text-xs text-text-secondary">{params.reason}</p>}
         {detail && (
@@ -1073,25 +1078,25 @@ export function ServerRequestCard({
             onClick={() => sendDecision("accept")}
             className="rounded-md bg-success/20 px-3 py-1.5 text-xs font-medium text-success hover:bg-success/30"
           >
-            Accept
+            允许
           </button>
           <button
             onClick={() => sendDecision("acceptForSession")}
             className="rounded-md bg-info/20 px-3 py-1.5 text-xs font-medium text-info hover:bg-info/30"
           >
-            Accept for session
+            本次会话允许
           </button>
           <button
             onClick={() => sendDecision("decline")}
             className="rounded-md bg-danger/20 px-3 py-1.5 text-xs font-medium text-danger hover:bg-danger/30"
           >
-            Decline
+            拒绝
           </button>
           <button
             onClick={() => sendDecision("cancel")}
             className="rounded-md bg-bg-elevated px-3 py-1.5 text-xs text-text-secondary hover:text-text-primary"
           >
-            Cancel
+            取消
           </button>
         </div>
       </div>
@@ -1102,7 +1107,7 @@ export function ServerRequestCard({
     <div className="fade-in my-2 rounded-lg border border-warning/30 bg-warning/5 p-3">
       <div className="mb-2 flex items-center gap-2">
         <AlertCircle className="h-4 w-4 text-warning" />
-        <span className="text-sm font-medium text-text-primary">Approval needed</span>
+        <span className="text-sm font-medium text-text-primary">需要审批</span>
         <span className="font-mono text-[10px] text-text-tertiary">{request.method}</span>
       </div>
       <pre className="mb-3 max-h-36 overflow-auto rounded-md bg-bg-base p-2 font-mono text-xs text-text-secondary">
@@ -1113,13 +1118,13 @@ export function ServerRequestCard({
           onClick={() => onRespond(request, { decision: "accept" })}
           className="rounded-md bg-success/20 px-3 py-1.5 text-xs font-medium text-success hover:bg-success/30"
         >
-          Accept
+          允许
         </button>
         <button
           onClick={() => onRespond(request, { decision: "decline" })}
           className="rounded-md bg-danger/20 px-3 py-1.5 text-xs font-medium text-danger hover:bg-danger/30"
         >
-          Decline
+          拒绝
         </button>
       </div>
     </div>

@@ -3,15 +3,15 @@ import type { AskForApproval, SandboxMode, SandboxPolicy } from "./types";
 export type SimpleApprovalPolicy = "on-request" | "untrusted" | "never";
 
 export const APPROVAL_OPTIONS: { value: SimpleApprovalPolicy; label: string; description: string }[] = [
-  { value: "on-request", label: "On Request", description: "Ask before risky actions" },
-  { value: "untrusted", label: "Untrusted", description: "Ask before any non-trusted tool" },
-  { value: "never", label: "Auto (Never Ask)", description: "Run without approval prompts" },
+  { value: "on-request", label: "按需审批", description: "高风险操作前询问" },
+  { value: "untrusted", label: "非信任审批", description: "调用非信任工具前询问" },
+  { value: "never", label: "自动（免审批）", description: "直接运行，不弹出审批" },
 ];
 
 export const SANDBOX_OPTIONS: { value: SandboxMode; label: string; description: string }[] = [
-  { value: "workspace-write", label: "Workspace Write", description: "Write inside workspace only" },
-  { value: "read-only", label: "Read Only", description: "Inspect files without modifying" },
-  { value: "danger-full-access", label: "Full Access", description: "Unrestricted filesystem & network" },
+  { value: "workspace-write", label: "工作区可写", description: "仅允许写入工作区内文件" },
+  { value: "read-only", label: "只读模式", description: "仅查看文件，不可修改" },
+  { value: "danger-full-access", label: "完全权限", description: "无限制访问文件系统与网络" },
 ];
 
 export function sandboxPolicyToMode(policy: SandboxPolicy | null | undefined): SandboxMode {
@@ -54,11 +54,11 @@ export function normalizeApprovalPolicy(policy: AskForApproval | null | undefine
 }
 
 export function formatApprovalLabel(policy: AskForApproval | null | undefined): string {
-  if (!policy) return "On Request";
+  if (!policy) return "按需审批";
   if (typeof policy === "string") {
     return APPROVAL_OPTIONS.find((item) => item.value === policy)?.label ?? policy;
   }
-  return "Granular";
+  return "精细策略";
 }
 
 export function formatSandboxLabel(mode: SandboxMode): string {

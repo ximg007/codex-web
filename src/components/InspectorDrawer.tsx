@@ -32,6 +32,29 @@ import type {
 
 export type InspectorTab = "context" | "diff" | "activity";
 
+const EFFORT_LABELS: Record<string, string> = {
+  none: "无",
+  minimal: "极低",
+  low: "低",
+  medium: "中",
+  high: "高",
+  xhigh: "极高",
+  auto: "自动",
+};
+
+const GOAL_STATUS_LABELS: Record<string, string> = {
+  active: "进行中",
+  paused: "已暂停",
+  blocked: "已阻塞",
+  complete: "已完成",
+};
+
+const DIFF_TYPE_LABELS: Record<string, string> = {
+  add: "新增",
+  delete: "删除",
+  update: "更新",
+};
+
 function formatNumber(value: number): string {
   if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(2)}M`;
   if (value >= 1_000) return `${(value / 1_000).toFixed(1)}k`;
@@ -73,7 +96,7 @@ function summarizeActivity(items: ThreadItem[]): ActivitySummary[] {
         result.push({
           id: item.id,
           kind: "fileChange",
-          title: `${item.changes.length} file${item.changes.length === 1 ? "" : "s"} (${item.changes.map((c) => c.path.split("/").pop()).join(", ")})`,
+          title: `${item.changes.length} 个文件 (${item.changes.map((c) => c.path.split("/").pop()).join(", ")})`,
           status:
             item.status === "inProgress"
               ? "running"
@@ -124,7 +147,7 @@ function summarizeActivity(items: ThreadItem[]): ActivitySummary[] {
         result.push({
           id: item.id,
           kind: "compact",
-          title: "Context compacted",
+          title: "上下文已压缩",
           status: "done",
           durationMs,
         });
@@ -247,16 +270,16 @@ export function InspectorDrawer({
 
   const content = (
     <aside
-      aria-label="Session inspector"
+      aria-label="会话检查器"
       className="flex h-full w-80 xl:w-96 flex-col border-l border-border-subtle bg-bg-surface"
     >
       <div className="flex h-12 shrink-0 items-center justify-between border-b border-border-subtle px-3">
         <div className="flex items-center gap-1 rounded-md bg-bg-base p-0.5 text-xs">
           {(
             [
-              { id: "context", label: "Context", icon: Gauge },
-              { id: "diff", label: `Diff${changedFiles.length ? ` (${changedFiles.length})` : ""}`, icon: FileDiff },
-              { id: "activity", label: `Activity (${activities.length})`, icon: Activity },
+              { id: "context", label: "上下文", icon: Gauge },
+              { id: "diff", label: `差异${changedFiles.length ? ` (${changedFiles.length})` : ""}`, icon: FileDiff },
+              { id: "activity", label: `活动 (${activities.length})`, icon: Activity },
             ] as const
           ).map((tab) => {
             const Icon = tab.icon;
@@ -282,7 +305,7 @@ export function InspectorDrawer({
           type="button"
           onClick={onClose}
           className="rounded p-1 text-text-tertiary hover:bg-bg-elevated hover:text-text-primary"
-          aria-label="Close inspector"
+          aria-label="关闭检查器"
         >
           <X className="h-3.5 w-3.5" />
         </button>
@@ -294,7 +317,7 @@ export function InspectorDrawer({
             <section className="rounded-lg border border-border-subtle bg-bg-base/70 p-3 space-y-2.5">
               <div className="flex items-center justify-between">
                 <span className="text-[10px] font-medium uppercase tracking-wide text-text-tertiary">
-                  Token Telemetry
+                  Token 统计
                 </span>
                 <button
                   type="button"
@@ -303,7 +326,7 @@ export function InspectorDrawer({
                   className="flex items-center gap-1 rounded bg-bg-elevated px-2 py-0.5 text-[10px] text-text-secondary hover:text-text-primary disabled:opacity-40"
                 >
                   <Minimize2 className="h-2.5 w-2.5" />
-                  {compacting ? "Compacting..." : "Compact"}
+                  {compacting ? "压缩中..." : "压缩"}
                 </button>
               </div>
 
@@ -326,25 +349,25 @@ export function InspectorDrawer({
                   </div>
                 </div>
               ) : (
-                <p className="text-xs text-text-tertiary">No token metrics yet for this session.</p>
+                <p className="text-xs text-text-tertiary">当前会话暂无 Token 统计数据。</p>
               )}
 
               {usage?.total && (
                 <dl className="grid grid-cols-2 gap-2 pt-1 text-[11px]">
                   <div className="rounded bg-bg-surface px-2 py-1.5">
-                    <dt className="text-[10px] text-text-tertiary">Input</dt>
+                    <dt className="text-[10px] text-text-tertiary">输入</dt>
                     <dd className="font-mono text-text-primary">{formatNumber(usage.total.inputTokens)}</dd>
                   </div>
                   <div className="rounded bg-bg-surface px-2 py-1.5">
-                    <dt className="text-[10px] text-text-tertiary">Cached</dt>
+                    <dt className="text-[10px] text-text-tertiary">缓存命中</dt>
                     <dd className="font-mono text-accent">{formatNumber(usage.total.cachedInputTokens)}</dd>
                   </div>
                   <div className="rounded bg-bg-surface px-2 py-1.5">
-                    <dt className="text-[10px] text-text-tertiary">Output</dt>
+                    <dt className="text-[10px] text-text-tertiary">输出</dt>
                     <dd className="font-mono text-text-primary">{formatNumber(usage.total.outputTokens)}</dd>
                   </div>
                   <div className="rounded bg-bg-surface px-2 py-1.5">
-                    <dt className="text-[10px] text-text-tertiary">Reasoning</dt>
+                    <dt className="text-[10px] text-text-tertiary">推理</dt>
                     <dd className="font-mono text-info">{formatNumber(usage.total.reasoningOutputTokens)}</dd>
                   </div>
                 </dl>
@@ -353,27 +376,29 @@ export function InspectorDrawer({
 
             <section className="rounded-lg border border-border-subtle bg-bg-base/70 p-3 space-y-2">
               <span className="text-[10px] font-medium uppercase tracking-wide text-text-tertiary">
-                Runtime Posture
+                运行环境
               </span>
               <dl className="space-y-1.5 text-xs">
                 <div className="flex justify-between gap-2">
-                  <dt className="text-text-tertiary">Model</dt>
-                  <dd className="truncate font-mono text-text-primary">{model || "default"}</dd>
+                  <dt className="text-text-tertiary">模型</dt>
+                  <dd className="truncate font-mono text-text-primary">{model || "默认"}</dd>
                 </div>
                 <div className="flex justify-between gap-2">
-                  <dt className="text-text-tertiary">Reasoning</dt>
-                  <dd className="font-mono capitalize text-text-primary">{effort || "auto"}</dd>
+                  <dt className="text-text-tertiary">推理强度</dt>
+                  <dd className="font-mono text-text-primary">
+                    {effort ? (EFFORT_LABELS[effort] ?? effort) : "自动"}
+                  </dd>
                 </div>
                 <div className="flex justify-between gap-2">
-                  <dt className="text-text-tertiary">Approval</dt>
+                  <dt className="text-text-tertiary">审批策略</dt>
                   <dd className="font-mono text-text-primary">{formatApprovalLabel(approvalPolicy)}</dd>
                 </div>
                 <div className="flex justify-between gap-2">
-                  <dt className="text-text-tertiary">Sandbox</dt>
+                  <dt className="text-text-tertiary">沙箱模式</dt>
                   <dd className="font-mono text-text-primary">{formatSandboxLabel(sandboxMode)}</dd>
                 </div>
                 <div className="space-y-0.5 pt-1">
-                  <dt className="text-text-tertiary">Workspace</dt>
+                  <dt className="text-text-tertiary">工作目录</dt>
                   <dd className="break-all font-mono text-[11px] text-text-secondary">
                     {displayCwd || "—"}
                   </dd>
@@ -386,17 +411,17 @@ export function InspectorDrawer({
                 <div className="flex items-center justify-between gap-2">
                   <span className="flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-wide text-accent">
                     <Target className="h-3 w-3" />
-                    Pinned Goal
+                    固定目标
                   </span>
                   <span className="rounded bg-bg-surface px-1.5 py-0.5 font-mono text-[10px] text-text-secondary">
-                    {state.goal.status}
+                    {GOAL_STATUS_LABELS[state.goal.status] ?? state.goal.status}
                   </span>
                 </div>
                 <p className="text-xs text-text-primary">{state.goal.objective}</p>
                 {state.goal.tokenBudget !== null && state.goal.tokenBudget > 0 && (
                   <div className="space-y-1">
                     <div className="flex justify-between font-mono text-[10px] text-text-tertiary">
-                      <span>Budget</span>
+                      <span>预算</span>
                       <span>
                         {formatNumber(state.goal.tokensUsed)} / {formatNumber(state.goal.tokenBudget)}
                       </span>
@@ -419,7 +444,7 @@ export function InspectorDrawer({
                 <div className="flex items-center justify-between gap-2">
                   <span className="flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-wide text-text-tertiary">
                     <FileText className="h-3 w-3" />
-                    Session Summary
+                    会话摘要
                   </span>
                   <button
                     type="button"
@@ -428,7 +453,7 @@ export function InspectorDrawer({
                     className="flex items-center gap-1 rounded bg-bg-elevated px-2 py-0.5 text-[11px] text-text-secondary hover:text-text-primary disabled:opacity-40"
                   >
                     <RefreshCw className={cn("h-3 w-3", summaryLoading && "animate-spin")} />
-                    {summary ? "Refresh" : "Load"}
+                    {summary ? "刷新" : "加载"}
                   </button>
                 </div>
                 {summaryError && (
@@ -437,16 +462,16 @@ export function InspectorDrawer({
                 {summary && (
                   <dl className="space-y-1 text-[11px]">
                     <div className="flex justify-between gap-2">
-                      <dt className="text-text-tertiary">CLI</dt>
+                      <dt className="text-text-tertiary">CLI 版本</dt>
                       <dd className="font-mono text-text-secondary">{summary.cliVersion || "—"}</dd>
                     </div>
                     <div className="flex justify-between gap-2">
-                      <dt className="text-text-tertiary">Provider</dt>
+                      <dt className="text-text-tertiary">模型提供方</dt>
                       <dd className="font-mono text-text-secondary">{summary.modelProvider || "—"}</dd>
                     </div>
                     {summary.gitInfo?.branch && (
                       <div className="flex justify-between gap-2">
-                        <dt className="text-text-tertiary">Branch</dt>
+                        <dt className="text-text-tertiary">分支</dt>
                         <dd className="truncate font-mono text-accent">{summary.gitInfo.branch}</dd>
                       </div>
                     )}
@@ -462,7 +487,7 @@ export function InspectorDrawer({
               <section className="rounded-lg border border-border-subtle bg-bg-base/70 p-3 space-y-2">
                 <div className="flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-wide text-info">
                   <ListChecks className="h-3 w-3" />
-                  <span>Execution Plan</span>
+                  <span>执行计划</span>
                 </div>
                 {state.turnPlan.explanation && (
                   <p className="text-xs text-text-secondary">{state.turnPlan.explanation}</p>
@@ -499,7 +524,7 @@ export function InspectorDrawer({
             {changedFiles.length > 0 && (
               <div className="rounded-lg border border-border-subtle bg-bg-base/70 p-2.5 space-y-1.5">
                 <div className="text-[10px] font-medium uppercase tracking-wide text-text-tertiary">
-                  Changed Files ({changedFiles.length})
+                  变更文件 ({changedFiles.length})
                 </div>
                 {changedFiles.map((file) => (
                   <div key={file.path} className="flex items-center justify-between gap-2 text-xs">
@@ -516,7 +541,7 @@ export function InspectorDrawer({
                             : "bg-info/15 text-info",
                       )}
                     >
-                      {file.type}
+                      {DIFF_TYPE_LABELS[file.type] ?? file.type}
                     </span>
                   </div>
                 ))}
@@ -526,7 +551,7 @@ export function InspectorDrawer({
               <UnifiedDiffView diff={combinedDiff} />
             ) : (
               <p className="py-10 text-center text-xs text-text-tertiary">
-                No file diffs recorded in this session yet.
+                当前会话暂无文件变更差异。
               </p>
             )}
 
@@ -535,7 +560,7 @@ export function InspectorDrawer({
                 <div className="flex items-center justify-between gap-2">
                   <span className="flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-wide text-text-tertiary">
                     <GitCompare className="h-3 w-3" />
-                    Remote Diff
+                    远程差异
                   </span>
                   <button
                     type="button"
@@ -544,7 +569,7 @@ export function InspectorDrawer({
                     className="flex items-center gap-1 rounded bg-bg-elevated px-2 py-0.5 text-[11px] text-text-secondary hover:text-text-primary disabled:opacity-40"
                   >
                     <RefreshCw className={cn("h-3 w-3", remoteDiffLoading && "animate-spin")} />
-                    {remoteDiff ? "Refresh" : "Compare to remote"}
+                    {remoteDiff ? "刷新" : "与远程对比"}
                   </button>
                 </div>
                 {remoteDiffError && (
@@ -553,12 +578,12 @@ export function InspectorDrawer({
                 {remoteDiff && (
                   <div className="space-y-1.5">
                     <div className="font-mono text-[10px] text-text-tertiary">
-                      Base SHA: {remoteDiff.sha.slice(0, 12)}
+                      基准 SHA: {remoteDiff.sha.slice(0, 12)}
                     </div>
                     {remoteDiff.diff.trim() ? (
                       <UnifiedDiffView diff={remoteDiff.diff} />
                     ) : (
-                      <p className="text-[11px] text-success">Working tree matches remote.</p>
+                      <p className="text-[11px] text-success">工作区与远程一致。</p>
                     )}
                   </div>
                 )}
@@ -571,7 +596,7 @@ export function InspectorDrawer({
           <div className="space-y-1.5">
             {activities.length === 0 ? (
               <p className="py-10 text-center text-xs text-text-tertiary">
-                Tool calls, commands, and sub-agent activity will appear here.
+                工具调用、命令执行和子代理活动将显示在此处。
               </p>
             ) : (
               activities.map((entry) => (

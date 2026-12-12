@@ -102,7 +102,7 @@ export const ThreadTimelineItem = memo(function ThreadTimelineItem({
         } else if (part.type === "image") {
           attachments.push({
             kind: "image",
-            label: "image",
+            label: "图片",
             url: "url" in part ? part.url : undefined,
           });
         } else if (part.type === "localImage") {

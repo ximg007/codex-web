@@ -49,9 +49,9 @@ export interface EpisodeRecord {
 }
 
 const KIND_META: Record<string, { label: string; icon: typeof Sparkles; tone: string }> = {
-  skill: { label: "SKILL.md", icon: FileCode2, tone: "text-accent bg-accent/15" },
-  policy: { label: "Policy Rule", icon: Scale, tone: "text-info bg-info/15" },
-  memory: { label: "Memory Note", icon: BookOpen, tone: "text-warning bg-warning/15" },
+  skill: { label: "SKILL.md 技能", icon: FileCode2, tone: "text-accent bg-accent/15" },
+  policy: { label: "策略规则", icon: Scale, tone: "text-info bg-info/15" },
+  memory: { label: "记忆笔记", icon: BookOpen, tone: "text-warning bg-warning/15" },
 };
 
 const STATUS_TONE: Record<string, string> = {
@@ -59,6 +59,20 @@ const STATUS_TONE: Record<string, string> = {
   verified: "bg-info/15 text-info",
   applied: "bg-accent/15 text-accent",
   rejected: "bg-bg-elevated text-text-tertiary",
+};
+
+const STATUS_LABELS: Record<string, string> = {
+  draft: "草稿",
+  verified: "已验证",
+  applied: "已应用",
+  rejected: "已拒绝",
+};
+
+const OUTCOME_LABELS: Record<string, string> = {
+  success: "成功",
+  failed: "失败",
+  interrupted: "已中断",
+  error: "错误",
 };
 
 export function EvolutionInbox() {
@@ -112,12 +126,12 @@ export function EvolutionInbox() {
         body: JSON.stringify({ minEpisodes: 2 }),
       });
       const json = await resp.json();
-      if (!resp.ok) throw new Error(json.error || "Distillation failed");
+      if (!resp.ok) throw new Error(json.error || "提炼失败");
       const count = Array.isArray(json.created) ? json.created.length : 0;
       setNotice(
         count > 0
-          ? `Distilled ${count} new candidate${count === 1 ? "" : "s"} from ${json.scannedEpisodes ?? 0} episodes.`
-          : `Scanned ${json.scannedEpisodes ?? 0} episodes; no new candidates met evidence threshold.`,
+          ? `已从 ${json.scannedEpisodes ?? 0} 条执行记录中提炼出 ${count} 个新候选方案。`
+          : `已扫描 ${json.scannedEpisodes ?? 0} 条执行记录，暂未发现达到证据阈值的新候选方案。`,
       );
       await loadData(query);
     } catch (err) {
@@ -141,17 +155,17 @@ export function EvolutionInbox() {
         body: JSON.stringify({}),
       });
       const json = await resp.json();
-      if (!resp.ok) throw new Error(json.error || `Failed to ${action} candidate`);
+      if (!resp.ok) throw new Error(json.error || "操作候选方案失败");
       if (action === "apply") {
         setNotice(
           json.writtenPath
-            ? `Applied and written to ${json.writtenPath}`
-            : "Applied policy rule to codex-gateway.",
+            ? `已应用并写入 ${json.writtenPath}`
+            : "已将策略规则应用到 codex-gateway。",
         );
       } else if (action === "verify") {
-        setNotice("Offline replay evaluation completed.");
+        setNotice("离线回放评估已完成。");
       } else {
-        setNotice("Candidate rejected (no disk changes made).");
+        setNotice("已拒绝该候选方案（未修改磁盘文件）。");
       }
       await loadData(query);
     } catch (err) {
@@ -166,9 +180,9 @@ export function EvolutionInbox() {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <Sparkles className="h-4 w-4 text-accent" />
-          <h2 className="text-sm font-medium text-text-primary">Evolution Inbox</h2>
+          <h2 className="text-sm font-medium text-text-primary">演化收件箱</h2>
           <span className="rounded bg-bg-elevated px-1.5 py-0.5 font-mono text-[10px] text-text-tertiary">
-            {candidates.filter((c) => c.status === "draft" || c.status === "verified").length} pending
+            {candidates.filter((c) => c.status === "draft" || c.status === "verified").length} 待处理
           </span>
         </div>
         <div className="flex items-center gap-1.5">
@@ -179,14 +193,14 @@ export function EvolutionInbox() {
             className="flex items-center gap-1.5 rounded-md bg-accent/20 px-2.5 py-1 text-xs font-medium text-accent hover:bg-accent/30 disabled:opacity-50"
           >
             <Sparkles className="h-3 w-3" />
-            {distilling ? "Distilling..." : "Distill insights"}
+            {distilling ? "提炼中..." : "提炼洞察"}
           </button>
           <button
             type="button"
             onClick={() => void loadData(query)}
             disabled={loading}
             className="flex items-center gap-1 rounded-md border border-border-subtle bg-bg-elevated px-2 py-1 text-xs text-text-secondary hover:text-text-primary disabled:opacity-50"
-            title="Refresh evolution data"
+            title="刷新演化数据"
           >
             <RefreshCw className={cn("h-3 w-3", loading && "animate-spin")} />
           </button>
@@ -195,9 +209,9 @@ export function EvolutionInbox() {
 
       {gatewayUnavailable && (
         <div className="rounded-md border border-border-subtle bg-bg-base/60 px-3 py-2 text-xs text-text-tertiary">
-          Evolution Inbox requires <span className="font-mono text-text-secondary">codex-gateway</span>. Start via{" "}
-          <span className="font-mono text-text-secondary">npm start</span> or{" "}
-          <span className="font-mono text-text-secondary">./start.sh</span>.
+          演化收件箱需要运行 <span className="font-mono text-text-secondary">codex-gateway</span>。请通过{" "}
+          <span className="font-mono text-text-secondary">npm start</span> 或{" "}
+          <span className="font-mono text-text-secondary">./start.sh</span> 启动。
         </div>
       )}
 
@@ -222,11 +236,11 @@ export function EvolutionInbox() {
           {/* Gated candidates list */}
           <div className="space-y-2">
             <div className="text-[11px] font-medium uppercase tracking-wide text-text-tertiary">
-              Gated Candidates ({candidates.length})
+              待审核候选 ({candidates.length})
             </div>
             {candidates.length === 0 ? (
               <div className="rounded-md border border-dashed border-border-subtle px-3 py-4 text-center text-xs text-text-tertiary">
-                No evolution candidates yet. Complete runs and click “Distill insights” to surface evidence-backed rules or skills.
+                暂无演化候选方案。完成一些运行任务后，点击「提炼洞察」可自动生成有证据支撑的规则或技能。
               </div>
             ) : (
               <div className="space-y-2">
@@ -266,26 +280,26 @@ export function EvolutionInbox() {
                             STATUS_TONE[cand.status] ?? STATUS_TONE.draft,
                           )}
                         >
-                          {cand.status}
+                          {STATUS_LABELS[cand.status] ?? cand.status}
                         </span>
                       </div>
 
                       <div className="flex flex-wrap items-center justify-between gap-2 pl-5 text-[11px] text-text-tertiary">
                         <div className="flex flex-wrap items-center gap-3">
-                          <span>Evidence: {cand.sourceEpisodeIds.length} episode(s)</span>
+                          <span>证据：{cand.sourceEpisodeIds.length} 条记录</span>
                           {cand.evalScore?.estimatedApprovalsSaved ? (
                             <span className="text-info">
-                              ~{cand.evalScore.estimatedApprovalsSaved} approvals saved
+                              预计减少 {cand.evalScore.estimatedApprovalsSaved} 次审批
                             </span>
                           ) : null}
                           {cand.evalScore?.estimatedRetriesAddressed ? (
                             <span className="text-warning">
-                              {cand.evalScore.estimatedRetriesAddressed} retries addressed
+                              覆盖 {cand.evalScore.estimatedRetriesAddressed} 次重试
                             </span>
                           ) : null}
                           {cand.evalScore?.recommendation && (
                             <span className="font-mono text-text-secondary">
-                              eval={cand.evalScore.recommendation}
+                              评估={cand.evalScore.recommendation}
                             </span>
                           )}
                         </div>
@@ -299,7 +313,7 @@ export function EvolutionInbox() {
                               className="inline-flex items-center gap-1 rounded border border-border-subtle bg-bg-elevated px-2 py-0.5 text-[11px] text-text-secondary hover:text-text-primary disabled:opacity-50"
                             >
                               <ShieldCheck className="h-3 w-3" />
-                              Verify
+                              验证
                             </button>
                             <button
                               type="button"
@@ -308,7 +322,7 @@ export function EvolutionInbox() {
                               className="inline-flex items-center gap-1 rounded bg-accent/20 px-2 py-0.5 text-[11px] font-medium text-accent hover:bg-accent/30 disabled:opacity-50"
                             >
                               <Check className="h-3 w-3" />
-                              Apply
+                              应用
                             </button>
                             <button
                               type="button"
@@ -317,7 +331,7 @@ export function EvolutionInbox() {
                               className="inline-flex items-center gap-1 rounded bg-danger/15 px-2 py-0.5 text-[11px] text-danger hover:bg-danger/25 disabled:opacity-50"
                             >
                               <X className="h-3 w-3" />
-                              Reject
+                              拒绝
                             </button>
                           </div>
                         )}
@@ -339,7 +353,7 @@ export function EvolutionInbox() {
           <div className="space-y-2 border-t border-border-subtle pt-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="text-[11px] font-medium uppercase tracking-wide text-text-tertiary">
-                Observed Episodes ({episodes.length})
+                已记录轨迹 ({episodes.length})
               </div>
               <form
                 onSubmit={(e) => {
@@ -352,10 +366,10 @@ export function EvolutionInbox() {
                   <Search className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-text-tertiary" />
                   <input
                     type="text"
-                    aria-label="Search episodes"
+                    aria-label="搜索执行轨迹"
                     value={query}
                     onChange={(e) => setQuery(e.target.value)}
-                    placeholder="FTS5 search episodes..."
+                    placeholder="FTS5 搜索轨迹..."
                     className="w-48 rounded border border-border-subtle bg-bg-base py-1 pl-7 pr-2 text-xs text-text-primary placeholder:text-text-tertiary focus:border-accent/60 focus:outline-none"
                   />
                 </div>
@@ -363,7 +377,7 @@ export function EvolutionInbox() {
             </div>
 
             {episodes.length === 0 ? (
-              <div className="text-xs text-text-tertiary">No recorded episodes match this filter.</div>
+              <div className="text-xs text-text-tertiary">没有匹配该筛选条件的执行轨迹。</div>
             ) : (
               <div className="divide-y divide-border-subtle rounded-md border border-border-subtle bg-bg-base/40">
                 {episodes.map((ep) => (
@@ -371,10 +385,10 @@ export function EvolutionInbox() {
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-text-primary">{ep.intentSummary}</div>
                       <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[10px] text-text-tertiary">
-                        <span className="font-mono">{ep.outcome}</span>
-                        <span>tools={ep.toolCount}</span>
-                        <span>retries={ep.retryCount}</span>
-                        <span>approvals={ep.approvalCount}</span>
+                        <span className="font-mono">{OUTCOME_LABELS[ep.outcome] ?? ep.outcome}</span>
+                        <span>工具={ep.toolCount}</span>
+                        <span>重试={ep.retryCount}</span>
+                        <span>审批={ep.approvalCount}</span>
                         {ep.frictionTags.map((tag) => (
                           <span key={tag} className="rounded bg-warning/15 px-1.5 py-0.5 text-warning">
                             {tag}
@@ -382,7 +396,7 @@ export function EvolutionInbox() {
                         ))}
                         {ep.evidenceGaps.length > 0 && (
                           <span className="text-text-tertiary/70">
-                            gaps: {ep.evidenceGaps.join(", ")}
+                            缺口：{ep.evidenceGaps.join(", ")}
                           </span>
                         )}
                       </div>

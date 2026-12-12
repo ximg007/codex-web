@@ -21,19 +21,19 @@ function formatResetTime(resetsAt: number | null): string {
   if (!resetsAt) return "";
   const ms = resetsAt > 1e12 ? resetsAt : resetsAt * 1000;
   const diffMin = Math.max(0, Math.round((ms - Date.now()) / 60_000));
-  if (diffMin < 60) return `resets in ${diffMin}m`;
+  if (diffMin < 60) return `${diffMin}分钟后重置`;
   const hours = Math.floor(diffMin / 60);
   const mins = diffMin % 60;
-  if (hours < 24) return `resets in ${hours}h ${mins}m`;
+  if (hours < 24) return `${hours}小时 ${mins}分钟后重置`;
   const days = Math.floor(hours / 24);
-  return `resets in ${days}d ${hours % 24}h`;
+  return `${days}天 ${hours % 24}小时后重置`;
 }
 
 function formatWindowLabel(mins: number | null, fallback: string): string {
   if (!mins) return fallback;
-  if (mins >= 1440) return `${Math.round(mins / 1440)}d window`;
-  if (mins >= 60) return `${Math.round(mins / 60)}h window`;
-  return `${mins}m window`;
+  if (mins >= 1440) return `${Math.round(mins / 1440)}天窗口`;
+  if (mins >= 60) return `${Math.round(mins / 60)}小时窗口`;
+  return `${mins}分钟窗口`;
 }
 
 function RateLimitBar({ label, window }: { label: string; window: RateLimitWindow }) {
@@ -49,7 +49,7 @@ function RateLimitBar({ label, window }: { label: string; window: RateLimitWindo
           {formatWindowLabel(window.windowDurationMins, label)}
         </span>
         <span className="font-mono text-text-primary">
-          {remaining}% left
+          剩余 {remaining}%
           {window.resetsAt ? (
             <span className="ml-2 text-text-tertiary">{formatResetTime(window.resetsAt)}</span>
           ) : null}
@@ -63,14 +63,28 @@ function RateLimitBar({ label, window }: { label: string; window: RateLimitWindo
 }
 
 const MCP_STATUS_STYLE: Record<McpServerConnectionStatus | "unknown", { dot: string; label: string }> = {
-  connected: { dot: "bg-success", label: "Connected" },
-  starting: { dot: "bg-warning pulse-dot", label: "Starting" },
-  notStarted: { dot: "bg-text-tertiary", label: "Idle" },
-  authenticationRequired: { dot: "bg-warning", label: "Auth Required" },
-  failed: { dot: "bg-danger", label: "Failed" },
-  cancelled: { dot: "bg-text-tertiary", label: "Cancelled" },
-  disabled: { dot: "bg-text-tertiary", label: "Disabled" },
-  unknown: { dot: "bg-info", label: "Configured" },
+  connected: { dot: "bg-success", label: "已连接" },
+  starting: { dot: "bg-warning pulse-dot", label: "启动中" },
+  notStarted: { dot: "bg-text-tertiary", label: "空闲" },
+  authenticationRequired: { dot: "bg-warning", label: "需要认证" },
+  failed: { dot: "bg-danger", label: "连接失败" },
+  cancelled: { dot: "bg-text-tertiary", label: "已取消" },
+  disabled: { dot: "bg-text-tertiary", label: "已禁用" },
+  unknown: { dot: "bg-info", label: "已配置" },
+};
+
+const MCP_AUTH_LABELS: Record<string, string> = {
+  unsupported: "无需认证",
+  notLoggedIn: "未登录",
+  bearerToken: "Bearer Token",
+  oAuth: "OAuth",
+};
+
+const SKILL_SCOPE_LABELS: Record<string, string> = {
+  user: "用户",
+  repo: "仓库",
+  system: "系统",
+  admin: "管理员",
 };
 
 function McpServerCard({ server }: { server: McpServerStatus }) {
@@ -98,7 +112,7 @@ function McpServerCard({ server }: { server: McpServerStatus }) {
             {server.name}
           </span>
           <span className="rounded bg-bg-elevated px-1.5 py-0.5 font-mono text-[10px] text-text-tertiary">
-            {toolEntries.length} tools
+            {toolEntries.length} 个工具
           </span>
           {server.httpOrigin && (
             <span className="hidden truncate font-mono text-[10px] text-text-tertiary sm:inline">
@@ -122,10 +136,10 @@ function McpServerCard({ server }: { server: McpServerStatus }) {
       {expanded && (
         <div className="mt-2.5 space-y-1.5 border-t border-border-subtle pt-2.5">
           <div className="flex flex-wrap gap-3 text-[11px] text-text-tertiary">
-            <span>Auth: <span className="font-mono text-text-secondary">{server.authStatus}</span></span>
-            <span>Resources: <span className="font-mono text-text-secondary">{server.resources.length}</span></span>
+            <span>认证：<span className="font-mono text-text-secondary">{MCP_AUTH_LABELS[server.authStatus] ?? server.authStatus}</span></span>
+            <span>资源：<span className="font-mono text-text-secondary">{server.resources.length}</span></span>
             {server.serverInfo?.version && (
-              <span>Version: <span className="font-mono text-text-secondary">{server.serverInfo.version}</span></span>
+              <span>版本：<span className="font-mono text-text-secondary">{server.serverInfo.version}</span></span>
             )}
           </div>
           {toolEntries.length > 0 ? (
@@ -145,7 +159,7 @@ function McpServerCard({ server }: { server: McpServerStatus }) {
               ))}
             </div>
           ) : (
-            <p className="text-[11px] text-text-tertiary">No tools advertised yet.</p>
+            <p className="text-[11px] text-text-tertiary">暂未暴露任何工具。</p>
           )}
         </div>
       )}
@@ -195,9 +209,9 @@ export default function ToolsPage() {
     setStatusNotice(null);
     try {
       await reloadMcpServers();
-      setStatusNotice({ ok: true, message: "MCP servers reloaded." });
+      setStatusNotice({ ok: true, message: "MCP 服务已重新加载。" });
     } catch (e) {
-      setStatusNotice({ ok: false, message: `Reload MCP failed: ${String(e)}` });
+      setStatusNotice({ ok: false, message: `重新加载 MCP 失败：${String(e)}` });
     } finally {
       setReloadingMcp(false);
     }
@@ -210,10 +224,10 @@ export default function ToolsPage() {
       await toggleSkill(skill, !skill.enabled);
       setStatusNotice({
         ok: true,
-        message: `${skill.name} ${!skill.enabled ? "enabled" : "disabled"}.`,
+        message: `${skill.name} ${!skill.enabled ? "已启用" : "已禁用"}。`,
       });
     } catch (e) {
-      setStatusNotice({ ok: false, message: `Skill update failed: ${String(e)}` });
+      setStatusNotice({ ok: false, message: `技能状态更新失败：${String(e)}` });
     } finally {
       setTogglingPath(null);
     }
@@ -243,7 +257,7 @@ export default function ToolsPage() {
       <div className="flex h-12 shrink-0 items-center justify-between border-b border-border-subtle px-4 pl-12 lg:pl-4">
         <div className="flex items-center gap-2">
           <Wrench className="h-4 w-4 text-accent" />
-          <h1 className="text-sm font-medium text-text-primary">Tools, Skills & Quota</h1>
+          <h1 className="text-sm font-medium text-text-primary">工具、技能与配额</h1>
         </div>
         <button
           type="button"
@@ -252,7 +266,7 @@ export default function ToolsPage() {
           className="flex items-center gap-1.5 rounded-md bg-bg-elevated px-2.5 py-1.5 text-xs text-text-secondary hover:text-text-primary disabled:opacity-50"
         >
           <RefreshCw className={cn("h-3 w-3", refreshing && "animate-spin")} />
-          Refresh
+          刷新
         </button>
       </div>
 
@@ -279,7 +293,7 @@ export default function ToolsPage() {
                 type="button"
                 onClick={() => setStatusNotice(null)}
                 className="rounded p-0.5 hover:bg-bg-elevated"
-                aria-label="Dismiss status"
+                aria-label="关闭提示"
               >
                 <X className="h-3 w-3" />
               </button>
@@ -292,7 +306,7 @@ export default function ToolsPage() {
               <div className="flex items-center gap-2">
                 <Gauge className="h-3.5 w-3.5 text-accent" />
                 <h2 className="text-xs font-medium uppercase tracking-wide text-text-tertiary">
-                  Account Rate Limits
+                  账号速率限制
                 </h2>
               </div>
               {rateLimits?.rateLimits?.planType && (
@@ -304,12 +318,12 @@ export default function ToolsPage() {
 
             {primaryWindow || secondaryWindow ? (
               <div className="space-y-3">
-                {primaryWindow && <RateLimitBar label="Primary" window={primaryWindow} />}
-                {secondaryWindow && <RateLimitBar label="Secondary" window={secondaryWindow} />}
+                {primaryWindow && <RateLimitBar label="主配额" window={primaryWindow} />}
+                {secondaryWindow && <RateLimitBar label="副配额" window={secondaryWindow} />}
               </div>
             ) : (
               <p className="text-xs text-text-tertiary">
-                Rate limit telemetry unavailable for the current account or provider.
+                当前账号或模型提供方暂不提供速率限制数据。
               </p>
             )}
           </section>
@@ -320,7 +334,7 @@ export default function ToolsPage() {
               <div className="flex items-center gap-2">
                 <Plug className="h-3.5 w-3.5 text-info" />
                 <h2 className="text-xs font-medium uppercase tracking-wide text-text-tertiary">
-                  MCP Servers ({mcpServers.length})
+                  MCP 服务 ({mcpServers.length})
                 </h2>
               </div>
               <button
@@ -334,13 +348,13 @@ export default function ToolsPage() {
                 ) : (
                   <RefreshCw className="h-3 w-3" />
                 )}
-                Reload MCP
+                重载 MCP
               </button>
             </div>
 
             {mcpServers.length === 0 ? (
               <p className="text-xs text-text-tertiary">
-                No MCP servers configured or discovered.
+                暂未配置或发现任何 MCP 服务。
               </p>
             ) : (
               <div className="space-y-2">
@@ -357,7 +371,7 @@ export default function ToolsPage() {
               <div className="flex items-center gap-2">
                 <Sparkles className="h-3.5 w-3.5 text-accent" />
                 <h2 className="text-xs font-medium uppercase tracking-wide text-text-tertiary">
-                  Skills ({enabledSkillCount}/{skills.length} enabled)
+                  技能 ({enabledSkillCount}/{skills.length} 已启用)
                 </h2>
               </div>
               <div className="relative w-full sm:w-60">
@@ -366,7 +380,7 @@ export default function ToolsPage() {
                   type="text"
                   value={skillQuery}
                   onChange={(e) => setSkillQuery(e.target.value)}
-                  placeholder="Filter skills..."
+                  placeholder="筛选技能..."
                   className="w-full rounded-md border border-border-subtle bg-bg-base py-1 pl-7 pr-6 text-xs text-text-primary placeholder:text-text-tertiary focus:border-accent/50 focus:outline-none"
                 />
                 {skillQuery && (
@@ -384,8 +398,8 @@ export default function ToolsPage() {
             {filteredSkills.length === 0 ? (
               <p className="text-xs text-text-tertiary">
                 {skills.length === 0
-                  ? "No skills discovered in the current workspace."
-                  : `No skills matching "${skillQuery}".`}
+                  ? "当前工作区未发现技能。"
+                  : `未找到匹配“${skillQuery}”的技能。`}
               </p>
             ) : (
               <div className="divide-y divide-border-subtle rounded-lg border border-border-subtle bg-bg-base/60">
@@ -400,11 +414,11 @@ export default function ToolsPage() {
                           ${skill.name}
                         </span>
                         <span className="rounded bg-bg-elevated px-1.5 py-0.5 text-[10px] text-text-tertiary">
-                          {skill.scope}
+                          {SKILL_SCOPE_LABELS[skill.scope] ?? skill.scope}
                         </span>
                       </div>
                       <p className="mt-0.5 text-xs text-text-secondary">
-                        {skill.shortDescription || skill.description || "No description"}
+                        {skill.shortDescription || skill.description || "暂无描述"}
                       </p>
                       <p className="mt-0.5 truncate font-mono text-[10px] text-text-tertiary">
                         {skill.path}
@@ -424,8 +438,8 @@ export default function ToolsPage() {
                       {togglingPath === skill.path
                         ? "..."
                         : skill.enabled
-                          ? "Enabled"
-                          : "Disabled"}
+                          ? "已启用"
+                          : "已禁用"}
                     </button>
                   </div>
                 ))}

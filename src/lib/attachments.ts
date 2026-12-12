@@ -65,9 +65,9 @@ export function readFileAsDataUrl(file: File): Promise<string> {
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === "string") resolve(reader.result);
-      else reject(new Error(`Failed to read "${file.name}" as data URL`));
+      else reject(new Error(`无法以 Data URL 方式读取文件“${file.name}”`));
     };
-    reader.onerror = () => reject(new Error(`Failed to read "${file.name}"`));
+    reader.onerror = () => reject(new Error(`无法读取文件“${file.name}”`));
     reader.readAsDataURL(file);
   });
 }
@@ -79,10 +79,10 @@ export function readFileAsBase64(file: File): Promise<string> {
       if (reader.result instanceof ArrayBuffer) {
         resolve(arrayBufferToBase64(reader.result));
       } else {
-        reject(new Error(`Failed to read "${file.name}" as binary`));
+        reject(new Error(`无法以二进制方式读取文件“${file.name}”`));
       }
     };
-    reader.onerror = () => reject(new Error(`Failed to read "${file.name}"`));
+    reader.onerror = () => reject(new Error(`无法读取文件“${file.name}”`));
     reader.readAsArrayBuffer(file);
   });
 }
@@ -94,7 +94,7 @@ export function isImageFile(file: File): boolean {
 
 export function validateAttachmentFile(file: File): string | null {
   if (file.size > MAX_ATTACHMENT_BYTES) {
-    return `"${file.name}" (${formatFileSize(file.size)}) exceeds the ${formatFileSize(MAX_ATTACHMENT_BYTES)} limit.`;
+    return `“${file.name}” (${formatFileSize(file.size)}) 超过 ${formatFileSize(MAX_ATTACHMENT_BYTES)} 大小限制。`;
   }
   return null;
 }

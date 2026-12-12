@@ -409,7 +409,7 @@ describe("thread-reducer", () => {
       threadId: "thread-p1",
       message: "High risk command flagged",
     });
-    expect(state.notices.some((n) => n.message.includes("Guardian: High risk command flagged"))).toBe(true);
+    expect(state.notices.some((n) => n.message.includes("守护提示：High risk command flagged"))).toBe(true);
 
     state = applyServerNotification(state, "thread/goal/updated", {
       threadId: "thread-p1",
@@ -704,5 +704,25 @@ describe("thread-reducer", () => {
     expect(state.contextOverflow).not.toBeNull();
     state = dismissContextOverflow(state);
     expect(state.contextOverflow).toBeNull();
+  });
+
+  it("deduplicates identical warning and deprecationNotice banners", () => {
+    let state = hydrateThread(createInitialThreadState(1), 1, {
+      thread: makeThread({ id: "thr-notices" }),
+    });
+    const params = {
+      summary: "Full-history hydration is deprecated for paginated threads",
+      details: null,
+    };
+    state = applyServerNotification(state, "deprecationNotice", params, 1000);
+    state = applyServerNotification(state, "deprecationNotice", params, 2000);
+    state = applyServerNotification(state, "warning", { message: "Low disk space" }, 3000);
+    state = applyServerNotification(state, "warning", { message: "Low disk space" }, 4000);
+
+    expect(state.notices).toHaveLength(2);
+    expect(state.notices.map((n) => n.message)).toEqual([
+      "Full-history hydration is deprecated for paginated threads",
+      "Low disk space",
+    ]);
   });
 });

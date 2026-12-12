@@ -55,7 +55,7 @@ const PROVIDERS: ProviderInfo[] = [
   { id: "openai", label: "OpenAI", models: KNOWN_MODELS.filter((m) => m.provider === "openai") },
   { id: "anthropic", label: "Anthropic", models: KNOWN_MODELS.filter((m) => m.provider === "anthropic") },
   { id: "google", label: "Google", models: KNOWN_MODELS.filter((m) => m.provider === "google") },
-  { id: "custom", label: "Custom", models: [] },
+  { id: "custom", label: "自定义", models: [] },
 ];
 
 /**
@@ -108,6 +108,6 @@ export function customModelInfo(modelId: string, provider = "custom"): ModelInfo
     label: modelId,
     provider,
     supportsReasoning: false,
-    description: "Custom model",
+    description: "自定义模型",
   };
 }

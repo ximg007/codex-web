@@ -14,6 +14,21 @@ interface ModelSelectorProps {
   disabled?: boolean;
 }
 
+const EFFORT_LABELS: Record<string, string> = {
+  none: "无",
+  minimal: "极低",
+  low: "低",
+  medium: "中",
+  high: "高",
+  xhigh: "极高",
+  auto: "自动",
+};
+
+function formatEffortLabel(value: string | null | undefined): string {
+  if (!value) return "自动";
+  return EFFORT_LABELS[value] ?? value;
+}
+
 export default function ModelSelector({
   value,
   onChange,
@@ -120,10 +135,10 @@ export default function ModelSelector({
         )}
       >
         <Cpu className="h-3 w-3" />
-        <span className="max-w-[130px] truncate">{selectedInfo.label || "Default model"}</span>
+        <span className="max-w-[130px] truncate">{selectedInfo.label || "默认模型"}</span>
         {!hasServerCatalog && value.model && !supportsReasoning(value.model) && (
           <span className="rounded bg-text-tertiary/10 px-1 text-[10px] text-text-tertiary">
-            no reasoning
+            不支持推理
           </span>
         )}
         <ChevronDown className="h-3 w-3" />
@@ -148,7 +163,7 @@ export default function ModelSelector({
                     autoFocus
                     value={query}
                     onChange={(e) => setQuery(e.target.value)}
-                    placeholder={`Search ${serverModels.length} models...`}
+                    placeholder={`搜索 ${serverModels.length} 个模型...`}
                     className="w-full rounded border border-border-subtle bg-bg-base py-1 pl-7 pr-2 text-xs text-text-primary placeholder:text-text-tertiary focus:border-accent/50 focus:outline-none"
                   />
                 </div>
@@ -158,7 +173,7 @@ export default function ModelSelector({
               {value.model && (
                 <div className="mb-1 border-b border-border-subtle pb-1">
                   <div className="px-2.5 py-1 text-[10px] font-medium uppercase tracking-wider text-text-tertiary">
-                    Current Model
+                    当前模型
                   </div>
                   <button
                     type="button"
@@ -182,7 +197,7 @@ export default function ModelSelector({
                     </div>
                     <span className="flex shrink-0 items-center gap-1 rounded bg-accent/20 px-1.5 py-0.5 text-[10px] font-medium text-accent">
                       <Check className="h-3 w-3" />
-                      In use
+                      使用中
                     </span>
                   </button>
                 </div>
@@ -190,7 +205,7 @@ export default function ModelSelector({
               {hasServerCatalog ? (
                 <div>
                   <div className="px-2 py-1 text-[10px] font-medium uppercase tracking-wider text-text-tertiary">
-                    Available Models ({filteredServerModels.length})
+                    可用模型 ({filteredServerModels.length})
                   </div>
                   {filteredServerModels.map((entry) => (
                     <button
@@ -214,14 +229,14 @@ export default function ModelSelector({
                       </div>
                       {entry.isDefault && (
                         <span className="shrink-0 rounded bg-accent/10 px-1 py-0.5 text-[10px] text-accent">
-                          default
+                          默认
                         </span>
                       )}
                     </button>
                   ))}
                   {filteredServerModels.length === 0 && (
                     <div className="px-2.5 py-2 text-xs text-text-tertiary">
-                      No other matching models
+                      没有其他匹配的模型
                     </div>
                   )}
                 </div>
@@ -246,7 +261,7 @@ export default function ModelSelector({
                         <span>{m.label}</span>
                         {m.supportsReasoning && (
                           <span className="rounded bg-accent/10 px-1 text-[10px] text-accent">
-                            reasoning
+                            支持推理
                           </span>
                         )}
                       </button>
@@ -257,14 +272,14 @@ export default function ModelSelector({
 
               <div className="border-t border-border-subtle px-2 py-1">
                 <div className="text-[10px] font-medium uppercase tracking-wider text-text-tertiary">
-                  Custom
+                  自定义
                 </div>
                 <div className="mt-1 flex gap-1">
                   <input
                     type="text"
                     value={customInput}
                     onChange={(e) => setCustomInput(e.target.value)}
-                    placeholder="model-id"
+                    placeholder="输入模型 ID"
                     className="flex-1 rounded border border-border-subtle bg-bg-base px-1.5 py-1 text-xs text-text-primary focus:border-accent/50 focus:outline-none"
                     onKeyDown={(e) => {
                       if (e.key === "Enter") handleCustomAdd();
@@ -275,7 +290,7 @@ export default function ModelSelector({
                     onClick={handleCustomAdd}
                     className="rounded bg-accent/20 px-2 py-1 text-xs text-accent hover:bg-accent/30"
                   >
-                    Use
+                    使用
                   </button>
                 </div>
               </div>
@@ -295,10 +310,10 @@ export default function ModelSelector({
               "flex items-center gap-1 rounded-md border border-border-subtle bg-bg-surface px-2 py-1 text-xs text-text-secondary hover:border-border-default hover:text-text-primary transition-colors",
               disabled && "opacity-50 cursor-not-allowed",
             )}
-            title="Reasoning effort"
+            title="推理强度"
           >
             <Brain className="h-3 w-3 text-accent" />
-            <span className="capitalize">{effort || activeServerModel?.defaultReasoningEffort || "auto"}</span>
+            <span>{formatEffortLabel(effort || activeServerModel?.defaultReasoningEffort)}</span>
             <ChevronDown className="h-3 w-3" />
           </button>
           {effortOpen && (
@@ -318,7 +333,7 @@ export default function ModelSelector({
                       effort === option.reasoningEffort ? "text-accent" : "text-text-secondary",
                     )}
                   >
-                    <span className="font-medium capitalize">{option.reasoningEffort}</span>
+                    <span className="font-medium">{formatEffortLabel(option.reasoningEffort)}</span>
                     {option.description && (
                       <span className="text-[10px] text-text-tertiary">{option.description}</span>
                     )}

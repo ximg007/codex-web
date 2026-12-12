@@ -30,17 +30,17 @@ describe("formatTime", () => {
 
   it("returns 'just now' for recent timestamps", () => {
     const now = Math.floor(Date.now() / 1000);
-    expect(formatTime(now)).toBe("just now");
+    expect(formatTime(now)).toBe("刚刚");
   });
 
   it("returns '5m ago' for 5 minutes ago", () => {
     const fiveMinAgo = Math.floor((Date.now() - 300_000) / 1000);
-    expect(formatTime(fiveMinAgo)).toBe("5m ago");
+    expect(formatTime(fiveMinAgo)).toBe("5分钟前");
   });
 
   it("returns '3d ago' for 3 days ago", () => {
     const threeDaysAgo = Math.floor((Date.now() - 259_200_000) / 1000);
-    expect(formatTime(threeDaysAgo)).toBe("3d ago");
+    expect(formatTime(threeDaysAgo)).toBe("3天前");
   });
 
   it("returns formatted date for timestamps older than a week", () => {
@@ -48,7 +48,7 @@ describe("formatTime", () => {
     const result = formatTime(oneYearAgo);
     // Should be a locale date string like "7/16/2025"
     expect(result).not.toBe("");
-    expect(result).not.toMatch(/ago$/);
+    expect(result).not.toMatch(/前$/);
   });
 });
 

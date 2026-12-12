@@ -324,4 +324,53 @@ describe("useThreadLifecycle", () => {
     );
     expect(spies.startThread).toHaveBeenCalledTimes(1);
   });
+
+  it("hydrates turns via listThreadTurns when resumeThread returns metadata without turns", async () => {
+    const { client, spies } = createMockClient();
+    spies.resumeThread.mockResolvedValue({
+      thread: makeThread("thread-paginated", []),
+      model: "gpt-5",
+      modelProvider: "openai",
+      turnsBackwardsCursor: "cursor-latest",
+    });
+    spies.listThreadTurns.mockResolvedValue({
+      data: [
+        {
+          id: "turn-2",
+          status: "completed",
+          itemsView: "full",
+          items: [
+            { type: "agentMessage", id: "msg-2", text: "second" },
+          ],
+        },
+        {
+          id: "turn-1",
+          status: "completed",
+          itemsView: "full",
+          items: [
+            {
+              type: "userMessage",
+              id: "msg-1",
+              content: [{ type: "text", text: "first", text_elements: [] }],
+            },
+          ],
+        },
+      ],
+      nextCursor: "cursor-older",
+      backwardsCursor: "cursor-latest",
+    });
+
+    const { getByTestId } = render(
+      <Harness client={client} resumeThreadId="thread-paginated" />,
+    );
+
+    await waitFor(() => expect(getByTestId("thread-id").textContent).toBe("thread-paginated"));
+    await waitFor(() => expect(getByTestId("item-count").textContent).toBe("2"));
+    expect(spies.listThreadTurns).toHaveBeenCalledWith("thread-paginated", {
+      cursor: "cursor-latest",
+      limit: 20,
+      sortDirection: "desc",
+      itemsView: "full",
+    });
+  });
 });

@@ -45,14 +45,14 @@ describe("McpElicitationCard", () => {
 
     render(<McpElicitationCard request={req} onRespond={onRespond} />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Submit" }));
-    expect(screen.getByText(/"Repository" is required/i)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "提交" }));
+    expect(screen.getByText(/“Repository”为必填项/)).toBeTruthy();
     expect(onRespond).not.toHaveBeenCalled();
 
     fireEvent.change(screen.getByLabelText(/Repository/i), { target: { value: "openai/codex" } });
     fireEvent.change(screen.getByLabelText(/Retries/i), { target: { value: "3" } });
     fireEvent.click(screen.getByLabelText("write"));
-    fireEvent.click(screen.getByRole("button", { name: "Submit" }));
+    fireEvent.click(screen.getByRole("button", { name: "提交" }));
 
     expect(onRespond).toHaveBeenCalledWith(req, {
       action: "accept",
@@ -89,7 +89,7 @@ describe("McpElicitationCard", () => {
     const link = screen.getByRole("link", { name: /example\.com\/oauth\/authorize/i });
     expect(link.getAttribute("href")).toBe("https://example.com/oauth/authorize");
 
-    fireEvent.click(screen.getByRole("button", { name: "Decline" }));
+    fireEvent.click(screen.getByRole("button", { name: "拒绝" }));
     expect(onRespond).toHaveBeenCalledWith(req, {
       action: "decline",
       content: null,

@@ -258,7 +258,7 @@ export class TriggerEngine {
     try {
       let threadId = trigger.targetThreadId;
       if (trigger.threadStrategy === "reuse_thread" && threadId) {
-        await this.engine.request("thread/resume", { threadId });
+        await this.engine.request("thread/resume", { threadId, excludeTurns: true });
       } else {
         const started = await this.engine.request("thread/start", {
           ...(trigger.cwd ? { cwd: trigger.cwd } : {}),

@@ -401,6 +401,7 @@ export class CodexClient {
   ): Promise<ThreadResumeResponse> {
     return this.request<ThreadResumeResponse>("thread/resume", {
       threadId,
+      excludeTurns: true,
       ...overrides,
     });
   }
@@ -409,6 +410,7 @@ export class CodexClient {
     return this.request<ThreadForkResponse>("thread/fork", {
       threadId,
       lastTurnId: lastTurnId ?? null,
+      excludeTurns: true,
     });
   }
 
@@ -424,7 +426,7 @@ export class CodexClient {
     });
   }
 
-  async readThread(threadId: string, includeTurns = true): Promise<ThreadReadResponse> {
+  async readThread(threadId: string, includeTurns = false): Promise<ThreadReadResponse> {
     return this.request<ThreadReadResponse>("thread/read", {
       threadId,
       includeTurns,

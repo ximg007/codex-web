@@ -149,7 +149,7 @@ describe("ChatComposer", () => {
       expect(container.querySelector('[title="/tmp/codex-web/uploads/t1/123-notes.md"]')).toBeTruthy(),
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Remove notes.md" }));
+    fireEvent.click(screen.getByRole("button", { name: "移除 notes.md" }));
     expect(onRemoveStagedFile).toHaveBeenCalledWith("/tmp/codex-web/uploads/t1/123-notes.md");
     expect(screen.queryByText("notes.md")).toBeNull();
   });
@@ -165,7 +165,7 @@ describe("ChatComposer", () => {
     fireEvent.dragEnter(dropTarget, {
       dataTransfer: { types: ["Files"], files: [jsonFile] },
     });
-    expect(screen.getByText("Drop files or images to attach")).toBeTruthy();
+    expect(screen.getByText("松开以添加文件或图片附件")).toBeTruthy();
 
     fireEvent.drop(dropTarget, {
       dataTransfer: { types: ["Files"], files: [jsonFile] },
@@ -177,7 +177,7 @@ describe("ChatComposer", () => {
     const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
     fireEvent.change(fileInput, { target: { files: [hugeFile] } });
 
-    await waitFor(() => expect(screen.getByText(/exceeds the 20.0 MB limit/i)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/超过 20.0 MB 大小限制/)).toBeTruthy());
   });
 
   it("injects quoted text into composer via draftInsert prop", async () => {
@@ -200,7 +200,7 @@ describe("ChatComposer", () => {
     const textarea = screen.getByRole("textbox");
 
     fireEvent.change(textarea, { target: { value: "Run tests next" } });
-    fireEvent.click(screen.getByRole("button", { name: /Queue/i }));
+    fireEvent.click(screen.getByRole("button", { name: /排队/ }));
 
     expect(onQueue).toHaveBeenCalledWith(
       [{ type: "text", text: "Run tests next", text_elements: [] }],
@@ -214,7 +214,7 @@ describe("ChatComposer", () => {
     const textarea = screen.getByRole("textbox");
 
     fireEvent.change(textarea, { target: { value: "!git status" } });
-    expect(screen.getByText(/Unsandboxed Shell/i)).toBeTruthy();
+    expect(screen.getByText(/无沙箱 Shell/i)).toBeTruthy();
 
     fireEvent.keyDown(textarea, { key: "Enter" });
     expect(onRunShellCommand).toHaveBeenCalledWith("git status");

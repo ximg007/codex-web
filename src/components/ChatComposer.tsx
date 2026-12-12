@@ -68,16 +68,16 @@ export interface SlashCommandDef {
 }
 
 export const SLASH_COMMANDS: SlashCommandDef[] = [
-  { id: "new", label: "/new", description: "Start a fresh session" },
-  { id: "review", label: "/review", description: "Review uncommitted git changes" },
-  { id: "compact", label: "/compact", description: "Compact thread context window" },
-  { id: "fork", label: "/fork", description: "Fork current thread into a new branch" },
-  { id: "goal", label: "/goal", description: "Pin or edit thread objective & token budget" },
-  { id: "find", label: "/find", description: "Search messages & commands in this thread" },
-  { id: "diff", label: "/diff", description: "Open diff tab in inspector" },
-  { id: "inspector", label: "/inspector", description: "Toggle right inspector drawer" },
-  { id: "export", label: "/export", description: "Export conversation as Markdown" },
-  { id: "tools", label: "/tools", description: "Open Tools, Skills & MCP console" },
+  { id: "new", label: "/new", description: "开启全新会话" },
+  { id: "review", label: "/review", description: "审查未提交的 Git 变更" },
+  { id: "compact", label: "/compact", description: "压缩当前上下文窗口" },
+  { id: "fork", label: "/fork", description: "从当前会话创建新分支" },
+  { id: "goal", label: "/goal", description: "固定或编辑会话目标与 Token 预算" },
+  { id: "find", label: "/find", description: "搜索当前会话中的消息与命令" },
+  { id: "diff", label: "/diff", description: "在检查器中打开差异标签页" },
+  { id: "inspector", label: "/inspector", description: "展开或收起右侧检查器" },
+  { id: "export", label: "/export", description: "导出对话为 Markdown 文件" },
+  { id: "tools", label: "/tools", description: "打开工具、技能与 MCP 控制台" },
 ];
 
 export type ComposerAttachment = StagedAttachment;
@@ -410,7 +410,7 @@ export function ChatComposer({
               {
                 id: tempId,
                 kind: "image",
-                label: file.name || "image",
+                label: file.name || "图片",
                 sizeBytes: file.size,
                 previewUrl: dataUrl,
                 input: { type: "image", url: dataUrl },
@@ -423,7 +423,7 @@ export function ChatComposer({
         }
 
         if (!onUploadFile) {
-          setUploadError(`Cannot upload "${file.name}": file staging is unavailable.`);
+          setUploadError(`无法上传“${file.name}”：文件暂存服务不可用。`);
           continue;
         }
 
@@ -464,7 +464,7 @@ export function ChatComposer({
           removedIdsRef.current.delete(tempId);
           setAttachments((prev) => prev.filter((entry) => entry.id !== tempId));
           setUploadError(
-            `Failed to attach "${file.name}": ${err instanceof Error ? err.message : String(err)}`,
+            `添加附件“${file.name}”失败：${err instanceof Error ? err.message : String(err)}`,
           );
         }
       }
@@ -729,10 +729,10 @@ export function ChatComposer({
             role="listbox"
             aria-label={
               trigger.kind === "slash"
-                ? "Slash commands"
+                ? "斜杠命令"
                 : trigger.kind === "skill"
-                  ? "Skills"
-                  : "Workspace files"
+                  ? "技能"
+                  : "工作区文件"
             }
             className="absolute bottom-full left-0 right-0 z-30 mb-2 max-h-60 overflow-y-auto rounded-lg border border-border-default bg-bg-surface p-1 shadow-xl slide-up"
           >
@@ -742,10 +742,10 @@ export function ChatComposer({
                 {trigger.kind === "skill" && <Sparkles className="h-3 w-3 text-accent" />}
                 {trigger.kind === "file" && <FileCode className="h-3 w-3 text-info" />}
                 {trigger.kind === "slash"
-                  ? "Commands"
+                  ? "命令"
                   : trigger.kind === "skill"
-                    ? "Skills"
-                    : "Files"}
+                    ? "技能"
+                    : "文件"}
               </span>
               {searchingFiles && <Loader2 className="h-3 w-3 animate-spin text-accent" />}
             </div>
@@ -841,7 +841,7 @@ export function ChatComposer({
                     }
                   }}
                   autoFocus
-                  aria-label="Working directory"
+                  aria-label="工作目录"
                   className="w-48 bg-bg-base px-1 font-mono text-[11px] text-text-primary focus:outline-none"
                 />
                 <button
@@ -851,7 +851,7 @@ export function ChatComposer({
                     commitCwd();
                   }}
                   className="text-accent"
-                  aria-label="Apply working directory"
+                  aria-label="应用工作目录"
                 >
                   <Check className="h-3 w-3" />
                 </button>
@@ -862,9 +862,9 @@ export function ChatComposer({
                 onClick={() => !turnActive && setEditingCwd(true)}
                 disabled={turnActive}
                 className="max-w-[200px] truncate font-mono text-[11px] hover:text-text-primary disabled:opacity-60"
-                title={cwd || "Set working directory"}
+                title={cwd || "设置工作目录"}
               >
-                {cwd || "default cwd"}
+                {cwd || "默认工作目录"}
               </button>
             )}
           </div>
@@ -872,7 +872,7 @@ export function ChatComposer({
           <label className="flex items-center gap-1 rounded border border-border-subtle bg-bg-surface px-2 py-0.5 text-text-secondary">
             <Shield className="h-3 w-3 shrink-0 text-accent" />
             <select
-              aria-label="Approval policy"
+              aria-label="审批策略"
               value={approvalPolicy}
               onChange={(e) => onApprovalPolicyChange(e.target.value as SimpleApprovalPolicy)}
               disabled={turnActive}
@@ -889,7 +889,7 @@ export function ChatComposer({
           <label className="flex items-center gap-1 rounded border border-border-subtle bg-bg-surface px-2 py-0.5 text-text-secondary">
             <Lock className="h-3 w-3 shrink-0 text-info" />
             <select
-              aria-label="Sandbox mode"
+              aria-label="沙箱模式"
               value={sandboxMode}
               onChange={(e) => onSandboxModeChange(e.target.value as SandboxMode)}
               disabled={turnActive}
@@ -922,17 +922,17 @@ export function ChatComposer({
             <div className="mb-2 flex items-center gap-1.5 rounded border border-warning/40 bg-warning/10 px-2 py-1 text-[11px] text-warning">
               <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
               <span className="font-mono font-semibold uppercase tracking-wide">
-                Unsandboxed Shell
+                无沙箱 Shell
               </span>
               <span className="truncate text-warning/80">
-                Runs directly in host shell via thread/shellCommand (bypasses sandbox)
+                通过 thread/shellCommand 直接在宿主机执行（绕过沙箱）
               </span>
             </div>
           )}
           {isDragging && (
             <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center gap-2 rounded-lg bg-bg-surface/90 text-xs font-medium text-accent">
               <Upload className="h-4 w-4" />
-              <span>Drop files or images to attach</span>
+              <span>松开以添加文件或图片附件</span>
             </div>
           )}
           {attachments.length > 0 && (
@@ -968,7 +968,7 @@ export function ChatComposer({
                     type="button"
                     onClick={() => removeAttachment(att.id)}
                     className="rounded p-0.5 text-text-tertiary hover:text-text-primary"
-                    aria-label={`Remove ${att.label}`}
+                    aria-label={`移除 ${att.label}`}
                   >
                     <X className="h-3 w-3" />
                   </button>
@@ -994,8 +994,8 @@ export function ChatComposer({
               onClick={() => fileInputRef.current?.click()}
               disabled={disabled}
               className="mb-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-text-tertiary hover:bg-bg-elevated hover:text-text-primary disabled:opacity-40 transition-colors"
-              title="Attach files or images (drag & drop, or paste)"
-              aria-label="Attach files or images"
+              title="添加文件或图片（支持拖拽或粘贴）"
+              aria-label="添加文件或图片"
             >
               <Paperclip className="h-4 w-4" />
             </button>
@@ -1014,8 +1014,8 @@ export function ChatComposer({
               disabled={disabled}
               placeholder={
                 turnActive
-                  ? "Steer Codex mid-turn (Enter to inject guidance)..."
-                  : "Ask Codex... (/ commands, @ files, $ skills, drop or paste files)"
+                  ? "在执行中途引导 Codex（按 Enter 注入指令）..."
+                  : "向 Codex 提问...（/ 命令、@ 文件、$ 技能，支持拖拽或粘贴文件）"
               }
               rows={1}
               className="min-h-[24px] max-h-40 flex-1 resize-none bg-transparent text-sm text-text-primary placeholder:text-text-tertiary focus:outline-none disabled:opacity-50"
@@ -1034,9 +1034,9 @@ export function ChatComposer({
                     type="button"
                     onClick={handleQueue}
                     className="flex items-center gap-1 rounded-md border border-border-default bg-bg-elevated px-2.5 py-1.5 text-xs text-text-secondary hover:text-text-primary"
-                    title="Queue to run after current turn completes (Ctrl/Cmd+Enter)"
+                    title="加入队列，当前轮次完成后自动执行（Ctrl/Cmd+Enter）"
                   >
-                    <ListPlus className="h-3 w-3" /> Queue
+                    <ListPlus className="h-3 w-3" /> 排队
                   </button>
                 )}
                 {canSubmit && activeTurnId && (
@@ -1044,9 +1044,9 @@ export function ChatComposer({
                     type="button"
                     onClick={handleSubmit}
                     className="flex items-center gap-1 rounded-md bg-accent/20 px-2.5 py-1.5 text-xs text-accent hover:bg-accent/30"
-                    title="Steer active turn"
+                    title="引导当前执行中的轮次"
                   >
-                    <CornerDownRight className="h-3 w-3" /> Steer
+                    <CornerDownRight className="h-3 w-3" /> 引导
                   </button>
                 )}
                 <button
@@ -1055,7 +1055,7 @@ export function ChatComposer({
                   disabled={!activeTurnId}
                   className="flex items-center gap-1.5 rounded-md bg-danger/20 px-3 py-1.5 text-xs text-danger hover:bg-danger/30 disabled:opacity-40"
                 >
-                  <Square className="h-3 w-3" /> Stop
+                  <Square className="h-3 w-3" /> 停止
                 </button>
               </div>
             ) : isShellMode ? (
@@ -1064,9 +1064,9 @@ export function ChatComposer({
                 onClick={handleSubmit}
                 disabled={!canSubmit}
                 className="flex shrink-0 items-center gap-1.5 rounded-md bg-warning/20 px-3 py-1.5 text-xs font-medium text-warning hover:bg-warning/30 disabled:opacity-40"
-                title="Run unsandboxed shell command"
+                title="执行无沙箱 Shell 命令"
               >
-                <Terminal className="h-3 w-3" /> Run !
+                <Terminal className="h-3 w-3" /> 执行 !
               </button>
             ) : (
               <button
@@ -1075,7 +1075,7 @@ export function ChatComposer({
                 disabled={!canSubmit}
                 className="flex shrink-0 items-center gap-1.5 rounded-md bg-accent/20 px-3 py-1.5 text-xs text-accent hover:bg-accent/30 disabled:opacity-40"
               >
-                <Send className="h-3 w-3" /> Send
+                <Send className="h-3 w-3" /> 发送
               </button>
             )}
           </div>
@@ -1089,13 +1089,13 @@ export function ChatComposer({
         )}
         <p className="mt-1.5 px-1 text-xs text-text-tertiary">
           {turnActive ? (
-            <>Enter to steer, ⌘/Ctrl+Enter to queue</>
+            <>Enter 引导执行，⌘/Ctrl+Enter 加入队列</>
           ) : (
             <>
-              Enter to send, Shift+Enter newline &middot; <code className="font-mono">/</code> commands &middot; <code className="font-mono">@</code> files &middot; <code className="font-mono">$</code> skills &middot; <code className="font-mono">!cmd</code> shell
+              Enter 发送，Shift+Enter 换行 &middot; <code className="font-mono">/</code> 命令 &middot; <code className="font-mono">@</code> 文件 &middot; <code className="font-mono">$</code> 技能 &middot; <code className="font-mono">!cmd</code> Shell
             </>
           )}{" "}
-          &middot; Right-click for actions &middot; Drop/paste files
+          &middot; 右键更多操作 &middot; 支持拖拽/粘贴文件
         </p>
       </div>
     </div>

@@ -184,8 +184,8 @@ export function McpElicitationCard({
   onRespond: (req: PendingServerRequest, result: McpServerElicitationRequestResponse) => void;
 }) {
   const params = (request.params ?? {}) as Partial<McpServerElicitationRequestParams>;
-  const serverName = params.serverName || "MCP server";
-  const message = params.message || "Additional input requested";
+  const serverName = params.serverName || "MCP 服务";
+  const message = params.message || "需要补充输入信息";
   const mode = params.mode;
 
   const fields = useMemo(
@@ -218,7 +218,7 @@ export function McpElicitationCard({
         <div className="flex items-center gap-2">
           <Plug className="h-4 w-4 text-info" />
           <span className="text-sm font-medium text-text-primary">
-            MCP request · {serverName}
+            MCP 请求 · {serverName}
           </span>
         </div>
         <p className="text-xs text-text-secondary">{message}</p>
@@ -239,21 +239,21 @@ export function McpElicitationCard({
             onClick={() => onRespond(request, { action: "accept", content: {}, _meta: null })}
             className="rounded-md bg-success/20 px-3 py-1.5 text-xs font-medium text-success hover:bg-success/30"
           >
-            Continue
+            继续
           </button>
           <button
             type="button"
             onClick={() => sendAction("decline")}
             className="rounded-md bg-danger/20 px-3 py-1.5 text-xs font-medium text-danger hover:bg-danger/30"
           >
-            Decline
+            拒绝
           </button>
           <button
             type="button"
             onClick={() => sendAction("cancel")}
             className="rounded-md bg-bg-elevated px-3 py-1.5 text-xs text-text-secondary hover:text-text-primary"
           >
-            Cancel
+            取消
           </button>
         </div>
       </div>
@@ -273,7 +273,7 @@ export function McpElicitationCard({
       if (field.kind === "multiselect") {
         const arr = Array.isArray(raw) ? raw.map((item) => String(item)) : [];
         if (field.required && arr.length === 0) {
-          setValidationError(`Please select at least one option for "${field.title}".`);
+          setValidationError(`请至少为“${field.title}”选择一项。`);
           return;
         }
         content[field.key] = arr;
@@ -283,14 +283,14 @@ export function McpElicitationCard({
         const str = String(raw ?? "").trim();
         if (!str) {
           if (field.required) {
-            setValidationError(`"${field.title}" is required.`);
+            setValidationError(`“${field.title}”为必填项。`);
             return;
           }
           continue;
         }
         const num = field.kind === "integer" ? Number.parseInt(str, 10) : Number(str);
         if (!Number.isFinite(num)) {
-          setValidationError(`"${field.title}" must be a valid number.`);
+          setValidationError(`“${field.title}”必须是有效的数字。`);
           return;
         }
         content[field.key] = num;
@@ -298,7 +298,7 @@ export function McpElicitationCard({
       }
       const textVal = String(raw ?? "");
       if (field.required && !textVal.trim()) {
-        setValidationError(`"${field.title}" is required.`);
+        setValidationError(`“${field.title}”为必填项。`);
         return;
       }
       if (textVal !== "") {
@@ -318,7 +318,7 @@ export function McpElicitationCard({
       <div className="flex items-center gap-2">
         <Plug className="h-4 w-4 text-info" />
         <span className="text-sm font-medium text-text-primary">
-          MCP input · {serverName}
+          MCP 输入 · {serverName}
         </span>
       </div>
       <p className="text-xs text-text-secondary">{message}</p>
@@ -369,7 +369,7 @@ export function McpElicitationCard({
                   }
                   className="w-full rounded-md border border-border-default bg-bg-base px-2.5 py-1.5 text-xs text-text-primary focus:border-accent/50 focus:outline-none"
                 >
-                  {!field.required && <option value="">— Select —</option>}
+                  {!field.required && <option value="">— 请选择 —</option>}
                   {field.choices.map((choice) => (
                     <option key={choice.value} value={choice.value}>
                       {choice.label}
@@ -449,20 +449,20 @@ export function McpElicitationCard({
           onClick={() => sendAction("cancel")}
           className="rounded-md bg-bg-elevated px-3 py-1.5 text-xs text-text-secondary hover:text-text-primary"
         >
-          Cancel
+          取消
         </button>
         <button
           type="button"
           onClick={() => sendAction("decline")}
           className="rounded-md bg-danger/20 px-3 py-1.5 text-xs font-medium text-danger hover:bg-danger/30"
         >
-          Decline
+          拒绝
         </button>
         <button
           type="submit"
           className="rounded-md bg-accent/20 px-3 py-1.5 text-xs font-medium text-accent hover:bg-accent/30"
         >
-          Submit
+          提交
         </button>
       </div>
     </form>

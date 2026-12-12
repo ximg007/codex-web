@@ -34,11 +34,11 @@ describe("TurnTelemetryStrip & PredictionCapsule", () => {
       />,
     );
 
-    expect(screen.getByText(/Strict Guardian Review/i)).toBeTruthy();
-    expect(screen.getByText(/Hooks: 1/i)).toBeTruthy();
-    expect(screen.getByText(/Guardian: 1/i)).toBeTruthy();
+    expect(screen.getByText(/严格守护审查/)).toBeTruthy();
+    expect(screen.getByText(/钩子：1/)).toBeTruthy();
+    expect(screen.getByText(/守护审查：1/)).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    fireEvent.click(screen.getByRole("button", { name: "详情" }));
     expect(screen.getByText("preToolUse")).toBeTruthy();
     expect(screen.getByText("18ms")).toBeTruthy();
     expect(screen.getByText("npm test")).toBeTruthy();
@@ -59,7 +59,7 @@ describe("TurnTelemetryStrip & PredictionCapsule", () => {
     fireEvent.click(screen.getByRole("button", { name: /Run vitest and build/i }));
     expect(onAccept).toHaveBeenCalledWith("Run vitest and build");
 
-    fireEvent.click(screen.getByRole("button", { name: "Dismiss prediction" }));
+    fireEvent.click(screen.getByRole("button", { name: "关闭建议" }));
     expect(onDismiss).toHaveBeenCalledTimes(1);
   });
 
@@ -79,12 +79,12 @@ describe("TurnTelemetryStrip & PredictionCapsule", () => {
       />,
     );
 
-    expect(screen.getByRole("alert", { name: "Context window overflow" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: /Compact & recover/i }));
+    expect(screen.getByRole("alert", { name: "上下文窗口溢出" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /压缩并恢复/ }));
     expect(onCompact).toHaveBeenCalledTimes(1);
-    fireEvent.click(screen.getByRole("button", { name: /Fork/i }));
+    fireEvent.click(screen.getByRole("button", { name: /创建分支/ }));
     expect(onFork).toHaveBeenCalledTimes(1);
-    fireEvent.click(screen.getByRole("button", { name: "Dismiss context overflow notice" }));
+    fireEvent.click(screen.getByRole("button", { name: "关闭上下文溢出提示" }));
     expect(onDismiss).toHaveBeenCalledTimes(1);
   });
 });

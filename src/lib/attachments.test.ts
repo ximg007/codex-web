@@ -46,7 +46,7 @@ describe("attachments helpers", () => {
     expect(validateAttachmentFile(okFile)).toBeNull();
 
     const hugeFile = { name: "huge.bin", size: MAX_ATTACHMENT_BYTES + 1 } as File;
-    expect(validateAttachmentFile(hugeFile)).toContain("exceeds");
+    expect(validateAttachmentFile(hugeFile)).toContain("超过");
   });
 
   it("formats file sizes and markdown quotes", () => {

@@ -6,12 +6,38 @@ import {
   beginThreadLoad,
   hydrateThread,
   reconcileHydratedThread,
-  setEarlierTurnsCursor,
   setThreadGoalState,
   type ThreadViewState,
 } from "@/lib/thread-reducer";
 import type { Thread } from "@/lib/types";
 import type { ThreadModel } from "@/hooks/useThreadModel";
+
+const INITIAL_TURNS_PAGE_SIZE = 20;
+
+async function hydrateThreadTurnsPage(
+  client: CodexClient,
+  thread: Thread,
+  turnsBackwardsCursor?: string | null,
+): Promise<{ thread: Thread; earlierTurnsCursor: string | null }> {
+  try {
+    const resp = await client.listThreadTurns(thread.id, {
+      cursor: turnsBackwardsCursor ?? null,
+      limit: INITIAL_TURNS_PAGE_SIZE,
+      sortDirection: "desc",
+      itemsView: "full",
+    });
+    const chronologicalTurns = [...(resp?.data ?? [])].reverse();
+    return {
+      thread:
+        chronologicalTurns.length > 0
+          ? { ...thread, turns: chronologicalTurns }
+          : thread,
+      earlierTurnsCursor: resp?.nextCursor ?? null,
+    };
+  } catch {
+    return { thread, earlierTurnsCursor: null };
+  }
+}
 
 export function useThreadLifecycle({
   client,
@@ -106,10 +132,17 @@ export function useThreadLifecycle({
           try {
             const resumed = await client.resumeThread(resumeThreadId);
             if (cancelled) return;
+            const hydrated = await hydrateThreadTurnsPage(
+              client,
+              resumed.thread,
+              resumed.turnsBackwardsCursor,
+            );
+            if (cancelled) return;
             loadedThreadIdRef.current = resumed.thread.id;
             setState((prev) =>
               hydrateThread(prev, nextGen, {
-                thread: resumed.thread,
+                thread: hydrated.thread,
+                earlierTurnsCursor: hydrated.earlierTurnsCursor,
                 model: resumed.model,
                 modelProvider: resumed.modelProvider,
                 reasoningEffort: resumed.reasoningEffort,
@@ -120,21 +153,35 @@ export function useThreadLifecycle({
             );
             onSyncThreadUrlRef.current?.(resumed.thread.id);
           } catch {
-            const readResp = await client.readThread(resumeThreadId);
+            const readResp = await client.readThread(resumeThreadId, false);
+            if (cancelled) return;
+            const hydrated = await hydrateThreadTurnsPage(client, readResp.thread);
             if (cancelled) return;
             loadedThreadIdRef.current = readResp.thread.id;
             setReadOnlyMode(true);
-            setState((prev) => hydrateThread(prev, nextGen, { thread: readResp.thread }));
+            setState((prev) =>
+              hydrateThread(prev, nextGen, {
+                thread: hydrated.thread,
+                earlierTurnsCursor: hydrated.earlierTurnsCursor,
+              }),
+            );
             onSyncThreadUrlRef.current?.(readResp.thread.id);
           }
         } else if (targetThreadId && !forceNewChat) {
           try {
             const resumed = await client.resumeThread(targetThreadId);
             if (cancelled) return;
+            const hydrated = await hydrateThreadTurnsPage(
+              client,
+              resumed.thread,
+              resumed.turnsBackwardsCursor,
+            );
+            if (cancelled) return;
             loadedThreadIdRef.current = resumed.thread.id;
             setState((prev) =>
               hydrateThread(prev, nextGen, {
-                thread: resumed.thread,
+                thread: hydrated.thread,
+                earlierTurnsCursor: hydrated.earlierTurnsCursor,
                 model: resumed.model,
                 modelProvider: resumed.modelProvider,
                 reasoningEffort: resumed.reasoningEffort,
@@ -231,18 +278,6 @@ export function useThreadLifecycle({
         }
       })
       .catch(() => {});
-    client
-      .listThreadTurns(tid, {
-        limit: 20,
-        sortDirection: "desc",
-        itemsView: "summary",
-      })
-      .then((resp) => {
-        if (!cancelled && resp?.nextCursor) {
-          setState((prev) => setEarlierTurnsCursor(prev, resp.nextCursor));
-        }
-      })
-      .catch(() => {});
     return () => {
       cancelled = true;
     };
@@ -256,17 +291,25 @@ export function useThreadLifecycle({
     const tid = state.threadId;
     client
       .resumeThread(tid)
-      .then((resp) => {
-        if (!cancelled && resp?.thread) {
-          setState((prev) => reconcileHydratedThread(prev, resp.thread));
+      .then(async (resp) => {
+        if (cancelled || !resp?.thread) return;
+        const hydrated = await hydrateThreadTurnsPage(
+          client,
+          resp.thread,
+          resp.turnsBackwardsCursor,
+        );
+        if (!cancelled) {
+          setState((prev) => reconcileHydratedThread(prev, hydrated.thread));
         }
       })
       .catch(() =>
         client
-          .readThread(tid)
-          .then((resp) => {
-            if (!cancelled && resp?.thread) {
-              setState((prev) => reconcileHydratedThread(prev, resp.thread));
+          .readThread(tid, false)
+          .then(async (resp) => {
+            if (cancelled || !resp?.thread) return;
+            const hydrated = await hydrateThreadTurnsPage(client, resp.thread);
+            if (!cancelled) {
+              setState((prev) => reconcileHydratedThread(prev, hydrated.thread));
             }
           })
           .catch(() => {}),

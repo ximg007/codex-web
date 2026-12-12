@@ -43,12 +43,12 @@ function CodeBlock({ className, children }: { className?: string; children: Reac
           {copied ? (
             <>
               <Check className="h-3 w-3 text-success" />
-              <span className="text-success">Copied</span>
+              <span className="text-success">已复制</span>
             </>
           ) : (
             <>
               <Copy className="h-3 w-3" />
-              <span>Copy</span>
+              <span>复制</span>
             </>
           )}
         </button>

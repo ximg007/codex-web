@@ -37,7 +37,7 @@ describe("models registry", () => {
 
   it("returns provider label", () => {
     expect(getProviderLabel("openai")).toBe("OpenAI");
-    expect(getProviderLabel("custom")).toBe("Custom");
+    expect(getProviderLabel("custom")).toBe("自定义");
     expect(getProviderLabel("unknown")).toBe("unknown");
   });
 });

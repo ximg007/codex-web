@@ -49,12 +49,12 @@ describe("ReasoningItem", () => {
 
   it("renders 'Reasoning' button", () => {
     render(<ReasoningItem summary={["Step 1", "Step 2"]} />);
-    expect(screen.getByText("Reasoning")).toBeDefined();
+    expect(screen.getByText("推理过程")).toBeDefined();
   });
 
   it("shows summary items when expanded", () => {
     render(<ReasoningItem summary={["Step 1", "Step 2"]} />);
-    const button = screen.getByText("Reasoning");
+    const button = screen.getByText("推理过程");
     fireEvent.click(button);
     expect(screen.getByText("Step 1")).toBeDefined();
     expect(screen.getByText("Step 2")).toBeDefined();
@@ -68,7 +68,7 @@ describe("ReasoningItem", () => {
         streaming={true}
       />,
     );
-    expect(screen.getByText("Thinking...")).toBeDefined();
+    expect(screen.getByText("思考中...")).toBeDefined();
     expect(screen.getByText("Inspecting protocol")).toBeDefined();
     expect(screen.getByText("trace line")).toBeDefined();
   });
@@ -92,8 +92,8 @@ describe("FileChangeItem", () => {
         status="applied"
       />,
     );
-    expect(screen.getByText("2 files changed")).toBeDefined();
-    expect(screen.getByText("(applied)")).toBeDefined();
+    expect(screen.getByText("2 个文件变更")).toBeDefined();
+    expect(screen.getByText("(已应用)")).toBeDefined();
   });
 
   it("shows singular 'file' for one change", () => {
@@ -103,7 +103,7 @@ describe("FileChangeItem", () => {
         status="applied"
       />,
     );
-    expect(screen.getByText("1 file changed")).toBeDefined();
+    expect(screen.getByText("1 个文件变更")).toBeDefined();
   });
 
   it("shows file paths when expanded", () => {
@@ -120,11 +120,11 @@ describe("FileChangeItem", () => {
         status="applied"
       />,
     );
-    const button = screen.getByText("2 files changed");
+    const button = screen.getByText("2 个文件变更");
     fireEvent.click(button);
     expect(screen.getByText("src/index.ts")).toBeDefined();
     expect(screen.getByText("src/utils.ts")).toBeDefined();
-    const diffButtons = screen.getAllByText("Diff");
+    const diffButtons = screen.getAllByText("差异");
     fireEvent.click(diffButtons[0]);
     expect(screen.getByText("+const a = 2;")).toBeDefined();
   });
@@ -143,14 +143,14 @@ describe("ApprovalCard", () => {
 
   it("renders approval title and detail", () => {
     render(<ApprovalCard approval={mockApproval} onResolve={mockOnResolve} />);
-    expect(screen.getByText("Command execution approval")).toBeDefined();
+    expect(screen.getByText("命令执行审批")).toBeDefined();
     expect(screen.getByText("echo hello")).toBeDefined();
   });
 
   it("renders v2 Accept and Decline buttons", () => {
     render(<ApprovalCard approval={mockApproval} onResolve={mockOnResolve} />);
-    expect(screen.getByText("Accept")).toBeDefined();
-    expect(screen.getByText("Decline")).toBeDefined();
+    expect(screen.getByText("允许")).toBeDefined();
+    expect(screen.getByText("拒绝")).toBeDefined();
   });
 
   it("renders generic title for unknown methods", () => {
@@ -160,7 +160,7 @@ describe("ApprovalCard", () => {
         onResolve={mockOnResolve}
       />,
     );
-    expect(screen.getByText("Approval needed")).toBeDefined();
+    expect(screen.getByText("需要审批")).toBeDefined();
   });
 });
 
@@ -182,25 +182,25 @@ describe("ServerRequestCard v2 protocol payloads", () => {
       />,
     );
 
-    fireEvent.click(screen.getByText("Accept"));
+    fireEvent.click(screen.getByText("允许"));
     expect(onRespond).toHaveBeenLastCalledWith(
       expect.objectContaining({ requestId: 101 }),
       { decision: "accept" },
     );
 
-    fireEvent.click(screen.getByText("Accept for session"));
+    fireEvent.click(screen.getByText("本次会话允许"));
     expect(onRespond).toHaveBeenLastCalledWith(
       expect.objectContaining({ requestId: 101 }),
       { decision: "acceptForSession" },
     );
 
-    fireEvent.click(screen.getByText("Always allow rule"));
+    fireEvent.click(screen.getByText("始终允许此规则"));
     expect(onRespond).toHaveBeenLastCalledWith(
       expect.objectContaining({ requestId: 101 }),
       { decision: { acceptWithExecpolicyAmendment: { execpolicy_amendment: ["npm", "test"] } } },
     );
 
-    fireEvent.click(screen.getByText("Decline"));
+    fireEvent.click(screen.getByText("拒绝"));
     expect(onRespond).toHaveBeenLastCalledWith(
       expect.objectContaining({ requestId: 101 }),
       { decision: "decline" },
@@ -240,7 +240,7 @@ describe("ServerRequestCard v2 protocol payloads", () => {
     );
 
     fireEvent.click(screen.getByText("Option C"));
-    fireEvent.click(screen.getByText("Submit response"));
+    fireEvent.click(screen.getByText("提交回复"));
     expect(onRespond).toHaveBeenCalledWith(
       expect.objectContaining({ requestId: 202 }),
       { answers: { q1: { answers: ["Option C"] } } },
@@ -276,6 +276,6 @@ describe("Zero silent drop items", () => {
     );
     expect(screen.getByText("github/search_code")).toBeDefined();
     expect(screen.getByText("openclaw ui")).toBeDefined();
-    expect(screen.getByText("Context compacted")).toBeDefined();
+    expect(screen.getByText("上下文已压缩")).toBeDefined();
   });
 });

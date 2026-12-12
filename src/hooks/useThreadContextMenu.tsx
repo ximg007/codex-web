@@ -70,14 +70,14 @@ export function useThreadContextMenu({
       e.stopPropagation();
 
       const selectedText = window.getSelection()?.toString().trim() ?? "";
-      const roleLabel = options.role === "user" ? "User" : "Assistant";
+      const roleLabel = options.role === "user" ? "用户" : "助手";
       const items: ContextMenuItem[] = [];
 
       if (selectedText) {
         items.push(
           {
             id: "copy-selection",
-            label: "Copy selected text",
+            label: "复制选中文本",
             icon: <Copy className="h-3.5 w-3.5" />,
             onSelect: () => {
               navigator.clipboard?.writeText(selectedText).catch(() => {});
@@ -85,7 +85,7 @@ export function useThreadContextMenu({
           },
           {
             id: "quote-selection",
-            label: "Quote selection",
+            label: "引用选中内容",
             icon: <Quote className="h-3.5 w-3.5" />,
             disabled: readOnlyMode,
             onSelect: () => insertIntoComposer(formatQuoteMarkdown(selectedText)),
@@ -96,7 +96,7 @@ export function useThreadContextMenu({
       items.push(
         {
           id: "copy-message",
-          label: "Copy message",
+          label: "复制消息",
           icon: <Copy className="h-3.5 w-3.5" />,
           dividerBefore: selectedText.length > 0,
           disabled: !options.text,
@@ -106,7 +106,7 @@ export function useThreadContextMenu({
         },
         {
           id: "copy-markdown",
-          label: "Copy as Markdown",
+          label: "复制为 Markdown",
           icon: <Clipboard className="h-3.5 w-3.5" />,
           disabled: !options.text,
           onSelect: () => {
@@ -115,7 +115,7 @@ export function useThreadContextMenu({
         },
         {
           id: "quote-message",
-          label: "Quote into composer",
+          label: "引用到输入框",
           icon: <Quote className="h-3.5 w-3.5" />,
           disabled: !options.text || readOnlyMode,
           onSelect: () => insertIntoComposer(formatQuoteMarkdown(options.text)),
@@ -125,7 +125,7 @@ export function useThreadContextMenu({
       if (options.role === "user" && !options.streaming) {
         items.push({
           id: "edit-reuse",
-          label: "Reuse in composer",
+          label: "重新编辑此消息",
           icon: <Pencil className="h-3.5 w-3.5" />,
           dividerBefore: true,
           disabled: !options.text || readOnlyMode,
@@ -135,7 +135,7 @@ export function useThreadContextMenu({
           const turnId = options.itemTurnId;
           items.push({
             id: "revert-before",
-            label: "Revert before this turn",
+            label: "回退到此轮次之前",
             icon: <RotateCcw className="h-3.5 w-3.5" />,
             danger: true,
             disabled: turnActive || readOnlyMode,
@@ -150,7 +150,7 @@ export function useThreadContextMenu({
         const turnId = options.itemTurnId;
         items.push({
           id: "fork-here",
-          label: "Branch from this turn",
+          label: "从此轮次创建分支",
           icon: <GitFork className="h-3.5 w-3.5" />,
           dividerBefore: true,
           disabled: turnActive || forking,
@@ -163,14 +163,14 @@ export function useThreadContextMenu({
       items.push(
         {
           id: "toggle-inspector",
-          label: inspectorOpen ? "Close Inspector" : "Open Inspector",
+          label: inspectorOpen ? "关闭检查器" : "打开检查器",
           icon: <PanelRight className="h-3.5 w-3.5" />,
           dividerBefore: true,
           onSelect: onToggleInspector,
         },
         {
           id: "export-md",
-          label: "Export Markdown",
+          label: "导出 Markdown",
           icon: <Download className="h-3.5 w-3.5" />,
           disabled: itemCount === 0,
           onSelect: onExportMarkdown,
@@ -202,21 +202,21 @@ export function useThreadContextMenu({
       const items: ContextMenuItem[] = [
         {
           id: "canvas-new-chat",
-          label: "New chat",
+          label: "新建对话",
           icon: <Plus className="h-3.5 w-3.5" />,
           shortcut: "⇧⌘N",
           onSelect: onNewChat,
         },
         {
           id: "canvas-attach",
-          label: "Attach file or image...",
+          label: "添加文件或图片...",
           icon: <Paperclip className="h-3.5 w-3.5" />,
           disabled: readOnlyMode,
           onSelect: onTriggerAttach,
         },
         {
           id: "canvas-compact",
-          label: "Compact context",
+          label: "压缩上下文",
           icon: <Minimize2 className="h-3.5 w-3.5" />,
           dividerBefore: true,
           disabled: compacting || turnActive || itemCount === 0,
@@ -226,7 +226,7 @@ export function useThreadContextMenu({
         },
         {
           id: "canvas-inspector",
-          label: inspectorOpen ? "Close Inspector" : "Open Inspector",
+          label: inspectorOpen ? "关闭检查器" : "打开检查器",
           icon: <PanelRight className="h-3.5 w-3.5" />,
           onSelect: onToggleInspector,
         },
@@ -234,14 +234,14 @@ export function useThreadContextMenu({
       if (hasTurnDiff) {
         items.push({
           id: "canvas-diff",
-          label: showTurnDiff ? "Hide Turn Diff" : "Show Turn Diff",
+          label: showTurnDiff ? "隐藏本轮差异" : "显示本轮差异",
           icon: <FileDiff className="h-3.5 w-3.5" />,
           onSelect: onToggleTurnDiff,
         });
       }
       items.push({
         id: "canvas-export",
-        label: "Export Markdown",
+        label: "导出 Markdown",
         icon: <Download className="h-3.5 w-3.5" />,
         dividerBefore: true,
         disabled: itemCount === 0,

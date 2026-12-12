@@ -267,17 +267,23 @@ describe("CodexClient", () => {
       await connectPromise;
 
       const resumePromise = client.resumeThread("thread-abc");
+      const forkPromise = client.forkThread("thread-abc");
+      const readPromise = client.readThread("thread-abc");
       const steerPromise = client.steerTurn("thread-abc", "turn-1", "pivot now");
       const interruptPromise = client.interruptTurn("thread-abc", "turn-1");
       const modelsPromise = client.listModels();
 
       const sentRequests = mockWs!.send.mock.calls.map((call) => JSON.parse(call[0]));
       const resumeReq = sentRequests.find((entry) => entry.method === "thread/resume");
+      const forkReq = sentRequests.find((entry) => entry.method === "thread/fork");
+      const readReq = sentRequests.find((entry) => entry.method === "thread/read");
       const steerReq = sentRequests.find((entry) => entry.method === "turn/steer");
       const interruptReq = sentRequests.find((entry) => entry.method === "turn/interrupt");
       const modelsReq = sentRequests.find((entry) => entry.method === "model/list");
 
-      expect(resumeReq?.params).toEqual({ threadId: "thread-abc" });
+      expect(resumeReq?.params).toEqual({ threadId: "thread-abc", excludeTurns: true });
+      expect(forkReq?.params).toEqual({ threadId: "thread-abc", lastTurnId: null, excludeTurns: true });
+      expect(readReq?.params).toEqual({ threadId: "thread-abc", includeTurns: false });
       expect(steerReq?.params).toEqual({
         threadId: "thread-abc",
         expectedTurnId: "turn-1",
@@ -287,11 +293,15 @@ describe("CodexClient", () => {
       expect(modelsReq?.params).toEqual({ includeHidden: false });
 
       mockWs!._message(JSON.stringify({ jsonrpc: "2.0", id: resumeReq.id, result: { thread: { id: "thread-abc" } } }));
+      mockWs!._message(JSON.stringify({ jsonrpc: "2.0", id: forkReq.id, result: { thread: { id: "thread-fork" } } }));
+      mockWs!._message(JSON.stringify({ jsonrpc: "2.0", id: readReq.id, result: { thread: { id: "thread-abc" } } }));
       mockWs!._message(JSON.stringify({ jsonrpc: "2.0", id: steerReq.id, result: { turnId: "turn-1" } }));
       mockWs!._message(JSON.stringify({ jsonrpc: "2.0", id: interruptReq.id, result: {} }));
       mockWs!._message(JSON.stringify({ jsonrpc: "2.0", id: modelsReq.id, result: { data: [], nextCursor: null } }));
 
       await expect(resumePromise).resolves.toMatchObject({ thread: { id: "thread-abc" } });
+      await expect(forkPromise).resolves.toMatchObject({ thread: { id: "thread-fork" } });
+      await expect(readPromise).resolves.toMatchObject({ thread: { id: "thread-abc" } });
       await expect(steerPromise).resolves.toEqual({ turnId: "turn-1" });
       await expect(interruptPromise).resolves.toBeUndefined();
       await expect(modelsPromise).resolves.toEqual({ data: [], nextCursor: null });

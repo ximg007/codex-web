@@ -108,7 +108,7 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
 
   useEffect(() => {
     if (navState?.forkedFrom) {
-      setForkBanner(`Forked into new branch from ${navState.forkedFrom.slice(0, 8)}`);
+      setForkBanner(`已从 ${navState.forkedFrom.slice(0, 8)} 创建新分支`);
       const timer = setTimeout(() => setForkBanner(null), 5000);
       return () => clearTimeout(timer);
     }
@@ -345,7 +345,7 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
     async (text: string, inputItems: UserInput[]): Promise<boolean> => {
       if ((!text && inputItems.length === 0) || !state.threadId || readOnlyMode) return false;
       if (connectionState !== "open") {
-        setSendError("Connection lost — waiting to reconnect before sending.");
+        setSendError("连接已断开，正在等待重连后再发送。");
         return false;
       }
 
@@ -362,7 +362,7 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
                 ? `@${part.name}`
                 : part.type === "skill"
                   ? `$${part.name}`
-                  : "[attachment]",
+                  : "[附件]",
             )
             .join(" ");
         touchRecentThread(state.threadId!, {
@@ -420,7 +420,7 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
             }
           }
           setState((prev) => removeOptimisticUserMessage(prev, clientMessageId));
-          setSendError(`Steer failed: ${String(steerErr)}`);
+          setSendError(`引导执行失败：${String(steerErr)}`);
           return false;
         }
       }
@@ -476,7 +476,7 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
       });
       setState((prev) => prependEarlierTurns(prev, resp.data ?? [], resp.nextCursor ?? null));
     } catch (e) {
-      setSendError(`Failed to load earlier turns: ${String(e)}`);
+      setSendError(`加载更早轮次失败：${String(e)}`);
     } finally {
       setLoadingEarlierTurns(false);
     }
@@ -489,7 +489,7 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
       try {
         await client.runThreadShellCommand(state.threadId, command.trim());
       } catch (e) {
-        setSendError(`Shell command failed: ${String(e)}`);
+        setSendError(`Shell 命令执行失败：${String(e)}`);
       }
     },
     [state.threadId, state.turnActive, readOnlyMode, client],
@@ -507,7 +507,7 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
         }
         setEditingGoal(false);
       } catch (e) {
-        setSendError(`Goal save failed: ${String(e)}`);
+        setSendError(`保存目标失败：${String(e)}`);
       } finally {
         setSavingGoal(false);
       }
@@ -523,7 +523,7 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
       setState((prev) => setThreadGoalState(prev, null));
       setEditingGoal(false);
     } catch (e) {
-      setSendError(`Goal clear failed: ${String(e)}`);
+      setSendError(`清除目标失败：${String(e)}`);
     } finally {
       setSavingGoal(false);
     }
@@ -534,7 +534,7 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
     try {
       await client.interruptTurn(state.threadId, state.activeTurnId);
     } catch (e) {
-      setSendError(`Interrupt failed: ${String(e)}`);
+      setSendError(`中断执行失败：${String(e)}`);
     }
   }, [state.threadId, state.activeTurnId, client]);
 
@@ -544,7 +544,7 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
     try {
       await client.compactThread(state.threadId);
     } catch (e) {
-      setSendError(`Compact failed: ${String(e)}`);
+      setSendError(`压缩上下文失败：${String(e)}`);
     } finally {
       setCompacting(false);
     }
@@ -553,8 +553,8 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
   const handleFork = useCallback(async (lastTurnId?: string | null) => {
     if (!state.threadId || forking) return;
     const sourceId = state.threadId;
-    const baseTitle = (state.threadName || "New Chat").replace(/\s*\(Fork\)$/i, "");
-    const forkTitle = `${baseTitle} (Fork)`;
+    const baseTitle = (state.threadName || "新对话").replace(/\s*\((?:Fork|分支)\)$/i, "");
+    const forkTitle = `${baseTitle} (分支)`;
     setForking(true);
     try {
       const resp = await client.forkThread(sourceId, lastTurnId ?? null);
@@ -570,7 +570,7 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
         state: { forkedFrom: sourceId },
       });
     } catch (e) {
-      const message = `Fork failed: ${String(e)}`;
+      const message = `创建分支失败：${String(e)}`;
       setSendError(message);
       setState((prev) => ({
         ...prev,
@@ -589,12 +589,24 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
       if (!state.threadId || state.turnActive) return;
       setSendError(null);
       try {
-        await client.revertThread(state.threadId, turnId);
-        const readResp = await client.readThread(state.threadId);
+        const revertResp = await client.revertThread(state.threadId, turnId);
+        const baseThread = revertResp?.thread ?? (await client.readThread(state.threadId, false)).thread;
+        const turnsResp = await client.listThreadTurns(state.threadId, {
+          cursor: revertResp?.turnsBackwardsCursor ?? null,
+          limit: 20,
+          sortDirection: "desc",
+          itemsView: "full",
+        });
+        const chronologicalTurns = [...(turnsResp.data ?? [])].reverse();
+        const hydratedThread =
+          chronologicalTurns.length > 0
+            ? { ...baseThread, turns: chronologicalTurns }
+            : baseThread;
         const nextGen = generationRef.current;
         setState((prev) =>
           hydrateThread(prev, nextGen, {
-            thread: readResp.thread,
+            thread: hydratedThread,
+            earlierTurnsCursor: turnsResp.nextCursor ?? null,
             model: prev.model,
             modelProvider: prev.modelProvider,
             reasoningEffort: prev.reasoningEffort,
@@ -604,7 +616,7 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
           }),
         );
       } catch (e) {
-        setSendError(`Revert failed: ${String(e)}`);
+        setSendError(`回退失败：${String(e)}`);
       }
     },
     [state.threadId, state.turnActive, client],
@@ -619,7 +631,7 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
         setState((prev) => ({ ...prev, turnActive: true, activeTurnId: resp.turn.id }));
       }
     } catch (e) {
-      setSendError(`Review failed: ${String(e)}`);
+      setSendError(`代码审查启动失败：${String(e)}`);
     }
   }, [state.threadId, state.turnActive, client]);
 
@@ -819,7 +831,7 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
         <div className="flex flex-col items-center gap-3 text-text-secondary">
           <Loader2 className="h-6 w-6 animate-spin text-accent" />
           <span className="text-sm">
-            {isReconnecting ? "Reconnecting..." : "Connecting to Codex app-server..."}
+            {isReconnecting ? "正在重连..." : "正在连接 Codex 服务..."}
           </span>
         </div>
       </div>
@@ -834,16 +846,16 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
             <span className="text-xl text-danger">!</span>
           </div>
           <div>
-            <h2 className="text-sm font-medium text-text-primary">Thread not found</h2>
+            <h2 className="text-sm font-medium text-text-primary">未找到该会话</h2>
             <p className="mt-1 text-xs text-text-tertiary">
-              The session you are looking for does not exist or has been deleted.
+              您访问的会话不存在或已被删除。
             </p>
           </div>
           <button
             onClick={() => navigate("/sessions")}
             className="rounded-md bg-accent/20 px-4 py-2 text-sm text-accent hover:bg-accent/30 transition-colors"
           >
-            Go to sessions
+            返回会话列表
           </button>
         </div>
       </div>
@@ -884,9 +896,9 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
             <button
               onClick={handleNameClick}
               className="truncate text-sm font-medium text-text-primary hover:text-accent transition-colors cursor-text"
-              title="Click to rename session"
+              title="点击重命名会话"
             >
-              {state.threadName || "New Chat"}
+              {state.threadName || "新对话"}
             </button>
           )}
           <span className="shrink-0 font-mono text-[10px] text-text-tertiary">
@@ -895,7 +907,7 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
           {state.turnActive && (
             <span className="flex shrink-0 items-center gap-1.5 text-accent">
               <span className="h-2 w-2 rounded-full bg-accent pulse-dot" />
-              <span className="text-[10px]">working</span>
+              <span className="text-[10px]">执行中</span>
             </span>
           )}
         </div>
@@ -912,7 +924,7 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
                   ? "border-warning/40 bg-warning/10 text-warning hover:bg-warning/20"
                   : "border-border-subtle bg-bg-surface text-text-tertiary hover:text-text-primary",
               )}
-              title={`Context: ${formatCompactNumber(contextRatio.used)} / ${formatCompactNumber(contextRatio.windowSize)} tokens (cached: ${formatCompactNumber(contextRatio.cached)}). Click to compact.`}
+              title={`上下文：${formatCompactNumber(contextRatio.used)} / ${formatCompactNumber(contextRatio.windowSize)} tokens（缓存：${formatCompactNumber(contextRatio.cached)}）。点击压缩。`}
             >
               <Minimize2 className="h-3 w-3" />
               <span>{contextRatio.pct}%</span>
@@ -923,14 +935,14 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
             onClick={() => handleFork()}
             disabled={forking || state.items.length === 0}
             className="hidden sm:flex items-center gap-1 rounded-md border border-border-subtle bg-bg-surface px-2 py-1 text-xs text-text-secondary hover:border-border-default hover:text-text-primary disabled:opacity-40 transition-colors"
-            title="Fork this thread into a new branch"
+            title="从当前会话创建新分支"
           >
             {forking ? (
               <Loader2 className="h-3 w-3 animate-spin text-accent" />
             ) : (
               <GitFork className="h-3 w-3" />
             )}
-            <span className="hidden md:inline">{forking ? "Forking..." : "Fork"}</span>
+            <span className="hidden md:inline">{forking ? "创建中..." : "分支"}</span>
           </button>
           <button
             type="button"
@@ -941,8 +953,8 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
                 ? "border-accent/50 bg-accent/15 text-accent"
                 : "border-border-subtle bg-bg-surface text-text-secondary hover:border-border-default hover:text-text-primary",
             )}
-            title="Search in thread (Shift+Cmd/Ctrl+F)"
-            aria-label="Search in thread"
+            title="在会话中搜索 (Shift+Cmd/Ctrl+F)"
+            aria-label="在会话中搜索"
           >
             <Search className="h-3 w-3" />
           </button>
@@ -955,8 +967,8 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
                 ? "border-accent/50 bg-accent/15 text-accent"
                 : "border-border-subtle bg-bg-surface text-text-secondary hover:border-border-default hover:text-text-primary",
             )}
-            title={state.goal ? `Goal: ${state.goal.objective}` : "Pin thread goal & token budget"}
-            aria-label="Pin thread goal"
+            title={state.goal ? `目标：${state.goal.objective}` : "固定会话目标与 Token 预算"}
+            aria-label="固定会话目标"
           >
             <Target className="h-3 w-3" />
           </button>
@@ -965,7 +977,7 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
             onClick={handleExportMarkdown}
             disabled={state.items.length === 0}
             className="hidden sm:flex items-center gap-1 rounded-md border border-border-subtle bg-bg-surface px-2 py-1 text-xs text-text-secondary hover:border-border-default hover:text-text-primary disabled:opacity-40 transition-colors"
-            title="Export conversation as Markdown"
+            title="导出对话为 Markdown"
           >
             <Download className="h-3 w-3" />
           </button>
@@ -978,7 +990,7 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
                 ? "border-accent/50 bg-accent/15 text-accent"
                 : "border-border-subtle bg-bg-surface text-text-secondary hover:border-border-default hover:text-text-primary",
             )}
-            title="Toggle Inspector (context, diff, activity)"
+            title="展开/收起检查器（上下文、差异、活动）"
           >
             <PanelRight className="h-3.5 w-3.5" />
           </button>
@@ -995,12 +1007,12 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
 
       {connectionLost && (
         <div className="flex items-center justify-between border-b border-warning/30 bg-warning/10 px-4 py-2 text-xs text-warning">
-          <span>Connection lost. Reconnecting to Codex app-server...</span>
+          <span>连接已断开，正在重连 Codex 服务...</span>
           <button
             onClick={() => client.connect().catch(() => {})}
             className="rounded bg-warning/20 px-2 py-0.5 text-warning hover:bg-warning/30 transition-colors"
           >
-            Reconnect
+            重新连接
           </button>
         </div>
       )}
@@ -1008,7 +1020,7 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
       {readOnlyMode && (
         <div className="flex items-center gap-2 border-b border-info/30 bg-info/10 px-4 py-2 text-xs text-info">
           <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-          <span>Loaded as read-only snapshot (thread could not be resumed live).</span>
+          <span>已以只读快照方式加载（当前会话无法实时恢复）。</span>
         </div>
       )}
 
@@ -1019,7 +1031,7 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
         >
           <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
           <span>
-            Auth recovery ({state.authRecovery.provider}): {state.authRecovery.message}
+            认证恢复（{state.authRecovery.provider}）：{state.authRecovery.message}
           </span>
         </div>
       )}
@@ -1109,7 +1121,7 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
             type="button"
             onClick={() => setForkBanner(null)}
             className="shrink-0 rounded p-0.5 hover:bg-bg-elevated"
-            aria-label="Dismiss fork notice"
+            aria-label="关闭分支提示"
           >
             <X className="h-3 w-3" />
           </button>
@@ -1130,12 +1142,12 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
         >
           <span className="min-w-0 truncate">
             {notice.message}
-            {notice.willRetry ? " (retrying...)" : ""}
+            {notice.willRetry ? "（重试中...）" : ""}
           </span>
           <button
             onClick={() => setState((prev) => dismissNotice(prev, notice.id))}
             className="shrink-0 rounded p-0.5 hover:bg-bg-elevated"
-            aria-label="Dismiss notice"
+            aria-label="关闭通知"
           >
             <X className="h-3 w-3" />
           </button>
@@ -1146,7 +1158,7 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
         <div className="shrink-0 border-b border-border-subtle bg-bg-surface/80 px-4 py-3">
           <div className="mx-auto max-w-3xl space-y-2">
             <div className="flex items-center justify-between text-xs">
-              <span className="font-medium text-text-primary">Turn Unified Diff</span>
+              <span className="font-medium text-text-primary">本轮统一差异</span>
               <button
                 onClick={() => setShowTurnDiff(false)}
                 className="text-text-tertiary hover:text-text-primary"
@@ -1172,7 +1184,7 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
         {paneDragging && (
           <div className="pointer-events-none sticky top-2 z-30 mx-auto mb-3 flex max-w-md items-center justify-center gap-2 rounded-lg border border-dashed border-accent bg-bg-surface/95 px-4 py-3 text-xs font-medium text-accent shadow-lg">
             <Upload className="h-4 w-4" />
-            <span>Drop files or images anywhere to attach</span>
+            <span>松开以添加文件或图片附件</span>
           </div>
         )}
         <div className="mx-auto max-w-3xl space-y-2">
@@ -1189,7 +1201,7 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
                 ) : (
                   <History className="h-3 w-3" />
                 )}
-                {loadingEarlierTurns ? "Loading earlier turns..." : "Load earlier turns"}
+                {loadingEarlierTurns ? "正在加载更早轮次..." : "加载更早轮次"}
               </button>
             </div>
           )}
@@ -1198,7 +1210,7 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
               <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-xl bg-accent/10">
                 <Terminal className="h-6 w-6 text-accent" />
               </div>
-              <p className="text-sm text-text-secondary">Start a conversation with Codex</p>
+              <p className="text-sm text-text-secondary">开始与 Codex 对话</p>
               <p className="mt-1 text-xs text-text-tertiary">
                 {state.cwd ? `${state.cwd} · ` : ""}
                 {formatTime(Date.now() / 1000)}
@@ -1257,7 +1269,7 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
             className="sticky bottom-2 left-1/2 -translate-x-1/2 flex items-center gap-1.5 rounded-full border border-border-default bg-bg-elevated px-3 py-1.5 text-xs text-text-secondary hover:text-text-primary shadow-lg transition-all duration-200 slide-up"
           >
             <ArrowDown className="h-3 w-3" />
-            Jump to bottom
+            回到底部
           </button>
         )}
       </div>

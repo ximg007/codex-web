@@ -26,6 +26,17 @@ export interface ThreadNotice {
   willRetry?: boolean;
 }
 
+function appendUniqueNotice(notices: ThreadNotice[], next: ThreadNotice): ThreadNotice[] {
+  if (
+    notices.some(
+      (existing) => existing.severity === next.severity && existing.message === next.message,
+    )
+  ) {
+    return notices;
+  }
+  return [...notices.slice(-4), next];
+}
+
 export interface QueuedPrompt {
   id: string;
   displayText: string;
@@ -157,6 +168,7 @@ export function createInitialThreadState(generation = 0): ThreadViewState {
 
 export interface ThreadHydrationPayload {
   thread: Thread;
+  earlierTurnsCursor?: string | null;
   model?: string | null;
   modelProvider?: string | null;
   reasoningEffort?: string | null;
@@ -206,6 +218,7 @@ export function hydrateThread(
     sandbox: payload.sandbox ?? null,
     items,
     itemTurnIds,
+    earlierTurnsCursor: payload.earlierTurnsCursor ?? null,
     activeTurnId,
     turnActive: activeTurnId !== null,
   };
@@ -922,7 +935,7 @@ export function applyServerNotification(
         {
           id: `compacted-${nowMs}`,
           severity: "info" as const,
-          message: "Context window compacted.",
+          message: "上下文窗口已压缩。",
         },
       ];
       if (alreadyHasCompaction) {
@@ -945,9 +958,9 @@ export function applyServerNotification(
     }
 
     case "model/rerouted": {
-      const fromModel = typeof payload.fromModel === "string" ? payload.fromModel : "previous";
-      const toModel = typeof payload.toModel === "string" ? payload.toModel : "fallback";
-      const reason = typeof payload.reason === "string" ? payload.reason : "routing policy";
+      const fromModel = typeof payload.fromModel === "string" ? payload.fromModel : "原模型";
+      const toModel = typeof payload.toModel === "string" ? payload.toModel : "备用模型";
+      const reason = typeof payload.reason === "string" ? payload.reason : "路由策略";
       return {
         ...state,
         model: typeof payload.toModel === "string" ? payload.toModel : state.model,
@@ -956,7 +969,7 @@ export function applyServerNotification(
           {
             id: `reroute-${nowMs}`,
             severity: "warning",
-            message: `Model rerouted: ${fromModel} -> ${toModel} (${reason})`,
+            message: `模型已切换：${fromModel} -> ${toModel}（${reason}）`,
           },
         ],
       };
@@ -967,7 +980,7 @@ export function applyServerNotification(
       const message =
         typeof payload.message === "string" && payload.message
           ? payload.message
-          : "Refreshing provider credentials...";
+          : "正在刷新提供方凭据...";
       return {
         ...state,
         authRecovery: { provider, message },
@@ -979,7 +992,7 @@ export function applyServerNotification(
       const message =
         typeof payload.message === "string" && payload.message
           ? payload.message
-          : `Credentials recovered for ${provider}.`;
+          : `已恢复 ${provider} 凭据。`;
       return {
         ...state,
         authRecovery: null,
@@ -996,17 +1009,14 @@ export function applyServerNotification(
 
     case "guardianWarning": {
       const message =
-        typeof payload.message === "string" ? payload.message : "Guardian safety warning";
+        typeof payload.message === "string" ? payload.message : "守护安全警告";
       return {
         ...state,
-        notices: [
-          ...state.notices.slice(-4),
-          {
-            id: `guardian-${nowMs}`,
-            severity: "warning",
-            message: `Guardian: ${message}`,
-          },
-        ],
+        notices: appendUniqueNotice(state.notices, {
+          id: `guardian-${nowMs}`,
+          severity: "warning",
+          message: `守护提示：${message}`,
+        }),
       };
     }
 
@@ -1021,14 +1031,11 @@ export function applyServerNotification(
       const details = typeof payload.details === "string" && payload.details ? ` — ${payload.details}` : "";
       return {
         ...state,
-        notices: [
-          ...state.notices.slice(-4),
-          {
-            id: `${method}-${nowMs}`,
-            severity: "warning",
-            message: `${summary}${details}`,
-          },
-        ],
+        notices: appendUniqueNotice(state.notices, {
+          id: `${method}-${nowMs}`,
+          severity: "warning",
+          message: `${summary}${details}`,
+        }),
       };
     }
 
@@ -1091,10 +1098,11 @@ export function applyServerNotification(
           : JSON.stringify(payload);
       return {
         ...state,
-        notices: [
-          ...state.notices.slice(-4),
-          { id: `warn-${nowMs}-${state.notices.length}`, severity: "warning", message },
-        ],
+        notices: appendUniqueNotice(state.notices, {
+          id: `warn-${nowMs}-${state.notices.length}`,
+          severity: "warning",
+          message,
+        }),
       };
     }
 

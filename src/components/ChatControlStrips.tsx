@@ -62,7 +62,7 @@ export function MemoryPressureBanner({
   return (
     <div
       role="status"
-      aria-label="Context window pressure"
+      aria-label="上下文窗口压力提示"
       className={cn(
         "flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2 text-xs",
         critical
@@ -73,8 +73,8 @@ export function MemoryPressureBanner({
       <div className="flex min-w-0 items-center gap-2">
         <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
         <span className="truncate">
-          Context at <strong className="font-mono">{pct}%</strong> ({formatCompact(used)} /{" "}
-          {formatCompact(windowSize)} tokens). Compact or fork to keep quality sharp.
+          上下文已使用 <strong className="font-mono">{pct}%</strong>（{formatCompact(used)} /{" "}
+          {formatCompact(windowSize)} tokens）。建议压缩或创建分支以保持回复质量。
         </span>
       </div>
       <div className="flex shrink-0 items-center gap-1.5">
@@ -85,7 +85,7 @@ export function MemoryPressureBanner({
           className="flex items-center gap-1 rounded bg-bg-surface/80 px-2 py-0.5 text-[11px] text-text-primary hover:bg-bg-elevated disabled:opacity-40"
         >
           <Minimize2 className="h-3 w-3" />
-          {compacting ? "Compacting..." : "Compact"}
+          {compacting ? "压缩中..." : "压缩"}
         </button>
         <button
           type="button"
@@ -94,13 +94,13 @@ export function MemoryPressureBanner({
           className="flex items-center gap-1 rounded bg-bg-surface/80 px-2 py-0.5 text-[11px] text-text-primary hover:bg-bg-elevated disabled:opacity-40"
         >
           <GitFork className="h-3 w-3" />
-          Fork
+          创建分支
         </button>
         <button
           type="button"
           onClick={onDismiss}
           className="rounded p-0.5 hover:bg-bg-elevated"
-          aria-label="Dismiss context pressure notice"
+          aria-label="关闭上下文压力提示"
         >
           <X className="h-3 w-3" />
         </button>
@@ -112,6 +112,15 @@ export function MemoryPressureBanner({
 // ── Server-Persisted Thread Goal Pin Bar ──────────────────────────────
 
 const GOAL_STATUSES: ThreadGoalStatus[] = ["active", "paused", "blocked", "complete"];
+
+const GOAL_STATUS_LABELS: Record<ThreadGoalStatus, string> = {
+  active: "进行中",
+  paused: "已暂停",
+  blocked: "已阻塞",
+  complete: "已完成",
+  usageLimited: "用量受限",
+  budgetLimited: "预算受限",
+};
 
 export function GoalPinBar({
   goal,
@@ -167,39 +176,39 @@ export function GoalPinBar({
           <Target className="h-3.5 w-3.5 shrink-0 text-accent" />
           {ephemeral ? (
             <span className="flex-1 text-text-tertiary">
-              Ephemeral threads do not support server-persisted goals.
+              临时会话不支持服务端持久化目标。
             </span>
           ) : (
             <>
               <input
                 type="text"
-                aria-label="Thread goal objective"
+                aria-label="会话目标"
                 value={objective}
                 onChange={(e) => setObjective(e.target.value)}
-                placeholder="Pin thread objective..."
+                placeholder="固定会话目标..."
                 autoFocus
                 className="min-w-[200px] flex-1 rounded border border-border-default bg-bg-base px-2 py-1 text-xs text-text-primary focus:border-accent/60 focus:outline-none"
               />
               <select
-                aria-label="Goal status"
+                aria-label="目标状态"
                 value={status}
                 onChange={(e) => setStatus(e.target.value as ThreadGoalStatus)}
                 className="rounded border border-border-default bg-bg-base px-2 py-1 text-xs text-text-secondary focus:outline-none"
               >
                 {GOAL_STATUSES.map((st) => (
                   <option key={st} value={st}>
-                    {st}
+                    {GOAL_STATUS_LABELS[st] ?? st}
                   </option>
                 ))}
               </select>
               <input
                 type="number"
-                aria-label="Token budget"
+                aria-label="Token 预算"
                 min={1000}
                 step={1000}
                 value={budgetText}
                 onChange={(e) => setBudgetText(e.target.value)}
-                placeholder="Token budget"
+                placeholder="Token 预算"
                 className="w-28 rounded border border-border-default bg-bg-base px-2 py-1 font-mono text-xs text-text-primary focus:border-accent/60 focus:outline-none"
               />
               <button
@@ -208,7 +217,7 @@ export function GoalPinBar({
                 className="flex items-center gap-1 rounded bg-accent/20 px-2.5 py-1 text-xs font-medium text-accent hover:bg-accent/30 disabled:opacity-40"
               >
                 {saving ? <Loader2 className="h-3 w-3 animate-spin" /> : <Check className="h-3 w-3" />}
-                Save
+                保存
               </button>
               {goal && (
                 <button
@@ -216,10 +225,10 @@ export function GoalPinBar({
                   disabled={saving}
                   onClick={onClear}
                   className="flex items-center gap-1 rounded bg-danger/15 px-2 py-1 text-xs text-danger hover:bg-danger/25 disabled:opacity-40"
-                  title="Clear pinned goal"
+                  title="清除固定目标"
                 >
                   <Trash2 className="h-3 w-3" />
-                  Clear
+                  清除
                 </button>
               )}
             </>
@@ -228,7 +237,7 @@ export function GoalPinBar({
             type="button"
             onClick={onCancelEdit}
             className="rounded p-1 text-text-tertiary hover:bg-bg-elevated hover:text-text-primary"
-            aria-label="Cancel editing goal"
+            aria-label="取消编辑目标"
           >
             <X className="h-3.5 w-3.5" />
           </button>
@@ -247,7 +256,7 @@ export function GoalPinBar({
       <div className="mx-auto flex max-w-3xl items-center gap-2">
         <Target className="h-3.5 w-3.5 shrink-0 text-accent" />
         <span className="rounded bg-accent/15 px-1.5 py-0.5 font-mono text-[10px] uppercase text-accent">
-          {goal!.status}
+          {GOAL_STATUS_LABELS[goal!.status] ?? goal!.status}
         </span>
         <span className="min-w-0 flex-1 truncate text-text-primary" title={goal!.objective}>
           {goal!.objective}
@@ -263,7 +272,7 @@ export function GoalPinBar({
           onClick={onStartEdit}
           className="rounded px-1.5 py-0.5 text-[10px] text-text-tertiary hover:bg-bg-elevated hover:text-text-primary"
         >
-          Edit
+          编辑
         </button>
       </div>
     </div>
@@ -296,17 +305,17 @@ export function QueuedSubmissionsStrip({
 
   return (
     <div
-      aria-label="Queued follow-up prompts"
+      aria-label="排队中的后续消息"
       className="shrink-0 border-t border-border-subtle bg-bg-surface/80 px-4 py-2"
     >
       <div className="mx-auto max-w-3xl space-y-1.5">
         <div className="flex items-center justify-between text-[11px] text-text-tertiary">
           <span className="flex items-center gap-1.5 font-medium text-text-secondary">
             <ListOrdered className="h-3.5 w-3.5 text-accent" />
-            Queued ({items.length})
+            排队中 ({items.length})
             {pausedOnError && (
               <span className="rounded bg-warning/15 px-1.5 py-0.5 text-[10px] text-warning">
-                Paused after error
+                出错后已暂停
               </span>
             )}
           </span>
@@ -316,7 +325,7 @@ export function QueuedSubmissionsStrip({
               onClick={onDispatchNext}
               className="rounded bg-accent/20 px-2 py-0.5 text-[10px] text-accent hover:bg-accent/30"
             >
-              Run next now
+              立即执行下一条
             </button>
           )}
         </div>
@@ -331,7 +340,7 @@ export function QueuedSubmissionsStrip({
               {editingId === item.id ? (
                 <input
                   type="text"
-                  aria-label="Edit queued prompt"
+                  aria-label="编辑排队消息"
                   value={draft}
                   autoFocus
                   onChange={(e) => setDraft(e.target.value)}
@@ -362,10 +371,10 @@ export function QueuedSubmissionsStrip({
                     type="button"
                     onClick={() => onPromoteSteer(item)}
                     className="flex items-center gap-1 rounded bg-accent/15 px-1.5 py-0.5 text-[10px] text-accent hover:bg-accent/25"
-                    title="Promote to immediate turn/steer"
+                    title="立即作为引导消息发送"
                   >
                     <CornerDownRight className="h-2.5 w-2.5" />
-                    Steer now
+                    立即引导
                   </button>
                 )}
                 <button
@@ -375,8 +384,8 @@ export function QueuedSubmissionsStrip({
                     setEditingId(item.id);
                   }}
                   className="rounded p-1 text-text-tertiary hover:bg-bg-elevated hover:text-text-primary"
-                  title="Edit queued prompt"
-                  aria-label={`Edit queued prompt ${idx + 1}`}
+                  title="编辑排队消息"
+                  aria-label={`编辑第 ${idx + 1} 条排队消息`}
                 >
                   <Pencil className="h-3 w-3" />
                 </button>
@@ -384,8 +393,8 @@ export function QueuedSubmissionsStrip({
                   type="button"
                   onClick={() => onRemove(item.id)}
                   className="rounded p-1 text-text-tertiary hover:bg-bg-elevated hover:text-danger"
-                  title="Remove queued prompt"
-                  aria-label={`Remove queued prompt ${idx + 1}`}
+                  title="移除排队消息"
+                  aria-label={`移除第 ${idx + 1} 条排队消息`}
                 >
                   <X className="h-3 w-3" />
                 </button>
@@ -437,7 +446,7 @@ export function ThreadSearchBar({
         <input
           ref={inputRef}
           type="text"
-          aria-label="Search in conversation"
+          aria-label="在对话中搜索"
           value={query}
           onChange={(e) => onQueryChange(e.target.value)}
           onKeyDown={(e) => {
@@ -452,7 +461,7 @@ export function ThreadSearchBar({
               onNext();
             }
           }}
-          placeholder="Search messages, commands, diffs..."
+          placeholder="搜索消息、命令、差异..."
           className="min-w-0 flex-1 bg-transparent text-xs text-text-primary placeholder:text-text-tertiary focus:outline-none"
         />
         <span className="shrink-0 font-mono text-[11px] text-text-tertiary">
@@ -467,7 +476,7 @@ export function ThreadSearchBar({
           onClick={onPrev}
           disabled={matchCount === 0}
           className="rounded p-1 text-text-tertiary hover:bg-bg-elevated hover:text-text-primary disabled:opacity-30"
-          aria-label="Previous match"
+          aria-label="上一个匹配"
         >
           <ChevronUp className="h-3.5 w-3.5" />
         </button>
@@ -476,7 +485,7 @@ export function ThreadSearchBar({
           onClick={onNext}
           disabled={matchCount === 0}
           className="rounded p-1 text-text-tertiary hover:bg-bg-elevated hover:text-text-primary disabled:opacity-30"
-          aria-label="Next match"
+          aria-label="下一个匹配"
         >
           <ChevronDown className="h-3.5 w-3.5" />
         </button>
@@ -484,7 +493,7 @@ export function ThreadSearchBar({
           type="button"
           onClick={onClose}
           className="rounded p-1 text-text-tertiary hover:bg-bg-elevated hover:text-text-primary"
-          aria-label="Close search"
+          aria-label="关闭搜索"
         >
           <X className="h-3.5 w-3.5" />
         </button>
@@ -494,6 +503,19 @@ export function ThreadSearchBar({
 }
 
 // ── P3-2: Hook Execution & Guardian Auto-Review Telemetry Strip ──────
+
+const TELEMETRY_STATUS_LABELS: Record<string, string> = {
+  running: "运行中",
+  completed: "已完成",
+  failed: "失败",
+  blocked: "已拦截",
+  inProgress: "审查中",
+  approved: "已通过",
+  denied: "已拒绝",
+  low: "低风险",
+  medium: "中风险",
+  high: "高风险",
+};
 
 export function TurnTelemetryStrip({
   hookRuns,
@@ -517,7 +539,7 @@ export function TurnTelemetryStrip({
   return (
     <div
       role="status"
-      aria-label="Execution telemetry"
+      aria-label="执行遥测"
       className="border-b border-border-subtle bg-bg-surface/60 px-4 py-1.5 text-xs"
     >
       <div className="mx-auto max-w-3xl space-y-1.5">
@@ -526,7 +548,7 @@ export function TurnTelemetryStrip({
             {strictReviewRequired && (
               <span className="inline-flex items-center gap-1 rounded bg-warning/15 px-1.5 py-0.5 text-[10px] font-medium text-warning">
                 <Shield className="h-3 w-3" />
-                Strict Guardian Review
+                严格守护审查
               </span>
             )}
             {hookRuns.length > 0 && (
@@ -545,9 +567,9 @@ export function TurnTelemetryStrip({
                 ) : (
                   <Webhook className="h-3 w-3" />
                 )}
-                Hooks: {hookRuns.length}
-                {runningHooks > 0 ? ` (${runningHooks} running)` : ""}
-                {failedHooks > 0 ? ` · ${failedHooks} failed` : ""}
+                钩子：{hookRuns.length}
+                {runningHooks > 0 ? `（${runningHooks} 运行中）` : ""}
+                {failedHooks > 0 ? ` · ${failedHooks} 失败` : ""}
               </span>
             )}
             {guardianReviews.length > 0 && (
@@ -566,9 +588,9 @@ export function TurnTelemetryStrip({
                 ) : (
                   <Shield className="h-3 w-3" />
                 )}
-                Guardian: {guardianReviews.length}
-                {activeReviews > 0 ? ` (${activeReviews} reviewing)` : ""}
-                {deniedReviews > 0 ? ` · ${deniedReviews} denied` : ""}
+                守护审查：{guardianReviews.length}
+                {activeReviews > 0 ? `（${activeReviews} 审查中）` : ""}
+                {deniedReviews > 0 ? ` · ${deniedReviews} 已拒绝` : ""}
               </span>
             )}
           </div>
@@ -577,7 +599,7 @@ export function TurnTelemetryStrip({
             onClick={() => setExpanded((prev) => !prev)}
             className="text-[10px] text-text-tertiary hover:text-text-primary"
           >
-            {expanded ? "Hide details" : "Details"}
+            {expanded ? "收起详情" : "详情"}
           </button>
         </div>
 
@@ -604,7 +626,9 @@ export function TurnTelemetryStrip({
                   )}
                 </div>
                 <span className="shrink-0 font-mono text-[10px] text-text-tertiary">
-                  {hook.durationMs !== null ? `${hook.durationMs}ms` : hook.status}
+                  {hook.durationMs !== null
+                    ? `${hook.durationMs}ms`
+                    : (TELEMETRY_STATUS_LABELS[hook.status] ?? hook.status)}
                 </span>
               </div>
             ))}
@@ -630,8 +654,10 @@ export function TurnTelemetryStrip({
                   )}
                 </div>
                 <span className="shrink-0 font-mono text-[10px] text-text-tertiary">
-                  {review.riskLevel ? `${review.riskLevel} · ` : ""}
-                  {review.status}
+                  {review.riskLevel
+                    ? `${TELEMETRY_STATUS_LABELS[review.riskLevel] ?? review.riskLevel} · `
+                    : ""}
+                  {TELEMETRY_STATUS_LABELS[review.status] ?? review.status}
                 </span>
               </div>
             ))}
@@ -662,10 +688,10 @@ export function PredictionCapsule({
           type="button"
           onClick={() => onAccept(prediction.text)}
           className="min-w-0 flex-1 truncate rounded-md border border-accent/25 bg-accent/5 px-2.5 py-1 text-left text-text-secondary hover:border-accent/50 hover:text-text-primary transition-colors"
-          title="Insert suggested follow-up into composer"
+          title="插入建议的后续提问到输入框"
         >
           <span className="mr-1.5 text-[10px] font-medium uppercase tracking-wide text-accent">
-            Next
+            建议
           </span>
           {prediction.text}
         </button>
@@ -673,7 +699,7 @@ export function PredictionCapsule({
           type="button"
           onClick={onDismiss}
           className="rounded p-1 text-text-tertiary hover:bg-bg-elevated hover:text-text-primary"
-          aria-label="Dismiss prediction"
+          aria-label="关闭建议"
         >
           <X className="h-3.5 w-3.5" />
         </button>
@@ -704,13 +730,13 @@ export function ContextOverflowBanner({
   return (
     <div
       role="alert"
-      aria-label="Context window overflow"
+      aria-label="上下文窗口溢出"
       className="flex flex-wrap items-center justify-between gap-2 border-b border-danger/40 bg-danger/15 px-4 py-2 text-xs text-danger"
     >
       <div className="flex min-w-0 items-center gap-2">
         <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
         <span className="truncate">
-          <strong>Context overflow:</strong> {message}
+          <strong>上下文溢出：</strong> {message}
         </span>
       </div>
       <div className="flex shrink-0 items-center gap-1.5">
@@ -721,7 +747,7 @@ export function ContextOverflowBanner({
           className="flex items-center gap-1 rounded bg-bg-surface/90 px-2 py-0.5 text-[11px] text-text-primary hover:bg-bg-elevated disabled:opacity-40"
         >
           <Minimize2 className="h-3 w-3" />
-          {compacting ? "Compacting..." : "Compact & recover"}
+          {compacting ? "压缩中..." : "压缩并恢复"}
         </button>
         <button
           type="button"
@@ -730,13 +756,13 @@ export function ContextOverflowBanner({
           className="flex items-center gap-1 rounded bg-bg-surface/90 px-2 py-0.5 text-[11px] text-text-primary hover:bg-bg-elevated disabled:opacity-40"
         >
           <GitFork className="h-3 w-3" />
-          Fork
+          创建分支
         </button>
         <button
           type="button"
           onClick={onDismiss}
           className="rounded p-0.5 hover:bg-bg-elevated"
-          aria-label="Dismiss context overflow notice"
+          aria-label="关闭上下文溢出提示"
         >
           <X className="h-3 w-3" />
         </button>

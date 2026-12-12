@@ -202,16 +202,29 @@ describe("Live codex app-server wire contract", () => {
     const nonActive = listed.data.find((entry) => entry.status?.type !== "active");
     if (nonActive) {
       try {
-        const resumed = await rpc<{ thread: { id: string }; model: string }>("thread/resume", {
+        const resumed = await rpc<{
+          thread: { id: string };
+          model: string;
+          turnsBackwardsCursor?: string | null;
+        }>("thread/resume", {
           threadId: nonActive.id,
+          excludeTurns: true,
         });
         expect(resumed.thread.id).toBe(nonActive.id);
         expect(resumed.model).toBeTruthy();
+        const turnsPage = await rpc<{ data: unknown[] }>("thread/turns/list", {
+          threadId: nonActive.id,
+          cursor: resumed.turnsBackwardsCursor ?? null,
+          limit: 5,
+          sortDirection: "desc",
+          itemsView: "full",
+        });
+        expect(Array.isArray(turnsPage.data)).toBe(true);
       } catch (err) {
         expect(String(err)).toMatch(/active writer|no rollout/i);
         const readResp = await rpc<{ thread: { id: string } }>("thread/read", {
           threadId: nonActive.id,
-          includeTurns: true,
+          includeTurns: false,
         });
         expect(readResp.thread.id).toBe(nonActive.id);
       }

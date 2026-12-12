@@ -44,7 +44,7 @@ describe("policy helpers", () => {
     expect(normalizeApprovalPolicy("never")).toBe("never");
     expect(normalizeApprovalPolicy("untrusted")).toBe("untrusted");
     expect(normalizeApprovalPolicy(null)).toBe("on-request");
-    expect(formatApprovalLabel("never")).toBe("Auto (Never Ask)");
-    expect(formatSandboxLabel("read-only")).toBe("Read Only");
+    expect(formatApprovalLabel("never")).toBe("自动（免审批）");
+    expect(formatSandboxLabel("read-only")).toBe("只读模式");
   });
 });
