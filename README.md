@@ -1,10 +1,10 @@
 # Codex Web
 
-A deep, lightweight browser frontend for [OpenAI Codex CLI](https://github.com/openai/codex), communicating directly with local `codex app-server` over JSON-RPC 2.0 WebSockets.
+A deep, upgrade-resilient browser frontend & **Super-Agent Control Plane Gateway (`codex-gateway`)** for [OpenAI Codex CLI](https://github.com/openai/codex) (and interchangeable ACP stdio agent engines).
 
-Built with React 19, TypeScript, Vite 6, and Tailwind CSS v4 under a **"Deeper, Not Bigger"** philosophy: **zero extra upload servers**, **zero PTY scraping**, and strict alignment with generated `codex app-server` v2 protocol contracts.
+Built with React 19, TypeScript, Vite 6, Tailwind CSS v4, and zero-native-dependency Node.js (`node:sqlite` WAL) under a **"Deeper, Not Bigger"** philosophy: **zero fork of Codex**, **upgrade-immune sidecar control plane**, and strict verification against generated `codex app-server` v2 protocol contracts.
 
-> 中文简介：面向本地 `codex app-server` 的轻量、深度 Web 客户端。直接复用 v2 JSON-RPC 协议能力，无需额外上传后端或浏览器内 PTY，完整支持多模态附件、右键菜单、主/子 Fork 折叠树、运行中队列与 Steer、MCP 结构化表单、上下文溢出恢复、本地安全防护与断线自愈。
+> 中文简介：面向本地 `codex app-server` 的深度 Web 前端与**抗升级控制面网关（`codex-gateway`）**。前端完整支持多模态附件、右键菜单、主/子 Fork 折叠树、持久化队列与 Steer、MCP 结构化表单、上下文溢出恢复与 Evolution Inbox；后端独立搭载 SQLite WAL 事件流重放、托管守护进程直连、`verify:contract` 升级门禁、确定性策略护栏、预算硬熔断、Cron/FS/Webhook 自主触发器、标准本地 MCP 扩展缝、闭环 Episode 进化与多引擎（ACP stdio）解耦。
 
 ## Key Features
 
@@ -29,15 +29,21 @@ Built with React 19, TypeScript, Vite 6, and Tailwind CSS v4 under a **"Deeper, 
 - **Wire-Level Noise Suppression & Wake Recovery** — Negotiates `InitializeCapabilities` (`experimentalApi: true` + `optOutNotificationMethods`) to suppress unused high-volume notifications at the server, probes half-open sockets on tab sleep/wake (`visibilitychange`) and `online` events, and reconciles active thread state via `thread/read` + `thread/goal/get` after reconnects.
 - **Long-Thread Performance** — `React.memo`-isolated timeline items (`ThreadTimelineItem`), 256 KB tail-bounded live command output buffers, `thread/turns/list` upward history pagination, and route-level `React.lazy` splitting for `/sessions`, `/tools`, and `/config`.
 
+### 5. Upgrade-Resilient Control Plane (`codex-gateway`, P6–P9)
+- **Managed Daemon Attachment & Upgrade Contract Gate (P6)** — Automatically attaches via `ws+unix://` to the running managed `codex app-server daemon` (preventing CLI vs daemon version splits) with an authenticated `--ws-auth capability-token` fallback. Persists all control-plane state outside `$CODEX_HOME` in `~/.local/share/codex-web/gateway.db` (SQLite WAL): monotonic `seq` event replay (`/gw?afterSeq=N`), multi-tab `/ws` multiplexing, atomic single-winner approval mutex, durable server-side queue auto-drain (runs even with 0 browsers open), `CapabilityManifest` degradation, and `npm run verify:contract`.
+- **Policy Guardrail, Budget Circuit Breaker, Autonomous Triggers & Local MCP (P7)** — Deterministic `PolicyEngine` auto-denies destructive shell commands & read-only writes in headless runs and supports user allow/deny rules; `BudgetGuard` hard-interrupts runs exceeding `maxTotalTokens`, `maxWallClockMs`, or `maxTurns`; `TriggerEngine` runs 5-field Cron, `fs.watch`, and HMAC-SHA256 signed webhooks headlessly; embedded Streamable HTTP MCP server (`POST /mcp`, `codex-web-control`) exposes 5 upgrade-immune control tools to the agent.
+- **Closed-Loop Evolution Engine & Evolution Inbox (P8)** — `EpisodeExtractor` automatically captures evidence-bounded run telemetry (tools, retries, approvals, compaction, diff files, friction tags, explicit `evidenceGaps`) into SQLite + FTS5; `EvolutionDistiller` generates gated `draft` candidates (`SKILL.md`, `PolicyEngine` rules, durable memory notes) with offline replay evaluation and path-sandboxed explicit approval via the **Evolution Inbox** in `/tools`.
+- **Multi-Surface Channels & Multi-Engine Port (P9)** — `ChannelHub` pushes approval/completion alerts to macOS, signed webhooks, Telegram, or Feishu with single-use signed remote approval callbacks (syncing `serverRequest/resolved` across all Web tabs) and `sessionKey`-bound inbound routing. `AcpStdioAdapter` (`CODEX_GATEWAY_ENGINE=acp-stdio`) proves full engine-agnostic decoupling via `AgentEnginePort`.
+
 ## Prerequisites
 
-- Node.js 20+
-- [Codex CLI](https://github.com/openai/codex) installed and available in your `PATH`
+- Node.js 22.13+ / 24+ (uses built-in `node:sqlite` WAL + FTS5 with zero native addons)
+- [Codex CLI](https://github.com/openai/codex) installed and available in your `PATH` (or running managed `codex app-server daemon`)
 
 ## Quick Start
 
 ```bash
-# 1. Start the Codex app-server and Vite dev server
+# 1. Start codex-gateway (attached to managed daemon) and Vite dev server
 ./start.sh
 
 # 2. Open http://localhost:5180 in your browser
@@ -45,16 +51,16 @@ Built with React 19, TypeScript, Vite 6, and Tailwind CSS v4 under a **"Deeper, 
 
 `start.sh` will:
 - Install dependencies if `node_modules` is missing
-- Start `codex app-server --listen ws://127.0.0.1:8099`
-- Start the Vite dev server on `http://localhost:5180`
+- Start `codex-gateway` on `http://127.0.0.1:8099` (connecting to the managed `codex app-server daemon` over `ws+unix://`)
+- Start the Vite dev server on `http://127.0.0.1:5180` (proxying `/ws`, `/gw`, `/api`, `/healthz`)
 
 ## Development
 
 ```bash
 npm install
 
-# Terminal 1: start the Codex app-server
-codex app-server --listen ws://127.0.0.1:8099
+# Terminal 1: start codex-gateway
+PORT=8099 ALLOWED_ORIGIN_PORTS=8099,5180 npm run gateway
 
 # Terminal 2: start the Vite dev server
 npm run dev
@@ -90,15 +96,18 @@ npm start
 ```
 
 `npm start` runs `node server.mjs`, which:
-- Spawns `codex app-server` on `127.0.0.1:8099`
+- Connects `codex-gateway` to the running managed `codex app-server daemon` over `ws+unix://` (or falls back to an authenticated `--ws-auth capability-token` child process)
+- Opens `~/.local/share/codex-web/gateway.db` in SQLite WAL mode
 - Serves the built SPA from `dist/` with path-traversal protection
-- Proxies `/ws` WebSocket connections with strict loopback `Origin` verification
-- Exposes `/healthz` reflecting live app-server status
+- Exposes `/ws`, `/gw?afterSeq=N`, `/api/gateway/*`, `/mcp`, and `/healthz` with strict loopback `Origin` verification
 
 ## Testing & Protocol Sync
 
 ```bash
-# Run unit, component, security, stress, and live codex app-server wire tests
+# Verify protocol contract compatibility after running `codex update`
+npm run verify:contract
+
+# Run unit, component, security, chaos/durability, evolution, and live wire tests
 npm test
 
 # Regenerate TypeScript protocol types from your installed codex CLI
@@ -118,6 +127,7 @@ codex-web/
 │   │   ├── ChatControlStrips.tsx     # Pressure/overflow banners, goal pin, queue, search, predictions
 │   │   ├── ChatItems.tsx             # Messages, commands, diffs, approvals, tool cards
 │   │   ├── ContextMenu.tsx           # Accessible portal context menu
+│   │   ├── EvolutionInbox.tsx        # P8 gated SKILL.md/Policy/Memory review & FTS5 episode search
 │   │   ├── InspectorDrawer.tsx       # Telemetry, Goal, Summary, Turn/Remote Diff, Activity
 │   │   ├── McpElicitationCard.tsx    # Native MCP form & URL elicitation renderer
 │   │   ├── SidebarSessions.tsx       # Server sections, main/child fork tree, safe delete
@@ -141,9 +151,26 @@ codex-web/
 │       ├── SessionsPage.tsx          # Full session browser & management
 │       ├── ToolsPage.tsx             # Skills & MCP server management
 │       └── ConfigPage.tsx            # Config viewer/editor
-├── server.mjs                        # Production SPA server + hardened WS proxy
+├── server/
+│   ├── types.d.mts                   # AgentEnginePort, CapabilityManifest, WAL record types
+│   ├── store.mjs                     # Zero-dep node:sqlite WAL + FTS5 migrations & queries
+│   ├── daemon-resolver.mjs           # Managed daemon ws+unix:// discovery + version unification
+│   ├── contract-spec.mjs             # Required/optional protocol contracts & degradation rules
+│   ├── codex-v2-adapter.mjs          # Persistent auto-reconnecting Codex v2 AgentEnginePort
+│   ├── acp-engine-adapter.mjs        # P9 second AgentEnginePort over ACP JSON-RPC stdio
+│   ├── engine-factory.mjs            # CODEX_GATEWAY_ENGINE=codex-v2 | acp-stdio selector
+│   ├── policy-engine.mjs             # P7 deterministic approval guardrail rules
+│   ├── budget-guard.mjs              # P7 hard token / turn / wall-clock circuit breaker
+│   ├── trigger-engine.mjs            # P7 Cron / fs.watch / HMAC-SHA256 webhook runner
+│   ├── mcp-control-server.mjs        # P7 embedded Streamable HTTP MCP server (POST /mcp)
+│   ├── evolution-engine.mjs          # P8 EpisodeExtractor + gated EvolutionDistiller
+│   ├── channel-hub.mjs               # P9 multi-surface alerts, remote approvals, sessionKey router
+│   ├── gateway.mjs                   # CodexGateway control plane orchestrator
+│   └── verify-contract.mjs           # `npm run verify:contract` upgrade survival CLI
+├── server.mjs                        # Production SPA server + codex-gateway entrypoint
 ├── server-security.mjs               # Loopback Origin & static path safety helpers
 ├── start.sh                          # Local dev launcher
+├── docs/plans/                       # Architecture RFCs (P0–P9)
 └── vite.config.ts                    # Vite + Tailwind v4 build config
 ```
 
