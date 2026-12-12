@@ -3,6 +3,7 @@ import { describe, it, expect, afterAll } from "vitest";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createServer } from "node:net";
 import WebSocket from "ws";
+import { findManagedCodexBinary } from "../../server/daemon-resolver.mjs";
 
 async function findFreePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -46,7 +47,8 @@ describe("Live codex app-server wire contract", () => {
 
   it("verifies initialize, model/list, thread/start, thread/resume, thread/list, and cleanup", async () => {
     const port = await findFreePort();
-    proc = spawn("codex", ["app-server", "--listen", `ws://127.0.0.1:${port}`], {
+    const codexBin = findManagedCodexBinary() || process.env.CODEX_BIN || "codex";
+    proc = spawn(codexBin, ["app-server", "--listen", `ws://127.0.0.1:${port}`], {
       stdio: "ignore",
     });
 

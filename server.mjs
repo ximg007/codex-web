@@ -1,22 +1,45 @@
 /**
- * Production server: starts the Codex app-server daemon and serves the built SPA.
- * In dev mode, use `npm run dev` (Vite) which proxies /ws to the app-server.
+ * Codex Web Control Plane Gateway (`codex-gateway`) + Static SPA Server.
  *
- * Usage: node server.mjs [--port 5180] [--app-server-port 8099]
+ * Attaches directly to the managed `codex app-server daemon` over `ws+unix://`
+ * (eliminating CLI vs managed daemon version splits) with an authenticated
+ * `--ws-auth capability-token` fallback when no daemon is running.
+ *
+ * Usage: node server.mjs [--port 5180] [--app-server-port 18099]
  */
-import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { readFileSync, existsSync, statSync } from "node:fs";
-import { extname, join } from "node:path";
+import { extname, join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { dirname } from "node:path";
-import { WebSocketServer, WebSocket } from "ws";
+import { WebSocketServer } from "ws";
 import { isAllowedLoopbackOrigin, resolveSafeStaticPath } from "./server-security.mjs";
+import { GatewayStore } from "./server/store.mjs";
+import { createEngineAdapter } from "./server/engine-factory.mjs";
+import { CodexGateway } from "./server/gateway.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const PORT = parseInt(process.env.PORT || "5180", 10);
-const APP_SERVER_PORT = parseInt(process.env.APP_SERVER_PORT || "8099", 10);
-const MAX_PENDING_WS_MESSAGES = 64;
+
+function parseCliPort(flagName, envFallback) {
+  const idx = process.argv.indexOf(flagName);
+  if (idx !== -1 && process.argv[idx + 1]) {
+    const parsed = parseInt(process.argv[idx + 1], 10);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return parseInt(envFallback, 10);
+}
+
+const PORT = parseCliPort("--port", process.env.PORT || "5180");
+const FALLBACK_APP_SERVER_PORT = parseCliPort(
+  "--app-server-port",
+  process.env.APP_SERVER_PORT || "18099",
+);
+const ALLOWED_PORTS = (process.env.ALLOWED_ORIGIN_PORTS || String(PORT))
+  .split(",")
+  .map((item) => item.trim())
+  .filter(Boolean);
+if (!ALLOWED_PORTS.includes(String(PORT))) {
+  ALLOWED_PORTS.push(String(PORT));
+}
 
 // MIME types
 const MIME = {
@@ -31,44 +54,35 @@ const MIME = {
   ".woff2": "font/woff2",
 };
 
-// Start the Codex app-server
-console.log(`Starting codex app-server on ws://127.0.0.1:${APP_SERVER_PORT}...`);
-let appServerAlive = true;
-const appServer = spawn(
-  "codex",
-  ["app-server", "--listen", `ws://127.0.0.1:${APP_SERVER_PORT}`],
-  { stdio: ["pipe", "pipe", "inherit"] },
-);
-
-appServer.stdout?.on("data", (data) => {
-  const text = data.toString();
-  if (text.includes("listening on")) {
-    console.log(text.trim());
-  }
+const store = new GatewayStore();
+const engine = createEngineAdapter({
+  fallbackPort: FALLBACK_APP_SERVER_PORT,
 });
-
-appServer.on("error", (err) => {
-  appServerAlive = false;
-  console.error("Failed to start codex app-server:", err.message);
-  console.error("Make sure `codex` is in your PATH.");
-  process.exit(1);
-});
-
-appServer.on("exit", (code) => {
-  appServerAlive = false;
-  console.error(`codex app-server exited with code ${code ?? "unknown"}`);
+const gateway = new CodexGateway({
+  engine,
+  store,
+  enableDesktopNotifications: process.env.CODEX_WEB_DESKTOP_NOTIFICATIONS !== "0",
 });
 
 // Serve static files with SPA fallback
 const distDir = join(__dirname, "dist");
 
-const server = createServer((req, res) => {
-  // Health check
-  if (req.url === "/healthz") {
-    res.writeHead(appServerAlive ? 200 : 503, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ status: appServerAlive ? "ok" : "degraded", appServerAlive }));
-    return;
+const server = createServer(async (req, res) => {
+  // Enforce loopback Origin check on mutating Gateway HTTP API calls
+  if (
+    (req.url?.startsWith("/api/gateway") || req.url?.startsWith("/mcp")) &&
+    req.method &&
+    !["GET", "HEAD", "OPTIONS"].includes(req.method.toUpperCase())
+  ) {
+    if (!isAllowedLoopbackOrigin(req.headers.origin, ALLOWED_PORTS)) {
+      res.writeHead(403, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "Forbidden origin" }));
+      return;
+    }
   }
+
+  const handledByGateway = await gateway.handleHttpRequest(req, res);
+  if (handledByGateway) return;
 
   let filePath = resolveSafeStaticPath(distDir, req.url);
   if (!filePath) {
@@ -99,73 +113,72 @@ const server = createServer((req, res) => {
   }
 });
 
-// WebSocket proxy to the app-server (strict loopback Origin verification against CSWSH)
-const wss = new WebSocketServer({
-  server,
-  path: "/ws",
-  verifyClient: ({ origin }) => isAllowedLoopbackOrigin(origin, PORT),
+// Two WebSocket surfaces sharing a single upgrade router with strict CSWSH defense:
+// - /ws : backward-compatible multiplexed JSON-RPC for Codex Web SPA
+// - /gw : structured seq-replay & gateway control stream
+const wsBridgeServer = new WebSocketServer({ noServer: true });
+const gwStreamServer = new WebSocketServer({ noServer: true });
+
+server.on("upgrade", (req, socket, head) => {
+  if (!isAllowedLoopbackOrigin(req.headers.origin, ALLOWED_PORTS)) {
+    socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+    socket.destroy();
+    return;
+  }
+  const pathname = new URL(req.url || "/", "http://127.0.0.1").pathname;
+  if (pathname === "/ws") {
+    wsBridgeServer.handleUpgrade(req, socket, head, (ws) => {
+      gateway.attachWsClient(ws);
+    });
+    return;
+  }
+  if (pathname === "/gw") {
+    gwStreamServer.handleUpgrade(req, socket, head, (ws) => {
+      gateway.attachGwClient(ws, req.url || "/gw");
+    });
+    return;
+  }
+  socket.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
+  socket.destroy();
 });
 
-wss.on("connection", (clientWs) => {
-  const appWs = new WebSocket(`ws://127.0.0.1:${APP_SERVER_PORT}`);
+async function boot() {
+  try {
+    await gateway.start();
+  } catch (err) {
+    console.error(
+      "[codex-gateway] Initial upstream attach failed (auto-reconnect active):",
+      err instanceof Error ? err.message : String(err),
+    );
+  }
 
-  let appReady = false;
-  const buffer = [];
-
-  appWs.on("open", () => {
-    appReady = true;
-    for (const msg of buffer) appWs.send(msg);
-    buffer.length = 0;
-  });
-
-  appWs.on("message", (data) => {
-    if (clientWs.readyState === WebSocket.OPEN) {
-      clientWs.send(data.toString());
-    }
-  });
-
-  appWs.on("close", () => {
-    if (clientWs.readyState === WebSocket.OPEN) clientWs.close();
-  });
-
-  appWs.on("error", () => {
-    if (clientWs.readyState === WebSocket.OPEN) clientWs.close();
-  });
-
-  clientWs.on("message", (data) => {
-    if (appReady) {
-      appWs.send(data.toString());
-    } else if (buffer.length < MAX_PENDING_WS_MESSAGES) {
-      buffer.push(data.toString());
-    }
-  });
-
-  clientWs.on("error", () => {
-    if (appWs.readyState === WebSocket.OPEN || appWs.readyState === WebSocket.CONNECTING) {
-      appWs.close();
-    }
-  });
-
-  clientWs.on("close", () => {
-    if (appWs.readyState === WebSocket.OPEN || appWs.readyState === WebSocket.CONNECTING) {
-      appWs.close();
-    }
-  });
-});
-
-// Wait a moment for app-server to be ready, then start HTTP
-setTimeout(() => {
   server.listen(PORT, "127.0.0.1", () => {
-    console.log(`\n  Codex Web running at http://127.0.0.1:${PORT}`);
-    console.log(`  App server at ws://127.0.0.1:${APP_SERVER_PORT}`);
+    const summary = gateway.getStatusSummary();
+    const rt = summary.runtime;
+    console.log(`\n  Codex Web Gateway running at http://127.0.0.1:${PORT}`);
+    console.log(
+      `  Upstream kernel : ${rt?.mode || "connecting"} (${rt?.appServerVersion || "unknown"}) -> ${rt?.endpoint || "pending"}`,
+    );
+    if (rt?.versionSkew) {
+      console.log(
+        `  Version unified : attached to managed daemon ${rt.appServerVersion} (CLI is ${rt.cliVersion})`,
+      );
+    }
+    console.log(`  Control Plane DB: ${summary.store.dbPath} (journal=${summary.store.journalMode})`);
     console.log(`\n  Press Ctrl+C to stop.\n`);
   });
-}, 1500);
+}
 
+void boot();
+
+let shuttingDown = false;
 function shutdown() {
+  if (shuttingDown) return;
+  shuttingDown = true;
   console.log("\nShutting down...");
-  appServer.kill("SIGTERM");
-  server.close(() => process.exit(0));
+  void gateway.stop().finally(() => {
+    server.close(() => process.exit(0));
+  });
   setTimeout(() => process.exit(0), 2000).unref();
 }
 

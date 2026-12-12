@@ -1,0 +1,266 @@
+// @vitest-environment node
+import { describe, it, expect, afterEach } from "vitest";
+import { createServer } from "node:http";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { WebSocketServer, WebSocket } from "ws";
+import { GatewayStore } from "../../server/store.mjs";
+import { CodexGateway } from "../../server/gateway.mjs";
+import { buildCapabilityManifest } from "../../server/contract-spec.mjs";
+import type { AgentEnginePort, EngineStatusSnapshot } from "../../server/types.d.mts";
+
+class MockEnginePort implements AgentEnginePort {
+  requests: Array<{ method: string; params: unknown }> = [];
+  responses: Array<{ requestId: string | number; result: unknown; error: unknown }> = [];
+  private notifHandlers = new Set<(m: string, p: unknown) => void>();
+  private reqHandlers = new Set<(id: string | number, m: string, p: unknown) => void>();
+  private statusHandlers = new Set<(s: EngineStatusSnapshot) => void>();
+  private capabilities: ReturnType<typeof buildCapabilityManifest>;
+
+  constructor({ turnSteer = true } = {}) {
+    this.capabilities = buildCapabilityManifest({
+      appServerVersion: "0.177.3",
+      cliVersion: "0.177.1",
+      userAgent: "mock-codex/0.177.3",
+      summary: {
+        clientMethods: turnSteer ? ["turn/start", "turn/steer"] : ["turn/start"],
+        serverNotifications: ["turn/started", "turn/completed"],
+        serverRequests: ["item/commandExecution/requestApproval"],
+      },
+    });
+  }
+
+  async start() {}
+  async stop() {}
+  getInitResult() {
+    return { userAgent: "mock-codex/0.177.3", codexHome: "/tmp/codex" };
+  }
+  getCapabilities() {
+    return this.capabilities;
+  }
+  getStatus() {
+    return {
+      state: "ready" as const,
+      runtime: {
+        mode: "managed-daemon" as const,
+        endpoint: "ws+unix:///tmp/mock.sock:/",
+        binaryPath: "/mock/codex",
+        cliVersion: "0.177.1",
+        appServerVersion: "0.177.3",
+        versionSkew: true,
+        socketPath: "/tmp/mock.sock",
+      },
+      initResult: this.getInitResult(),
+      capabilities: this.capabilities,
+      reconnectAttempts: 0,
+      lastError: null,
+    };
+  }
+  async request(method: string, params?: unknown) {
+    this.requests.push({ method, params });
+    if (method === "turn/start") {
+      return { turn: { id: `turn-${this.requests.length}` } };
+    }
+    if (method === "turn/steer") {
+      return { ok: true };
+    }
+    return { echoed: method, params };
+  }
+  notify() {}
+  respondToServerRequest(requestId: string | number, result?: unknown, error?: unknown) {
+    this.responses.push({ requestId, result, error });
+  }
+  onNotification(handler: (m: string, p: unknown) => void): () => void {
+    this.notifHandlers.add(handler);
+    return () => {
+      this.notifHandlers.delete(handler);
+    };
+  }
+  onServerRequest(handler: (id: string | number, m: string, p: unknown) => void): () => void {
+    this.reqHandlers.add(handler);
+    return () => {
+      this.reqHandlers.delete(handler);
+    };
+  }
+  onStatusChange(handler: (s: EngineStatusSnapshot) => void): () => void {
+    this.statusHandlers.add(handler);
+    return () => {
+      this.statusHandlers.delete(handler);
+    };
+  }
+  emitNotification(method: string, params: unknown) {
+    for (const h of this.notifHandlers) h(method, params);
+  }
+  emitServerRequest(id: string | number, method: string, params: unknown) {
+    for (const h of this.reqHandlers) h(id, method, params);
+  }
+}
+
+const cleanups: Array<() => Promise<void> | void> = [];
+
+afterEach(async () => {
+  while (cleanups.length > 0) {
+    const fn = cleanups.pop();
+    if (fn) await fn();
+  }
+});
+
+async function startHarness({ turnSteer = true } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "codex-gw-ctrl-test-"));
+  const store = new GatewayStore(join(dir, "gateway.db"));
+  const engine = new MockEnginePort({ turnSteer });
+  const gateway = new CodexGateway({ engine, store });
+  await gateway.start();
+
+  const httpServer = createServer(async (req, res) => {
+    const handled = await gateway.handleHttpRequest(req, res);
+    if (!handled) {
+      res.writeHead(404);
+      res.end();
+    }
+  });
+  const wsServer = new WebSocketServer({ noServer: true });
+  const gwServer = new WebSocketServer({ noServer: true });
+  httpServer.on("upgrade", (req, socket, head) => {
+    const path = new URL(req.url || "/", "http://127.0.0.1").pathname;
+    if (path === "/ws") {
+      wsServer.handleUpgrade(req, socket, head, (ws) => gateway.attachWsClient(ws));
+    } else if (path === "/gw") {
+      gwServer.handleUpgrade(req, socket, head, (ws) => gateway.attachGwClient(ws, req.url || "/gw"));
+    } else {
+      socket.destroy();
+    }
+  });
+
+  await new Promise<void>((resolve) => httpServer.listen(0, "127.0.0.1", () => resolve()));
+  const addr = httpServer.address();
+  const port = typeof addr === "object" && addr ? addr.port : 0;
+
+  cleanups.push(async () => {
+    await gateway.stop();
+    await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  return { gateway, engine, store, port };
+}
+
+function connectWs(url: string) {
+  return new Promise<{ ws: WebSocket; messages: any[] }>((resolve, reject) => {
+    const ws = new WebSocket(url);
+    const messages: any[] = [];
+    ws.on("message", (d) => messages.push(JSON.parse(d.toString())));
+    ws.once("open", () => resolve({ ws, messages }));
+    ws.once("error", reject);
+  });
+}
+
+async function waitFor(predicate: () => boolean, timeoutMs = 2000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await new Promise((r) => setTimeout(r, 15));
+  }
+  throw new Error("Timed out waiting for condition");
+}
+
+describe("CodexGateway Control Plane (P6 Chaos & Multi-Tab Invariants)", () => {
+  it("multiplexes /ws initialize, fans out events, and enforces single-winner approval mutex across tabs", async () => {
+    const { engine, port } = await startHarness();
+    const tabA = await connectWs(`ws://127.0.0.1:${port}/ws`);
+    const tabB = await connectWs(`ws://127.0.0.1:${port}/ws`);
+    cleanups.push(() => {
+      tabA.ws.close();
+      tabB.ws.close();
+    });
+
+    // Both tabs send initialize -> served from cached upstream init, 0 duplicate upstream calls
+    tabA.ws.send(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }));
+    tabB.ws.send(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }));
+    await waitFor(() => tabA.messages.length >= 1 && tabB.messages.length >= 1);
+    expect(tabA.messages[0].result.userAgent).toBe("mock-codex/0.177.3");
+    expect(tabB.messages[0].result.userAgent).toBe("mock-codex/0.177.3");
+    expect(engine.requests).toHaveLength(0);
+
+    // Upstream sends an approval request -> both tabs receive it
+    engine.emitServerRequest(77, "item/commandExecution/requestApproval", {
+      threadId: "t1",
+      command: "git status",
+    });
+    await waitFor(
+      () =>
+        tabA.messages.some((m) => m.id === 77) && tabB.messages.some((m) => m.id === 77),
+    );
+
+    // Both tabs race to respond -> only ONE response goes upstream, and both get serverRequest/resolved
+    tabA.ws.send(JSON.stringify({ jsonrpc: "2.0", id: 77, result: { decision: "accept" } }));
+    tabB.ws.send(JSON.stringify({ jsonrpc: "2.0", id: 77, result: { decision: "decline" } }));
+    await waitFor(
+      () =>
+        tabB.messages.some((m) => m.method === "serverRequest/resolved" && m.params?.requestId === 77),
+    );
+    expect(engine.responses).toHaveLength(1);
+    expect(engine.responses[0].requestId).toBe(77);
+    expect(engine.responses[0].result).toEqual({ decision: "accept" });
+  });
+
+  it("persists all streaming events with 0 browsers connected and replays 0-loss via /gw?afterSeq=", async () => {
+    const { engine, port } = await startHarness();
+    const tab = await connectWs(`ws://127.0.0.1:${port}/ws`);
+
+    engine.emitNotification("turn/started", { threadId: "t1", turn: { id: "u1" } });
+    engine.emitNotification("item/agentMessage/delta", { threadId: "t1", delta: "hello " });
+    await waitFor(() => tab.messages.length >= 2);
+
+    // Chaos: close ALL browser tabs mid-turn!
+    tab.ws.close();
+    await waitFor(() => true);
+
+    // Events continue arriving while 0 clients are connected
+    engine.emitNotification("item/agentMessage/delta", { threadId: "t1", delta: "world" });
+    engine.emitNotification("turn/completed", { threadId: "t1", turn: { id: "u1" }, status: "completed" });
+
+    // Reconnect on /gw with afterSeq=2 -> must receive seq 3, 4, and P8's automatic episodeRecorded event
+    const reconnected = await connectWs(`ws://127.0.0.1:${port}/gw?afterSeq=2&threadId=t1`);
+    cleanups.push(() => reconnected.ws.close());
+    await waitFor(() => reconnected.messages.filter((m) => m.type === "event").length >= 3);
+
+    const hello = reconnected.messages.find((m) => m.type === "hello");
+    expect(hello.replayedCount).toBe(3);
+    const replayedKinds = reconnected.messages
+      .filter((m) => m.type === "event" && m.replayed)
+      .map((m) => m.event.kind);
+    expect(replayedKinds).toEqual([
+      "item/agentMessage/delta",
+      "turn/completed",
+      "gateway/episodeRecorded",
+    ]);
+  });
+
+  it("drains durable queued_submissions on turn/completed with 0 clients connected and degrades steer when unavailable", async () => {
+    const { gateway, engine, store } = await startHarness({ turnSteer: false });
+
+    // Simulate an active turn
+    engine.emitNotification("turn/started", { threadId: "t-bg", turn: { id: "u1" } });
+
+    // Request steer while upstream lacks turn/steer -> gracefully degrades to durable queue
+    const res = await gateway.enqueueSubmission({
+      threadId: "t-bg",
+      idempotencyKey: "bg-1",
+      mode: "steer",
+      payload: { input: [{ type: "text", text: "follow-up task" }] },
+    });
+    expect(res.degraded).toBe(true);
+    expect(res.dispatchedImmediately).toBe(false);
+    expect(store.listQueuedSubmissions({ threadId: "t-bg" })).toHaveLength(1);
+
+    // With 0 browser tabs connected, turn completes -> Gateway auto-drains queue!
+    engine.emitNotification("turn/completed", { threadId: "t-bg", turn: { id: "u1" }, status: "completed" });
+    await waitFor(() => engine.requests.some((r) => r.method === "turn/start"));
+
+    expect(engine.requests[0].method).toBe("turn/start");
+    expect((engine.requests[0].params as { threadId: string }).threadId).toBe("t-bg");
+    expect(store.listQueuedSubmissions({ threadId: "t-bg" })).toHaveLength(0);
+  });
+});

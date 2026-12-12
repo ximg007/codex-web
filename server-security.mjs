@@ -29,7 +29,12 @@ export function isAllowedLoopbackOrigin(origin, expectedPort) {
   }
   if (expectedPort !== undefined && expectedPort !== null) {
     const originPort = parsed.port || (parsed.protocol === "https:" ? "443" : "80");
-    if (String(originPort) !== String(expectedPort)) {
+    if (Array.isArray(expectedPort) || expectedPort instanceof Set) {
+      const allowed = new Set(Array.from(expectedPort, (port) => String(port)));
+      if (!allowed.has(String(originPort))) {
+        return false;
+      }
+    } else if (String(originPort) !== String(expectedPort)) {
       return false;
     }
   }

@@ -1,0 +1,56 @@
+import type { IncomingMessage, ServerResponse } from "node:http";
+import type { WebSocket } from "ws";
+import type { AgentEnginePort, GatewayEvent, PendingApprovalRecord } from "./types.d.mts";
+import type { GatewayStore } from "./store.d.mts";
+import type { PolicyEngine } from "./policy-engine.d.mts";
+import type { BudgetGuard } from "./budget-guard.d.mts";
+import type { TriggerEngine } from "./trigger-engine.d.mts";
+import type { McpControlServer } from "./mcp-control-server.d.mts";
+import type { EpisodeExtractor, EvolutionDistiller } from "./evolution-engine.d.mts";
+import type { ChannelHub } from "./channel-hub.d.mts";
+
+export class CodexGateway {
+  engine: AgentEnginePort;
+  store: GatewayStore;
+  policyEngine: PolicyEngine;
+  episodeExtractor: EpisodeExtractor;
+  evolutionDistiller: EvolutionDistiller;
+  budgetGuard: BudgetGuard;
+  triggerEngine: TriggerEngine;
+  mcpServer: McpControlServer;
+  channelHub: ChannelHub;
+  constructor(opts: {
+    engine: AgentEnginePort;
+    store: GatewayStore;
+    enableDesktopNotifications?: boolean;
+    triggerTickIntervalMs?: number;
+    skillsRoot?: string;
+    memoryNotesRoot?: string;
+    fetchImpl?: typeof globalThis.fetch;
+  });
+  start(): Promise<void>;
+  stop(): Promise<void>;
+  getStatusSummary(): Record<string, unknown>;
+  attachWsClient(ws: WebSocket): void;
+  attachGwClient(ws: WebSocket, reqUrl?: string): void;
+  handleHttpRequest(req: IncomingMessage, res: ServerResponse): Promise<boolean>;
+  enqueueSubmission(input: {
+    threadId: string;
+    idempotencyKey?: string;
+    payload?: Record<string, unknown>;
+    mode?: "queue" | "steer";
+  }): Promise<{
+    dispatchedImmediately: boolean;
+    degraded: boolean;
+    deduplicated?: boolean;
+    result?: unknown;
+    record?: unknown;
+  }>;
+  drainQueueForThread(threadId: string): Promise<void>;
+  resolveApproval(
+    requestId: string | number,
+    resolution: { result?: unknown; error?: unknown },
+    resolvedBy?: string,
+  ): { won: boolean; record: PendingApprovalRecord | null };
+  broadcastGatewayEvent(event: GatewayEvent): void;
+}

@@ -1,21 +1,10 @@
 #!/bin/bash
-# Start Codex Web: launches app-server + Vite dev server
+# Start Codex Web in dev mode: launches codex-gateway (attached to managed daemon) + Vite dev server
 set -e
 
-APP_SERVER_PORT="${APP_SERVER_PORT:-8099}"
+GATEWAY_PORT="${GATEWAY_PORT:-8099}"
 WEB_PORT="${WEB_PORT:-5180}"
 
-echo "Starting Codex app-server on ws://127.0.0.1:${APP_SERVER_PORT}..."
-codex app-server --listen "ws://127.0.0.1:${APP_SERVER_PORT}" &
-APP_PID=$!
-
-# Trap to kill app-server on exit
-trap "kill $APP_PID 2>/dev/null; exit" INT TERM EXIT
-
-# Wait for app-server to be ready
-sleep 1.5
-
-echo "Starting Vite dev server on http://127.0.0.1:${WEB_PORT}..."
 cd "$(dirname "$0")"
 
 # Check if node_modules exist
@@ -24,5 +13,14 @@ if [ ! -d "node_modules" ]; then
   npm install
 fi
 
-# Start Vite (it proxies /ws to the app-server)
-npx vite --port "$WEB_PORT"
+echo "Starting Codex Web Gateway on http://127.0.0.1:${GATEWAY_PORT}..."
+PORT="$GATEWAY_PORT" ALLOWED_ORIGIN_PORTS="${GATEWAY_PORT},${WEB_PORT}" node server.mjs &
+GW_PID=$!
+
+# Trap to stop gateway cleanly on exit
+trap "kill $GW_PID 2>/dev/null; exit" INT TERM EXIT
+
+sleep 1
+
+echo "Starting Vite dev server on http://127.0.0.1:${WEB_PORT}..."
+GATEWAY_PORT="$GATEWAY_PORT" npx vite --port "$WEB_PORT"

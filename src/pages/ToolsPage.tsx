@@ -15,6 +15,7 @@ import {
 import { useCodex } from "@/contexts/CodexContext";
 import { cn } from "@/lib/utils";
 import type { McpServerConnectionStatus, McpServerStatus, RateLimitWindow } from "@/lib/types";
+import { EvolutionInbox } from "@/components/EvolutionInbox";
 
 function formatResetTime(resetsAt: number | null): string {
   if (!resetsAt) return "";
@@ -431,6 +432,8 @@ export default function ToolsPage() {
               </div>
             )}
           </section>
+
+          <EvolutionInbox />
         </div>
       </div>
     </div>

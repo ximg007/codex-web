@@ -1,0 +1,1044 @@
+import { WebSocket } from "ws";
+import { PolicyEngine } from "./policy-engine.mjs";
+import { BudgetGuard } from "./budget-guard.mjs";
+import { TriggerEngine, verifyWebhookSignature } from "./trigger-engine.mjs";
+import { McpControlServer } from "./mcp-control-server.mjs";
+import { EpisodeExtractor, EvolutionDistiller } from "./evolution-engine.mjs";
+import { ChannelHub } from "./channel-hub.mjs";
+
+function extractThreadId(params) {
+  if (!params || typeof params !== "object") return null;
+  if (typeof params.threadId === "string" && params.threadId) return params.threadId;
+  if (typeof params.thread_id === "string" && params.thread_id) return params.thread_id;
+  if (params.thread && typeof params.thread.id === "string") return params.thread.id;
+  return null;
+}
+
+function extractTurnId(params) {
+  if (!params || typeof params !== "object") return null;
+  if (typeof params.turnId === "string" && params.turnId) return params.turnId;
+  if (params.turn && typeof params.turn.id === "string") return params.turn.id;
+  return null;
+}
+
+function safeSend(ws, obj) {
+  if (ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify(obj));
+  }
+}
+
+/**
+ * CodexGateway: Durable P6 Control Plane sitting between all client surfaces
+ * (/ws backward-compatible SPA, /gw structured seq-replay clients, HTTP API)
+ * and an interchangeable AgentEnginePort kernel.
+ */
+export class CodexGateway {
+  constructor({
+    engine,
+    store,
+    enableDesktopNotifications = false,
+    triggerTickIntervalMs = 15_000,
+    skillsRoot,
+    memoryNotesRoot,
+    fetchImpl,
+  }) {
+    this.engine = engine;
+    this.store = store;
+    this.policyEngine = new PolicyEngine({ store });
+    this.channelHub = new ChannelHub({
+      store,
+      gateway: this,
+      ...(fetchImpl ? { fetchImpl } : {}),
+      enableMacOsAlerts: enableDesktopNotifications,
+    });
+    this.episodeExtractor = new EpisodeExtractor({
+      store,
+      onEpisode: (episode) => {
+        const event = this.store.appendEvent({
+          threadId: episode.threadId,
+          runId: episode.runId,
+          source: "gateway",
+          kind: "gateway/episodeRecorded",
+          payload: episode,
+        });
+        this.broadcastGatewayEvent(event);
+      },
+    });
+    this.evolutionDistiller = new EvolutionDistiller({
+      store,
+      ...(skillsRoot ? { skillsRoot } : {}),
+      ...(memoryNotesRoot ? { memoryNotesRoot } : {}),
+      onCandidate: (candidate) => {
+        const event = this.store.appendEvent({
+          source: "gateway",
+          kind: "gateway/evolutionCandidateCreated",
+          payload: candidate,
+        });
+        this.broadcastGatewayEvent(event);
+      },
+    });
+    this.budgetGuard = new BudgetGuard({
+      engine,
+      store,
+      onBreach: (breach) => {
+        const event = this.store.appendEvent({
+          threadId: breach.threadId,
+          runId: breach.runId,
+          source: "gateway",
+          kind: "gateway/budgetExceeded",
+          payload: breach,
+        });
+        this.broadcastGatewayEvent(event);
+        this.broadcastWsNotification("gateway/budgetExceeded", breach);
+        this.episodeExtractor.extractForRun(breach.runId);
+      },
+    });
+    this.triggerEngine = new TriggerEngine({
+      engine,
+      store,
+      budgetGuard: this.budgetGuard,
+      tickIntervalMs: triggerTickIntervalMs,
+      onEvent: (ev) => {
+        const event = this.store.appendEvent({
+          threadId: ev.threadId,
+          runId: ev.runId,
+          source: "trigger",
+          kind: ev.kind,
+          payload: ev.payload,
+        });
+        this.broadcastGatewayEvent(event);
+      },
+    });
+    this.mcpServer = new McpControlServer({
+      gateway: this,
+      store,
+      triggerEngine: this.triggerEngine,
+      enableDesktopNotifications,
+    });
+
+    /** @type {Set<{ id: string, ws: WebSocket }>} */
+    this.wsClients = new Set();
+    /** @type {Set<{ id: string, ws: WebSocket, threadId: string | null }>} */
+    this.gwClients = new Set();
+    this.clientSeq = 1;
+    this.drainingThreads = new Set();
+    this.unsubs = [];
+  }
+
+  async start() {
+    this.unsubs.push(
+      this.engine.onNotification((method, params) => this.handleUpstreamNotification(method, params)),
+      this.engine.onServerRequest((requestId, method, params) =>
+        this.handleUpstreamServerRequest(requestId, method, params),
+      ),
+      this.engine.onStatusChange((status) => this.handleEngineStatusChange(status)),
+    );
+    await this.engine.start();
+    this.triggerEngine.start();
+  }
+
+  async stop() {
+    this.triggerEngine.stop();
+    this.budgetGuard.stop();
+    for (const unsub of this.unsubs) unsub();
+    this.unsubs = [];
+    for (const client of this.wsClients) {
+      try {
+        client.ws.close();
+      } catch {
+        // ignore
+      }
+    }
+    for (const client of this.gwClients) {
+      try {
+        client.ws.close();
+      } catch {
+        // ignore
+      }
+    }
+    this.wsClients.clear();
+    this.gwClients.clear();
+    await this.engine.stop();
+    this.store.close();
+  }
+
+  getStatusSummary() {
+    const engineStatus = this.engine.getStatus();
+    const dbStats = this.store.getStats();
+    return {
+      status: engineStatus.state === "ready" ? "ok" : "degraded",
+      appServerAlive: engineStatus.state === "ready",
+      upstreamState: engineStatus.state,
+      runtime: engineStatus.runtime,
+      capabilities: engineStatus.capabilities,
+      reconnectAttempts: engineStatus.reconnectAttempts,
+      lastError: engineStatus.lastError,
+      connectedClients: {
+        ws: this.wsClients.size,
+        gw: this.gwClients.size,
+      },
+      store: dbStats,
+    };
+  }
+
+  handleEngineStatusChange(status) {
+    const event = this.store.appendEvent({
+      source: "gateway",
+      kind: "gateway/upstreamStatus",
+      payload: {
+        state: status.state,
+        mode: status.runtime?.mode ?? null,
+        appServerVersion: status.runtime?.appServerVersion ?? null,
+        cliVersion: status.runtime?.cliVersion ?? null,
+        versionSkew: status.runtime?.versionSkew ?? false,
+        lastError: status.lastError,
+      },
+    });
+    this.broadcastGatewayEvent(event);
+  }
+
+  handleUpstreamNotification(method, params) {
+    const threadId = extractThreadId(params);
+    const turnId = extractTurnId(params);
+    let activeRun = threadId ? this.store.getActiveRunForThread(threadId) : null;
+
+    if (method === "turn/started" && threadId) {
+      if (!activeRun) {
+        activeRun = this.store.createRun({ threadId, turnId, status: "running" });
+      } else if (turnId && activeRun.turnId !== turnId) {
+        activeRun = this.store.updateRun(activeRun.runId, { turnId, status: "running" });
+      }
+      this.budgetGuard.observeTurnStarted(activeRun);
+    } else if (method === "thread/tokenUsage/updated" && activeRun && params && typeof params === "object") {
+      this.store.updateRun(activeRun.runId, { usage: params });
+      this.budgetGuard.observeTokenUsage(activeRun, params);
+    } else if (method === "serverRequest/resolved" && params && typeof params === "object") {
+      const resolvedId = params.requestId ?? params.id;
+      if (resolvedId !== undefined && resolvedId !== null) {
+        this.store.markApprovalExternallyResolved(resolvedId);
+      }
+    } else if (method === "turn/completed" && threadId) {
+      if (activeRun) {
+        this.budgetGuard.disarmRun(activeRun.runId);
+        if (activeRun.status !== "budget_exceeded") {
+        const statusValue =
+          params && typeof params === "object" && typeof params.status === "string"
+            ? params.status
+            : "completed";
+        const mappedStatus =
+          statusValue === "interrupted"
+            ? "interrupted"
+            : statusValue === "failed"
+              ? "failed"
+              : "completed";
+        this.store.updateRun(activeRun.runId, {
+          turnId: turnId || activeRun.turnId,
+          status: mappedStatus,
+          endedAt: Date.now(),
+          exitReason: statusValue,
+        });
+        }
+      }
+    }
+
+    const event = this.store.appendEvent({
+      threadId,
+      runId: activeRun?.runId ?? null,
+      source: "upstream",
+      kind: method,
+      payload: params ?? null,
+    });
+
+    // Fan out to all /ws clients (native JSON-RPC notification format)
+    const rpcFrame = { jsonrpc: "2.0", method, params };
+    for (const client of this.wsClients) {
+      safeSend(client.ws, rpcFrame);
+    }
+    // Fan out to all /gw clients (structured event with monotonic seq)
+    this.broadcastGatewayEvent(event);
+
+    // Auto-drain durable server-side queue when a turn finishes (even with 0 browsers open!)
+    if (method === "turn/completed" && threadId) {
+      if (activeRun) {
+        const episode = this.episodeExtractor.extractForRun(activeRun.runId);
+        if (activeRun.triggerId) {
+          const latestRun = this.store.getRun(activeRun.runId) || activeRun;
+          void this.channelHub.notifyRunCompleted(latestRun, episode);
+        }
+      }
+      void this.drainQueueForThread(threadId);
+    }
+  }
+
+  handleUpstreamServerRequest(rawRequestId, method, params) {
+    const threadId = extractThreadId(params);
+    const activeRun = threadId ? this.store.getActiveRunForThread(threadId) : null;
+    const trigger = activeRun?.triggerId ? this.store.getTrigger(activeRun.triggerId) : null;
+    const evaluation = this.policyEngine.evaluate({
+      method,
+      params,
+      run: activeRun,
+      trigger,
+    });
+
+    const record = this.store.recordPendingApproval({
+      rawRequestId,
+      threadId,
+      runId: activeRun?.runId ?? null,
+      method,
+      params,
+      policyDecision:
+        evaluation.action === "ask" ? null : `${evaluation.action}:${evaluation.ruleId}`,
+    });
+
+    const event = this.store.appendEvent({
+      threadId,
+      runId: activeRun?.runId ?? null,
+      source: "upstream",
+      kind: `serverRequest:${method}`,
+      payload: { requestId: rawRequestId, method, params, policy: evaluation },
+    });
+    this.broadcastGatewayEvent(event);
+
+    if (evaluation.action === "allow" || evaluation.action === "deny") {
+      const autoPayload = this.policyEngine.buildAutoResponsePayload(method, evaluation.action);
+      this.resolveApproval(rawRequestId, { result: autoPayload }, `policy:${evaluation.ruleId}`);
+      const policyEvent = this.store.appendEvent({
+        threadId,
+        runId: activeRun?.runId ?? null,
+        source: "gateway",
+        kind: "gateway/policyDecision",
+        payload: {
+          requestId: rawRequestId,
+          method,
+          evaluation,
+          response: autoPayload,
+        },
+      });
+      this.broadcastGatewayEvent(policyEvent);
+      return this.store.getApproval(rawRequestId);
+    }
+
+    const rpcFrame = { jsonrpc: "2.0", id: rawRequestId, method, params };
+    for (const client of this.wsClients) {
+      safeSend(client.ws, rpcFrame);
+    }
+    if (record) {
+      void this.channelHub.notifyApprovalRequired(record);
+    }
+    return record;
+  }
+
+  resolveApproval(requestId, { result, error }, resolvedBy = "client") {
+    const { won, record } = this.store.resolveApprovalAtomic(
+      requestId,
+      error ? { error } : { result: result ?? {} },
+      resolvedBy,
+    );
+    if (!won || !record) {
+      return { won: false, record };
+    }
+
+    // Forward exactly once upstream using the original JSON-RPC id type (number or string)
+    this.engine.respondToServerRequest(record.rawRequestId, result, error);
+
+    const resolvedParams = {
+      threadId: record.threadId,
+      requestId: record.rawRequestId,
+      resolvedBy,
+    };
+    const event = this.store.appendEvent({
+      threadId: record.threadId,
+      runId: record.runId,
+      source: "gateway",
+      kind: "serverRequest/resolved",
+      payload: resolvedParams,
+    });
+
+    // Dismiss approval cards across every connected tab immediately
+    const rpcNotif = { jsonrpc: "2.0", method: "serverRequest/resolved", params: resolvedParams };
+    for (const client of this.wsClients) {
+      safeSend(client.ws, rpcNotif);
+    }
+    this.broadcastGatewayEvent(event);
+    return { won: true, record };
+  }
+
+  async enqueueSubmission({ threadId, idempotencyKey, payload, mode = "queue" }) {
+    if (!threadId || typeof threadId !== "string") {
+      throw new Error("threadId is required");
+    }
+    const capabilities = this.engine.getCapabilities();
+    const activeRun = this.store.getActiveRunForThread(threadId);
+
+    // If caller asked for steer while a run is active AND upstream supports turn/steer, dispatch immediately
+    if (mode === "steer" && activeRun && capabilities?.features?.turnSteer !== false) {
+      const steerParams = {
+        threadId,
+        ...(activeRun.turnId ? { expectedTurnId: activeRun.turnId } : {}),
+        ...(payload || {}),
+      };
+      const result = await this.engine.request("turn/steer", steerParams);
+      const event = this.store.appendEvent({
+        threadId,
+        runId: activeRun.runId,
+        source: "gateway",
+        kind: "gateway/turnSteered",
+        payload: { threadId, idempotencyKey, mode: "steer" },
+      });
+      this.broadcastGatewayEvent(event);
+      return { dispatchedImmediately: true, degraded: false, result };
+    }
+
+    // Explicit degradation when turn/steer is unavailable or mode === "queue"
+    const degraded = mode === "steer" && capabilities?.features?.turnSteer === false;
+    const { record, deduplicated } = this.store.enqueueSubmission({
+      threadId,
+      idempotencyKey,
+      payload: payload || {},
+      mode: degraded ? "queue" : mode,
+    });
+
+    if (!deduplicated) {
+      const event = this.store.appendEvent({
+        threadId,
+        source: "gateway",
+        kind: "gateway/queueUpdated",
+        payload: { action: "enqueued", degraded, record },
+      });
+      this.broadcastGatewayEvent(event);
+      this.broadcastWsNotification("gateway/queueUpdated", { threadId, action: "enqueued", degraded, record });
+    }
+
+    // If no active run is in flight, drain immediately
+    if (!activeRun && !deduplicated) {
+      void this.drainQueueForThread(threadId);
+    }
+
+    return { dispatchedImmediately: false, degraded, deduplicated, record };
+  }
+
+  async drainQueueForThread(threadId) {
+    if (!threadId || this.drainingThreads.has(threadId)) return;
+    if (this.store.getActiveRunForThread(threadId)) return;
+
+    this.drainingThreads.add(threadId);
+    try {
+      const next = this.store.claimNextQueuedSubmission(threadId);
+      if (!next) return;
+
+      const run = this.store.createRun({ threadId, status: "running" });
+      try {
+        const turnParams = { threadId, ...(next.payload || {}) };
+        const result = await this.engine.request("turn/start", turnParams);
+        const turnId = extractTurnId(result);
+        if (turnId) {
+          this.store.updateRun(run.runId, { turnId });
+        }
+        this.store.markQueuedSubmission(next.id, "dispatched");
+        const event = this.store.appendEvent({
+          threadId,
+          runId: run.runId,
+          source: "gateway",
+          kind: "gateway/queueDispatched",
+          payload: { id: next.id, threadId, turnId },
+        });
+        this.broadcastGatewayEvent(event);
+        this.broadcastWsNotification("gateway/queueDispatched", { id: next.id, threadId, turnId });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        this.store.updateRun(run.runId, {
+          status: "failed",
+          endedAt: Date.now(),
+          exitReason: message,
+        });
+        this.store.markQueuedSubmission(next.id, "failed", message);
+        const event = this.store.appendEvent({
+          threadId,
+          runId: run.runId,
+          source: "gateway",
+          kind: "gateway/queueFailed",
+          payload: { id: next.id, threadId, error: message },
+        });
+        this.broadcastGatewayEvent(event);
+      }
+    } finally {
+      this.drainingThreads.delete(threadId);
+    }
+  }
+
+  broadcastGatewayEvent(event) {
+    for (const client of this.gwClients) {
+      if (client.threadId && event.threadId && client.threadId !== event.threadId) {
+        continue;
+      }
+      safeSend(client.ws, { type: "event", event });
+    }
+  }
+
+  broadcastWsNotification(method, params) {
+    const rpcFrame = { jsonrpc: "2.0", method, params };
+    for (const client of this.wsClients) {
+      safeSend(client.ws, rpcFrame);
+    }
+  }
+
+  async handleGatewayControlMethod(method, params) {
+    switch (method) {
+      case "gateway/status":
+        return this.getStatusSummary();
+      case "gateway/capabilities":
+        return this.engine.getCapabilities();
+      case "gateway/events/replay":
+        return {
+          latestSeq: this.store.getLatestSeq(),
+          events: this.store.listEventsAfter({
+            afterSeq: params?.afterSeq ?? 0,
+            threadId: params?.threadId ?? null,
+            limit: params?.limit ?? 500,
+          }),
+        };
+      case "gateway/queue/enqueue":
+        return this.enqueueSubmission({
+          threadId: params?.threadId,
+          idempotencyKey: params?.idempotencyKey,
+          payload: params?.payload,
+          mode: params?.mode || "queue",
+        });
+      case "gateway/queue/list":
+        return {
+          items: this.store.listQueuedSubmissions({
+            threadId: params?.threadId ?? null,
+            includeDone: Boolean(params?.includeDone),
+          }),
+        };
+      case "gateway/queue/remove":
+        return { removed: this.store.removeQueuedSubmission(params?.id) };
+      case "gateway/approvals/list":
+        return {
+          items: this.store.listPendingApprovals({ threadId: params?.threadId ?? null }),
+        };
+      case "gateway/approvals/resolve":
+        return this.resolveApproval(
+          params?.requestId,
+          { result: params?.result, error: params?.error },
+          params?.resolvedBy || "gw-client",
+        );
+      case "gateway/policy/list":
+        return { rules: this.store.listPolicyRules() };
+      case "gateway/policy/upsert":
+        return { rule: this.store.upsertPolicyRule(params || {}) };
+      case "gateway/policy/delete":
+        return { deleted: this.store.deletePolicyRule(params?.ruleId) };
+      case "gateway/triggers/list":
+        return { triggers: this.store.listTriggers() };
+      case "gateway/triggers/create":
+        return { trigger: this.triggerEngine.createTrigger(params || {}) };
+      case "gateway/triggers/fire":
+        return this.triggerEngine.fireTrigger(params?.triggerId, params?.event || {});
+      case "gateway/triggers/delete": {
+        const deleted = this.store.deleteTrigger(params?.triggerId);
+        this.triggerEngine.reconcileAll();
+        return { deleted };
+      }
+      case "gateway/evolution/episodes":
+        return {
+          episodes: this.store.searchEpisodes({
+            query: params?.query || "",
+            cwd: params?.cwd ?? null,
+            limit: params?.limit ?? 30,
+          }),
+        };
+      case "gateway/evolution/candidates":
+        return {
+          candidates: this.store.listEvolutionCandidates({ status: params?.status ?? null }),
+        };
+      case "gateway/evolution/distill":
+        return this.evolutionDistiller.distill({
+          cwd: params?.cwd ?? null,
+          minEpisodes: params?.minEpisodes ?? 2,
+        });
+      case "gateway/evolution/verify":
+        return { candidate: this.evolutionDistiller.evaluateCandidate(params?.candidateId) };
+      case "gateway/evolution/apply":
+        return this.evolutionDistiller.applyCandidate(params?.candidateId);
+      case "gateway/evolution/reject":
+        return { candidate: this.evolutionDistiller.rejectCandidate(params?.candidateId) };
+      case "gateway/channels/list":
+        return { channels: this.store.listChannels() };
+      case "gateway/channels/upsert":
+        return { channel: this.store.upsertChannel(params || {}) };
+      case "gateway/channels/delete":
+        return { deleted: this.store.deleteChannel(params?.channelId) };
+      default:
+        return null;
+    }
+  }
+
+  attachWsClient(ws) {
+    const client = { id: `ws-${this.clientSeq++}`, ws };
+    this.wsClients.add(client);
+
+    ws.on("message", async (raw) => {
+      let msg;
+      try {
+        msg = JSON.parse(raw.toString());
+      } catch {
+        return;
+      }
+
+      // 1. Client response to an upstream ServerRequest (approval/elicitation)
+      if (msg.id !== undefined && msg.method === undefined) {
+        this.resolveApproval(msg.id, { result: msg.result, error: msg.error }, client.id);
+        return;
+      }
+
+      // 2. Client notification
+      if (msg.id === undefined && typeof msg.method === "string") {
+        if (msg.method === "initialized") {
+          // Gateway already completed upstream initialize/initialized handshake.
+          // Replay any currently pending approvals so newly opened tabs immediately see them.
+          for (const pending of this.store.listPendingApprovals()) {
+            safeSend(ws, {
+              jsonrpc: "2.0",
+              id: pending.rawRequestId,
+              method: pending.method,
+              params: pending.params,
+            });
+          }
+          return;
+        }
+        this.engine.notify(msg.method, msg.params);
+        return;
+      }
+
+      // 3. Client JSON-RPC request
+      if (msg.id !== undefined && typeof msg.method === "string") {
+        const clientId = msg.id;
+        const method = msg.method;
+        const params = msg.params;
+
+        try {
+          if (method === "initialize") {
+            const initResult = this.engine.getInitResult();
+            if (initResult) {
+              safeSend(ws, { jsonrpc: "2.0", id: clientId, result: initResult });
+              return;
+            }
+          }
+
+          if (method.startsWith("gateway/")) {
+            const gwResult = await this.handleGatewayControlMethod(method, params);
+            if (gwResult !== null) {
+              safeSend(ws, { jsonrpc: "2.0", id: clientId, result: gwResult });
+              return;
+            }
+          }
+
+          // Track interactive runs initiated through /ws
+          let trackedRun = null;
+          if (method === "turn/start") {
+            const threadId = extractThreadId(params);
+            if (threadId && !this.store.getActiveRunForThread(threadId)) {
+              trackedRun = this.store.createRun({ threadId, status: "running" });
+            }
+          }
+
+          const result = await this.engine.request(method, params);
+          if (trackedRun) {
+            const turnId = extractTurnId(result);
+            if (turnId) this.store.updateRun(trackedRun.runId, { turnId });
+          }
+          safeSend(ws, { jsonrpc: "2.0", id: clientId, result });
+        } catch (err) {
+          safeSend(ws, {
+            jsonrpc: "2.0",
+            id: clientId,
+            error: {
+              code: typeof err?.code === "number" ? err.code : -32603,
+              message: err instanceof Error ? err.message : String(err),
+              ...(err?.data !== undefined ? { data: err.data } : {}),
+            },
+          });
+        }
+      }
+    });
+
+    const detach = () => this.wsClients.delete(client);
+    ws.on("close", detach);
+    ws.on("error", detach);
+  }
+
+  attachGwClient(ws, reqUrl = "/gw") {
+    const parsed = new URL(reqUrl, "http://127.0.0.1");
+    const afterSeq = parseInt(parsed.searchParams.get("afterSeq") || "0", 10) || 0;
+    const threadId = parsed.searchParams.get("threadId") || null;
+    const client = { id: `gw-client-${this.clientSeq++}`, ws, threadId };
+    this.gwClients.add(client);
+
+    const replayEvents =
+      parsed.searchParams.has("afterSeq")
+        ? this.store.listEventsAfter({ afterSeq, threadId, limit: 1000 })
+        : [];
+
+    safeSend(ws, {
+      type: "hello",
+      clientId: client.id,
+      status: this.getStatusSummary(),
+      latestSeq: this.store.getLatestSeq(),
+      pendingApprovals: this.store.listPendingApprovals({ threadId }),
+      replayedCount: replayEvents.length,
+    });
+
+    for (const event of replayEvents) {
+      safeSend(ws, { type: "event", replayed: true, event });
+    }
+
+    ws.on("message", async (raw) => {
+      let msg;
+      try {
+        msg = JSON.parse(raw.toString());
+      } catch {
+        return;
+      }
+      if (msg.id !== undefined && typeof msg.method === "string") {
+        try {
+          const result = msg.method.startsWith("gateway/")
+            ? await this.handleGatewayControlMethod(msg.method, msg.params)
+            : await this.engine.request(msg.method, msg.params);
+          safeSend(ws, { jsonrpc: "2.0", id: msg.id, result });
+        } catch (err) {
+          safeSend(ws, {
+            jsonrpc: "2.0",
+            id: msg.id,
+            error: {
+              code: typeof err?.code === "number" ? err.code : -32603,
+              message: err instanceof Error ? err.message : String(err),
+            },
+          });
+        }
+      }
+    });
+
+    const detach = () => this.gwClients.delete(client);
+    ws.on("close", detach);
+    ws.on("error", detach);
+  }
+
+  async readJsonBody(req) {
+    const raw = await this.readRawBody(req);
+    const text = raw.toString("utf8").trim();
+    return text ? JSON.parse(text) : {};
+  }
+
+  async readRawBody(req) {
+    const chunks = [];
+    let total = 0;
+    for await (const chunk of req) {
+      total += chunk.length;
+      if (total > 1_048_576) {
+        throw new Error("Request body too large");
+      }
+      chunks.push(chunk);
+    }
+    return Buffer.concat(chunks);
+  }
+
+  async handleHttpRequest(req, res) {
+    const parsed = new URL(req.url || "/", "http://127.0.0.1");
+    const pathname = parsed.pathname;
+
+    const sendJson = (statusCode, body) => {
+      res.writeHead(statusCode, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(body));
+    };
+
+    if (pathname === "/healthz") {
+      const summary = this.getStatusSummary();
+      sendJson(summary.appServerAlive ? 200 : 503, {
+        status: summary.status,
+        appServerAlive: summary.appServerAlive,
+        upstreamState: summary.upstreamState,
+        mode: summary.runtime?.mode ?? null,
+        appServerVersion: summary.runtime?.appServerVersion ?? null,
+        cliVersion: summary.runtime?.cliVersion ?? null,
+        versionSkew: summary.runtime?.versionSkew ?? false,
+        latestSeq: summary.store.latestSeq,
+      });
+      return true;
+    }
+
+    // Zero-fork Streamable HTTP MCP endpoint (`codex-web-control`)
+    if (pathname === "/mcp") {
+      if (req.method !== "POST") {
+        sendJson(405, { error: "Use POST for MCP JSON-RPC" });
+        return true;
+      }
+      try {
+        const rpcMsg = await this.readJsonBody(req);
+        const rpcResponse = await this.mcpServer.handleRpcMessage(rpcMsg);
+        if (rpcResponse === null) {
+          res.writeHead(202);
+          res.end();
+        } else {
+          sendJson(200, rpcResponse);
+        }
+      } catch (err) {
+        sendJson(400, {
+          jsonrpc: "2.0",
+          id: null,
+          error: { code: -32700, message: err instanceof Error ? err.message : "Parse error" },
+        });
+      }
+      return true;
+    }
+
+    if (!pathname.startsWith("/api/gateway")) {
+      return false;
+    }
+
+    try {
+      if (req.method === "GET" && pathname === "/api/gateway/status") {
+        sendJson(200, this.getStatusSummary());
+        return true;
+      }
+      if (req.method === "GET" && pathname === "/api/gateway/capabilities") {
+        sendJson(200, this.engine.getCapabilities() ?? { available: false });
+        return true;
+      }
+      if (req.method === "GET" && pathname === "/api/gateway/events") {
+        const afterSeq = parseInt(parsed.searchParams.get("afterSeq") || "0", 10) || 0;
+        const threadId = parsed.searchParams.get("threadId") || null;
+        const limit = parseInt(parsed.searchParams.get("limit") || "200", 10) || 200;
+        sendJson(200, {
+          latestSeq: this.store.getLatestSeq(),
+          events: this.store.listEventsAfter({ afterSeq, threadId, limit }),
+        });
+        return true;
+      }
+      if (req.method === "GET" && pathname === "/api/gateway/queue") {
+        const threadId = parsed.searchParams.get("threadId") || null;
+        const includeDone = parsed.searchParams.get("includeDone") === "1";
+        sendJson(200, {
+          items: this.store.listQueuedSubmissions({ threadId, includeDone }),
+        });
+        return true;
+      }
+      if (req.method === "POST" && pathname === "/api/gateway/queue") {
+        const body = await this.readJsonBody(req);
+        const result = await this.enqueueSubmission({
+          threadId: body.threadId,
+          idempotencyKey: body.idempotencyKey,
+          payload: body.payload,
+          mode: body.mode || "queue",
+        });
+        sendJson(201, result);
+        return true;
+      }
+      const queueDeleteMatch = pathname.match(/^\/api\/gateway\/queue\/([^/]+)$/);
+      if (req.method === "DELETE" && queueDeleteMatch) {
+        const removed = this.store.removeQueuedSubmission(decodeURIComponent(queueDeleteMatch[1]));
+        sendJson(removed ? 200 : 404, { removed });
+        return true;
+      }
+      if (req.method === "GET" && pathname === "/api/gateway/approvals") {
+        const threadId = parsed.searchParams.get("threadId") || null;
+        sendJson(200, { items: this.store.listPendingApprovals({ threadId }) });
+        return true;
+      }
+      const approvalResolveMatch = pathname.match(/^\/api\/gateway\/approvals\/([^/]+)\/resolve$/);
+      if (req.method === "POST" && approvalResolveMatch) {
+        const body = await this.readJsonBody(req);
+        const out = this.resolveApproval(
+          decodeURIComponent(approvalResolveMatch[1]),
+          { result: body.result, error: body.error },
+          body.resolvedBy || "http-api",
+        );
+        sendJson(out.won ? 200 : 409, out);
+        return true;
+      }
+      if (req.method === "GET" && pathname === "/api/gateway/policy") {
+        sendJson(200, { rules: this.store.listPolicyRules() });
+        return true;
+      }
+      if (req.method === "POST" && pathname === "/api/gateway/policy") {
+        const body = await this.readJsonBody(req);
+        sendJson(201, { rule: this.store.upsertPolicyRule(body) });
+        return true;
+      }
+      const policyDeleteMatch = pathname.match(/^\/api\/gateway\/policy\/([^/]+)$/);
+      if (req.method === "DELETE" && policyDeleteMatch) {
+        const deleted = this.store.deletePolicyRule(decodeURIComponent(policyDeleteMatch[1]));
+        sendJson(deleted ? 200 : 404, { deleted });
+        return true;
+      }
+      if (req.method === "GET" && pathname === "/api/gateway/triggers") {
+        sendJson(200, { triggers: this.store.listTriggers() });
+        return true;
+      }
+      if (req.method === "POST" && pathname === "/api/gateway/triggers") {
+        const body = await this.readJsonBody(req);
+        sendJson(201, { trigger: this.triggerEngine.createTrigger(body) });
+        return true;
+      }
+      const triggerFireMatch = pathname.match(/^\/api\/gateway\/triggers\/([^/]+)\/fire$/);
+      if (req.method === "POST" && triggerFireMatch) {
+        const body = await this.readJsonBody(req);
+        const out = await this.triggerEngine.fireTrigger(
+          decodeURIComponent(triggerFireMatch[1]),
+          body.event || {},
+        );
+        sendJson(200, out);
+        return true;
+      }
+      const triggerItemMatch = pathname.match(/^\/api\/gateway\/triggers\/([^/]+)$/);
+      if (triggerItemMatch) {
+        const triggerId = decodeURIComponent(triggerItemMatch[1]);
+        if (req.method === "PATCH") {
+          const body = await this.readJsonBody(req);
+          const updated = this.store.updateTrigger(triggerId, body);
+          this.triggerEngine.reconcileAll();
+          sendJson(updated ? 200 : 404, { trigger: updated });
+          return true;
+        }
+        if (req.method === "DELETE") {
+          const deleted = this.store.deleteTrigger(triggerId);
+          this.triggerEngine.reconcileAll();
+          sendJson(deleted ? 200 : 404, { deleted });
+          return true;
+        }
+      }
+      const webhookMatch = pathname.match(/^\/api\/gateway\/webhooks\/([^/]+)$/);
+      if (req.method === "POST" && webhookMatch) {
+        const triggerId = decodeURIComponent(webhookMatch[1]);
+        const trigger = this.store.getTrigger(triggerId);
+        if (!trigger || trigger.kind !== "webhook" || !trigger.enabled) {
+          sendJson(404, { error: "Webhook trigger not found or disabled" });
+          return true;
+        }
+        const rawBody = await this.readRawBody(req);
+        const signature = req.headers["x-codex-signature"];
+        const secret = trigger.spec?.secret;
+        if (!verifyWebhookSignature(secret, rawBody, Array.isArray(signature) ? signature[0] : signature)) {
+          sendJson(401, { error: "Invalid webhook signature" });
+          return true;
+        }
+        const payloadText = rawBody.toString("utf8").trim();
+        const eventPayload = payloadText ? JSON.parse(payloadText) : {};
+        const out = await this.triggerEngine.fireTrigger(triggerId, eventPayload);
+        sendJson(202, out);
+        return true;
+      }
+      if (req.method === "GET" && pathname === "/api/gateway/episodes") {
+        const query = parsed.searchParams.get("q") || "";
+        const cwd = parsed.searchParams.get("cwd") || null;
+        const limit = parseInt(parsed.searchParams.get("limit") || "20", 10) || 20;
+        sendJson(200, { episodes: this.store.searchEpisodes({ query, cwd, limit }) });
+        return true;
+      }
+      if (req.method === "GET" && pathname === "/api/gateway/candidates") {
+        const status = parsed.searchParams.get("status") || null;
+        sendJson(200, { candidates: this.store.listEvolutionCandidates({ status }) });
+        return true;
+      }
+      if (req.method === "POST" && pathname === "/api/gateway/evolution/distill") {
+        const body = await this.readJsonBody(req);
+        const result = this.evolutionDistiller.distill({
+          cwd: body.cwd ?? null,
+          minEpisodes: body.minEpisodes ?? 2,
+        });
+        sendJson(200, result);
+        return true;
+      }
+      const candidateActionMatch = pathname.match(
+        /^\/api\/gateway\/candidates\/([^/]+)\/(verify|apply|reject)$/,
+      );
+      if (req.method === "POST" && candidateActionMatch) {
+        const candidateId = decodeURIComponent(candidateActionMatch[1]);
+        const action = candidateActionMatch[2];
+        if (action === "verify") {
+          sendJson(200, { candidate: this.evolutionDistiller.evaluateCandidate(candidateId) });
+          return true;
+        }
+        if (action === "apply") {
+          sendJson(200, this.evolutionDistiller.applyCandidate(candidateId));
+          return true;
+        }
+        if (action === "reject") {
+          sendJson(200, { candidate: this.evolutionDistiller.rejectCandidate(candidateId) });
+          return true;
+        }
+      }
+      if (req.method === "GET" && pathname === "/api/gateway/mcp-config") {
+        const host = req.headers.host || "127.0.0.1:5180";
+        const url = `http://${host}/mcp`;
+        sendJson(200, {
+          name: "codex-web-control",
+          url,
+          tomlSnippet: `[mcp_servers.codex-web-control]\nurl = "${url}"\n`,
+        });
+        return true;
+      }
+      if (req.method === "GET" && pathname === "/api/gateway/channels") {
+        sendJson(200, { channels: this.store.listChannels() });
+        return true;
+      }
+      if (req.method === "POST" && pathname === "/api/gateway/channels") {
+        const body = await this.readJsonBody(req);
+        sendJson(201, { channel: this.store.upsertChannel(body) });
+        return true;
+      }
+      const channelDeleteMatch = pathname.match(/^\/api\/gateway\/channels\/([^/]+)$/);
+      if (req.method === "DELETE" && channelDeleteMatch) {
+        const deleted = this.store.deleteChannel(decodeURIComponent(channelDeleteMatch[1]));
+        sendJson(deleted ? 200 : 404, { deleted });
+        return true;
+      }
+      if (req.method === "POST" && pathname === "/api/gateway/channels/approval-callback") {
+        const body = await this.readJsonBody(req);
+        const out = this.channelHub.handleRemoteApprovalCallback({
+          requestId: body.requestId,
+          decision: body.decision,
+          callbackToken: body.callbackToken,
+          result: body.result,
+          actor: body.actor || "remote",
+        });
+        sendJson(out.statusCode, out);
+        return true;
+      }
+      const channelInboundMatch = pathname.match(/^\/api\/gateway\/channels\/([^/]+)\/inbound$/);
+      if (req.method === "POST" && channelInboundMatch) {
+        const channelId = decodeURIComponent(channelInboundMatch[1]);
+        const channel = this.store.getChannel(channelId);
+        if (!channel || !channel.enabled) {
+          sendJson(404, { error: "Channel not found or disabled" });
+          return true;
+        }
+        const rawBody = await this.readRawBody(req);
+        if (channel.config?.secret) {
+          const sig = req.headers["x-codex-signature"];
+          if (!verifyWebhookSignature(channel.config.secret, rawBody, Array.isArray(sig) ? sig[0] : sig)) {
+            sendJson(401, { error: "Invalid channel signature" });
+            return true;
+          }
+        }
+        const payloadText = rawBody.toString("utf8").trim();
+        const body = payloadText ? JSON.parse(payloadText) : {};
+        const routed = await this.channelHub.routeInboundMessage({
+          channelId,
+          sessionKey: body.sessionKey,
+          text: body.text,
+          cwd: body.cwd || null,
+          idempotencyKey: body.idempotencyKey,
+        });
+        sendJson(202, routed);
+        return true;
+      }
+      sendJson(404, { error: "Unknown gateway API route" });
+      return true;
+    } catch (err) {
+      sendJson(400, { error: err instanceof Error ? err.message : String(err) });
+      return true;
+    }
+  }
+}

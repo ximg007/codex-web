@@ -8,6 +8,8 @@ describe("server-security (CSWSH & path traversal defense)", () => {
     expect(isAllowedLoopbackOrigin("http://127.0.0.1:5180", 5180)).toBe(true);
     expect(isAllowedLoopbackOrigin("http://localhost:5180", 5180)).toBe(true);
     expect(isAllowedLoopbackOrigin("http://[::1]:5180", 5180)).toBe(true);
+    expect(isAllowedLoopbackOrigin("http://127.0.0.1:5180", [8099, 5180])).toBe(true);
+    expect(isAllowedLoopbackOrigin("http://127.0.0.1:9999", [8099, 5180])).toBe(false);
 
     // Reject cross-origin and mismatched ports (CSWSH defense)
     expect(isAllowedLoopbackOrigin("https://evil.example", 5180)).toBe(false);
