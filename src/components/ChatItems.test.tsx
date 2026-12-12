@@ -477,4 +477,29 @@ describe("MessageItem inline edit & resend", () => {
       "Modified prompt in progress",
     );
   });
+
+  it("renders KV cache hit-rate micro-badge on completed assistant messages", () => {
+    render(
+      <MessageItem
+        role="assistant"
+        text="Done"
+        streaming={false}
+        cacheMetrics={{
+          hitRate: 0.92,
+          percentText: "92.0%",
+          tier: "high",
+          inputTokens: 10000,
+          cachedInputTokens: 9200,
+          outputTokens: 300,
+          reasoningOutputTokens: 0,
+          tooltip: "KV 缓存命中 92.0%（前缀缓存健康）",
+        }}
+      />,
+    );
+
+    const badge = screen.getByTestId("turn-cache-badge");
+    expect(badge.textContent).toBe("KV 92.0%");
+    expect(badge.getAttribute("data-cache-tier")).toBe("high");
+    expect(badge.getAttribute("title")).toContain("92.0%");
+  });
 });

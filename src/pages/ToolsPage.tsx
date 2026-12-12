@@ -10,12 +10,21 @@ import {
   AlertCircle,
   CheckCircle2,
   Plug,
+  Webhook,
+  Blocks,
   X,
 } from "lucide-react";
 import { useCodex } from "@/contexts/CodexContext";
 import { cn } from "@/lib/utils";
 import type { McpServerConnectionStatus, McpServerStatus, RateLimitWindow } from "@/lib/types";
-import { EvolutionInbox } from "@/components/EvolutionInbox";
+import type { HookEventName } from "@/lib/protocol/generated/v2/HookEventName";
+import type { HookMetadata } from "@/lib/protocol/generated/v2/HookMetadata";
+import type { HookSource } from "@/lib/protocol/generated/v2/HookSource";
+import type { HookTrustStatus } from "@/lib/protocol/generated/v2/HookTrustStatus";
+import type { HooksListEntry } from "@/lib/protocol/generated/v2/HooksListEntry";
+import type { MarketplaceLoadErrorInfo } from "@/lib/protocol/generated/v2/MarketplaceLoadErrorInfo";
+import type { PluginMarketplaceEntry } from "@/lib/protocol/generated/v2/PluginMarketplaceEntry";
+import type { PluginSummary } from "@/lib/protocol/generated/v2/PluginSummary";
 
 function formatResetTime(resetsAt: number | null): string {
   if (!resetsAt) return "";
@@ -167,8 +176,68 @@ function McpServerCard({ server }: { server: McpServerStatus }) {
   );
 }
 
+const HOOK_EVENT_LABELS: Record<HookEventName, string> = {
+  sessionStart: "会话启动",
+  sessionEnd: "会话结束",
+  userPromptSubmit: "用户输入",
+  preModelRequest: "模型请求前",
+  postModelRequest: "模型响应后",
+  preToolUse: "工具调用前",
+  postToolUse: "工具调用后",
+  permissionRequest: "权限审批",
+  preCompact: "上下文压缩前",
+  postCompact: "上下文压缩后",
+  subagentStart: "子代理启动",
+  subagentStop: "子代理结束",
+  stop: "轮次结束",
+  interrupt: "执行中断",
+};
+
+const HOOK_SOURCE_LABELS: Record<HookSource, string> = {
+  user: "用户",
+  project: "项目",
+  plugin: "插件",
+  system: "系统",
+  mdm: "MDM",
+  sessionFlags: "会话参数",
+  cloudRequirements: "云端策略",
+  cloudManagedConfig: "云端配置",
+  legacyManagedConfigFile: "托管文件",
+  legacyManagedConfigMdm: "托管 MDM",
+  unknown: "未知",
+};
+
+const HOOK_TRUST_LABELS: Record<HookTrustStatus, string> = {
+  trusted: "已信任",
+  managed: "受管",
+  untrusted: "未信任",
+  modified: "已变更",
+};
+
+function formatHookHandler(hook: HookMetadata): string {
+  switch (hook.handlerType) {
+    case "command":
+      return hook.command;
+    case "mcpTool":
+      return `${hook.server} / ${hook.tool}`;
+    case "prompt":
+      return "Prompt 钩子";
+    case "agent":
+      return "Agent 钩子";
+    default:
+      return "未知处理器";
+  }
+}
+
+interface FlattenedPluginItem {
+  key: string;
+  marketplaceName: string;
+  plugin: PluginSummary;
+}
+
 export default function ToolsPage() {
   const {
+    client,
     initialized,
     skills,
     mcpServers,
@@ -185,6 +254,69 @@ export default function ToolsPage() {
   const [togglingPath, setTogglingPath] = useState<string | null>(null);
   const [skillQuery, setSkillQuery] = useState("");
   const [statusNotice, setStatusNotice] = useState<{ ok: boolean; message: string } | null>(null);
+  const [hookEntries, setHookEntries] = useState<HooksListEntry[]>([]);
+  const [hooksError, setHooksError] = useState<string | null>(null);
+  const [hookQuery, setHookQuery] = useState("");
+  const [installedMarketplaces, setInstalledMarketplaces] = useState<PluginMarketplaceEntry[]>([]);
+  const [catalogMarketplaces, setCatalogMarketplaces] = useState<PluginMarketplaceEntry[]>([]);
+  const [pluginLoadErrors, setPluginLoadErrors] = useState<MarketplaceLoadErrorInfo[]>([]);
+  const [pluginsError, setPluginsError] = useState<string | null>(null);
+  const [pluginTab, setPluginTab] = useState<"installed" | "catalog">("installed");
+  const [pluginQuery, setPluginQuery] = useState("");
+
+  const loadHooksAndPlugins = useCallback(
+    async (forceRefetch = false) => {
+      setHooksError(null);
+      setPluginsError(null);
+      const [hooksResult, installedResult, catalogResult] = await Promise.allSettled([
+        client.listHooks({}),
+        client.listInstalledPlugins(),
+        client.listPlugins({ marketplaceKinds: ["local"], forceRefetch }),
+      ]);
+
+      if (hooksResult.status === "fulfilled") {
+        setHookEntries(hooksResult.value?.data ?? []);
+      } else {
+        setHookEntries([]);
+        setHooksError(String(hooksResult.reason));
+      }
+
+      const mergedErrors: MarketplaceLoadErrorInfo[] = [];
+      let pluginFailCount = 0;
+      if (installedResult.status === "fulfilled") {
+        setInstalledMarketplaces(installedResult.value?.marketplaces ?? []);
+        mergedErrors.push(...(installedResult.value?.marketplaceLoadErrors ?? []));
+      } else {
+        setInstalledMarketplaces([]);
+        pluginFailCount += 1;
+      }
+
+      if (catalogResult.status === "fulfilled") {
+        setCatalogMarketplaces(catalogResult.value?.marketplaces ?? []);
+        mergedErrors.push(...(catalogResult.value?.marketplaceLoadErrors ?? []));
+      } else {
+        setCatalogMarketplaces([]);
+        pluginFailCount += 1;
+      }
+
+      const dedupErrors = new Map<string, MarketplaceLoadErrorInfo>();
+      for (const err of mergedErrors) {
+        dedupErrors.set(`${err.marketplacePath}:${err.message}`, err);
+      }
+      setPluginLoadErrors(Array.from(dedupErrors.values()));
+
+      if (pluginFailCount === 2) {
+        const reason =
+          installedResult.status === "rejected"
+            ? installedResult.reason
+            : catalogResult.status === "rejected"
+              ? catalogResult.reason
+              : "未知错误";
+        setPluginsError(String(reason));
+      }
+    },
+    [client],
+  );
 
   const refreshAll = useCallback(async () => {
     setRefreshing(true);
@@ -193,11 +325,12 @@ export default function ToolsPage() {
         refreshSkills(undefined, true),
         refreshMcpServers(),
         refreshRateLimits(),
+        loadHooksAndPlugins(false),
       ]);
     } finally {
       setRefreshing(false);
     }
-  }, [refreshSkills, refreshMcpServers, refreshRateLimits]);
+  }, [refreshSkills, refreshMcpServers, refreshRateLimits, loadHooksAndPlugins]);
 
   useEffect(() => {
     if (!initialized) return;
@@ -248,6 +381,91 @@ export default function ToolsPage() {
     () => skills.filter((skill) => skill.enabled).length,
     [skills],
   );
+
+  const flattenedHooks = useMemo(() => {
+    const list: Array<{ cwd: string; hook: HookMetadata }> = [];
+    for (const entry of hookEntries) {
+      for (const hook of entry.hooks ?? []) {
+        list.push({ cwd: entry.cwd, hook });
+      }
+    }
+    return list;
+  }, [hookEntries]);
+
+  const filteredHooks = useMemo(() => {
+    const q = hookQuery.trim().toLowerCase();
+    if (!q) return flattenedHooks;
+    return flattenedHooks.filter(({ hook, cwd }) => {
+      const label = HOOK_EVENT_LABELS[hook.eventName] ?? hook.eventName;
+      const handlerText = formatHookHandler(hook);
+      return (
+        hook.eventName.toLowerCase().includes(q) ||
+        label.toLowerCase().includes(q) ||
+        handlerText.toLowerCase().includes(q) ||
+        (hook.matcher ?? "").toLowerCase().includes(q) ||
+        (hook.sourcePath ?? "").toLowerCase().includes(q) ||
+        cwd.toLowerCase().includes(q)
+      );
+    });
+  }, [flattenedHooks, hookQuery]);
+
+  const hookWarningsAndErrors = useMemo(() => {
+    const warnings: string[] = [];
+    const errors: Array<{ path: string; message: string }> = [];
+    for (const entry of hookEntries) {
+      warnings.push(...(entry.warnings ?? []));
+      errors.push(...(entry.errors ?? []));
+    }
+    return { warnings, errors };
+  }, [hookEntries]);
+
+  const installedPlugins = useMemo<FlattenedPluginItem[]>(() => {
+    const items: FlattenedPluginItem[] = [];
+    for (const marketplace of installedMarketplaces) {
+      for (const plugin of marketplace.plugins ?? []) {
+        items.push({
+          key: `${marketplace.name}:${plugin.id}`,
+          marketplaceName: marketplace.interface?.displayName || marketplace.name,
+          plugin,
+        });
+      }
+    }
+    return items;
+  }, [installedMarketplaces]);
+
+  const catalogPlugins = useMemo<FlattenedPluginItem[]>(() => {
+    const items: FlattenedPluginItem[] = [];
+    for (const marketplace of catalogMarketplaces) {
+      for (const plugin of marketplace.plugins ?? []) {
+        items.push({
+          key: `${marketplace.name}:${plugin.id}`,
+          marketplaceName: marketplace.interface?.displayName || marketplace.name,
+          plugin,
+        });
+      }
+    }
+    return items;
+  }, [catalogMarketplaces]);
+
+  const activePluginItems = pluginTab === "installed" ? installedPlugins : catalogPlugins;
+
+  const filteredPlugins = useMemo(() => {
+    const q = pluginQuery.trim().toLowerCase();
+    if (!q) return activePluginItems;
+    return activePluginItems.filter(({ marketplaceName, plugin }) => {
+      const displayName = plugin.interface?.displayName || plugin.name;
+      const desc = plugin.interface?.shortDescription || "";
+      const category = plugin.interface?.category || "";
+      return (
+        displayName.toLowerCase().includes(q) ||
+        plugin.name.toLowerCase().includes(q) ||
+        desc.toLowerCase().includes(q) ||
+        category.toLowerCase().includes(q) ||
+        marketplaceName.toLowerCase().includes(q) ||
+        (plugin.keywords ?? []).some((kw) => kw.toLowerCase().includes(q))
+      );
+    });
+  }, [activePluginItems, pluginQuery]);
 
   const primaryWindow = rateLimits?.rateLimits?.primary ?? null;
   const secondaryWindow = rateLimits?.rateLimits?.secondary ?? null;
@@ -447,7 +665,276 @@ export default function ToolsPage() {
             )}
           </section>
 
-          <EvolutionInbox />
+          {/* Lifecycle Hooks (hooks/list) */}
+          <section
+            data-testid="tools-hooks-section"
+            className="rounded-lg border border-border-subtle bg-bg-surface p-4 space-y-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Webhook className="h-3.5 w-3.5 text-accent" />
+                <h2 className="text-xs font-medium uppercase tracking-wide text-text-tertiary">
+                  生命周期钩子 ({flattenedHooks.filter((item) => item.hook.enabled).length}/{flattenedHooks.length} 已启用)
+                </h2>
+              </div>
+              {flattenedHooks.length > 0 && (
+                <div className="relative w-full sm:w-60">
+                  <Search className="absolute left-2.5 top-1/2 h-3 w-3 -translate-y-1/2 text-text-tertiary" />
+                  <input
+                    type="text"
+                    value={hookQuery}
+                    onChange={(e) => setHookQuery(e.target.value)}
+                    placeholder="筛选钩子事件或命令..."
+                    className="w-full rounded-md border border-border-subtle bg-bg-base py-1 pl-7 pr-6 text-xs text-text-primary placeholder:text-text-tertiary focus:border-accent/50 focus:outline-none"
+                  />
+                  {hookQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setHookQuery("")}
+                      className="absolute right-1.5 top-1/2 -translate-y-1/2 text-text-tertiary hover:text-text-primary"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {hooksError && (
+              <div className="rounded-md border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger">
+                加载钩子失败：{hooksError}
+              </div>
+            )}
+
+            {hookWarningsAndErrors.errors.length > 0 && (
+              <div className="space-y-1 rounded-md border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger">
+                {hookWarningsAndErrors.errors.map((err, idx) => (
+                  <div key={`${err.path}:${idx}`} className="font-mono text-[11px]">
+                    {err.path}: {err.message}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {hookWarningsAndErrors.warnings.length > 0 && (
+              <div className="space-y-1 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-warning">
+                {hookWarningsAndErrors.warnings.map((warn, idx) => (
+                  <div key={idx}>{warn}</div>
+                ))}
+              </div>
+            )}
+
+            {!hooksError && filteredHooks.length === 0 ? (
+              <p className="text-xs text-text-tertiary">
+                {flattenedHooks.length === 0
+                  ? "当前会话与配置中未注册生命周期钩子。"
+                  : `未找到匹配“${hookQuery}”的钩子。`}
+              </p>
+            ) : (
+              <div className="divide-y divide-border-subtle rounded-lg border border-border-subtle bg-bg-base/60">
+                {filteredHooks.map(({ hook }) => (
+                  <div
+                    key={hook.key}
+                    className="flex items-start justify-between gap-3 px-3 py-2.5"
+                  >
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="rounded bg-accent/15 px-1.5 py-0.5 text-[10px] font-medium text-accent">
+                          {HOOK_EVENT_LABELS[hook.eventName] ?? hook.eventName}
+                        </span>
+                        <span className="rounded bg-bg-elevated px-1.5 py-0.5 font-mono text-[10px] text-text-secondary">
+                          {hook.handlerType}
+                        </span>
+                        <span className="rounded bg-bg-elevated px-1.5 py-0.5 text-[10px] text-text-tertiary">
+                          {HOOK_SOURCE_LABELS[hook.source] ?? hook.source}
+                        </span>
+                        <span
+                          className={cn(
+                            "rounded px-1.5 py-0.5 text-[10px]",
+                            hook.trustStatus === "trusted" || hook.trustStatus === "managed"
+                              ? "bg-success/10 text-success"
+                              : "bg-warning/10 text-warning",
+                          )}
+                        >
+                          {HOOK_TRUST_LABELS[hook.trustStatus] ?? hook.trustStatus}
+                        </span>
+                        {hook.matcher && (
+                          <span className="font-mono text-[10px] text-text-tertiary">
+                            匹配: {hook.matcher}
+                          </span>
+                        )}
+                      </div>
+                      <p className="truncate font-mono text-xs text-text-primary" title={formatHookHandler(hook)}>
+                        {formatHookHandler(hook)}
+                      </p>
+                      <p className="truncate font-mono text-[10px] text-text-tertiary">
+                        {hook.sourcePath}
+                      </p>
+                    </div>
+                    <span
+                      className={cn(
+                        "shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-medium",
+                        hook.enabled
+                          ? "bg-success/15 text-success"
+                          : "bg-bg-elevated text-text-tertiary",
+                      )}
+                    >
+                      {hook.enabled ? "已启用" : "已禁用"}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          {/* Plugins (plugin/installed & plugin/list) */}
+          <section
+            data-testid="tools-plugins-section"
+            className="rounded-lg border border-border-subtle bg-bg-surface p-4 space-y-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Blocks className="h-3.5 w-3.5 text-accent" />
+                <h2 className="text-xs font-medium uppercase tracking-wide text-text-tertiary">
+                  插件与市场 (已装 {installedPlugins.length} · 目录 {catalogPlugins.length})
+                </h2>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex rounded-md border border-border-subtle bg-bg-base p-0.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setPluginTab("installed")}
+                    className={cn(
+                      "rounded px-2 py-0.5 transition-colors",
+                      pluginTab === "installed"
+                        ? "bg-accent/20 text-accent font-medium"
+                        : "text-text-tertiary hover:text-text-primary",
+                    )}
+                  >
+                    已安装 ({installedPlugins.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPluginTab("catalog")}
+                    className={cn(
+                      "rounded px-2 py-0.5 transition-colors",
+                      pluginTab === "catalog"
+                        ? "bg-accent/20 text-accent font-medium"
+                        : "text-text-tertiary hover:text-text-primary",
+                    )}
+                  >
+                    全部目录 ({catalogPlugins.length})
+                  </button>
+                </div>
+                <div className="relative w-full sm:w-52">
+                  <Search className="absolute left-2.5 top-1/2 h-3 w-3 -translate-y-1/2 text-text-tertiary" />
+                  <input
+                    type="text"
+                    value={pluginQuery}
+                    onChange={(e) => setPluginQuery(e.target.value)}
+                    placeholder="筛选插件..."
+                    className="w-full rounded-md border border-border-subtle bg-bg-base py-1 pl-7 pr-6 text-xs text-text-primary placeholder:text-text-tertiary focus:border-accent/50 focus:outline-none"
+                  />
+                  {pluginQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setPluginQuery("")}
+                      className="absolute right-1.5 top-1/2 -translate-y-1/2 text-text-tertiary hover:text-text-primary"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {pluginsError && (
+              <div className="rounded-md border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger">
+                加载插件目录失败：{pluginsError}
+              </div>
+            )}
+
+            {pluginLoadErrors.length > 0 && (
+              <div className="space-y-1 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-warning">
+                {pluginLoadErrors.map((err, idx) => (
+                  <div key={`${err.marketplacePath}:${idx}`} className="font-mono text-[11px]">
+                    市场加载告警 ({err.marketplacePath}): {err.message}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {!pluginsError && filteredPlugins.length === 0 ? (
+              <p className="text-xs text-text-tertiary">
+                {activePluginItems.length === 0
+                  ? pluginTab === "installed"
+                    ? "当前未安装任何 Codex 插件。"
+                    : "当前插件市场目录为空。"
+                  : `未找到匹配“${pluginQuery}”的插件。`}
+              </p>
+            ) : (
+              <div className="divide-y divide-border-subtle rounded-lg border border-border-subtle bg-bg-base/60">
+                {filteredPlugins.map(({ key, marketplaceName, plugin }) => {
+                  const displayName = plugin.interface?.displayName || plugin.name;
+                  const version = plugin.localVersion || plugin.version;
+                  return (
+                    <div
+                      key={key}
+                      className="flex items-start justify-between gap-3 px-3 py-2.5"
+                    >
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-xs font-medium text-text-primary">
+                            {displayName}
+                          </span>
+                          {version && (
+                            <span className="rounded bg-bg-elevated px-1.5 py-0.5 font-mono text-[10px] text-text-tertiary">
+                              v{version}
+                            </span>
+                          )}
+                          <span className="rounded bg-bg-elevated px-1.5 py-0.5 text-[10px] text-text-tertiary">
+                            {marketplaceName}
+                          </span>
+                          {plugin.interface?.category && (
+                            <span className="rounded bg-accent/10 px-1.5 py-0.5 text-[10px] text-accent">
+                              {plugin.interface.category}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-text-secondary">
+                          {plugin.interface?.shortDescription || "暂无插件说明"}
+                        </p>
+                        <div className="flex flex-wrap items-center gap-2 font-mono text-[10px] text-text-tertiary">
+                          <span>{plugin.id}</span>
+                          {plugin.interface?.developerName && (
+                            <span>· {plugin.interface.developerName}</span>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {plugin.installed && (
+                          <span className="rounded-full bg-accent/15 px-2 py-0.5 text-[10px] font-medium text-accent">
+                            已安装
+                          </span>
+                        )}
+                        <span
+                          className={cn(
+                            "rounded-full px-2 py-0.5 text-[10px] font-medium",
+                            plugin.enabled
+                              ? "bg-success/15 text-success"
+                              : "bg-bg-elevated text-text-tertiary",
+                          )}
+                        >
+                          {plugin.enabled ? "已启用" : "未启用"}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
         </div>
       </div>
     </div>

@@ -9,6 +9,8 @@ import type { TurnTiming } from "@/lib/thread-reducer";
 import type { ThreadItem, UserInput } from "@/lib/types";
 import type { CheckpointPreview, TurnCheckpoint } from "@/lib/checkpoints";
 import type { TurnFileChangeSummary } from "@/lib/structured-output";
+import type { TokenUsageBreakdown } from "@/lib/protocol/generated/v2/TokenUsageBreakdown";
+import { computeTurnCacheMetrics } from "@/lib/cache-telemetry";
 import {
   resolveItemDurationMs,
   resolveItemTimestampMs,
@@ -42,6 +44,7 @@ interface ThreadTimelineItemProps {
   itemKey: string;
   itemTurnId?: string;
   turnTiming?: TurnTiming;
+  turnTokenUsage?: TokenUsageBreakdown | null;
   isLastAssistantInTurn?: boolean;
   turnCheckpoint?: TurnCheckpoint | null;
   turnFileChanges?: TurnFileChangeSummary | null;
@@ -83,6 +86,7 @@ export const ThreadTimelineItem = memo(function ThreadTimelineItem({
   itemKey,
   itemTurnId,
   turnTiming,
+  turnTokenUsage = null,
   isLastAssistantInTurn = false,
   turnCheckpoint = null,
   turnFileChanges = null,
@@ -198,6 +202,10 @@ export const ThreadTimelineItem = memo(function ThreadTimelineItem({
             ? (resolveTurnDurationMs(turnTiming) ?? resolveItemDurationMs(item))
             : resolveItemDurationMs(item))
         : null;
+      const cacheMetrics =
+        !isStreaming && isLastAssistantInTurn
+          ? computeTurnCacheMetrics(turnTokenUsage)
+          : null;
       if (compactCommentary) {
         return wrapItem(
           <CommentaryMilestone
@@ -225,6 +233,7 @@ export const ThreadTimelineItem = memo(function ThreadTimelineItem({
           timestampMs={timestampMs}
           startedAtMs={startedAtMs}
           durationMs={durationMs}
+          cacheMetrics={cacheMetrics}
           turnFileChanges={isLastAssistantInTurn ? turnFileChanges : null}
           onJumpToFileChange={onJumpToFileChange}
           onTogglePin={item.id && onTogglePinItem ? handleTogglePin : undefined}

@@ -12,6 +12,7 @@ import type {
   TurnPlanStep,
   UserInput,
 } from "./types";
+import type { TokenUsageBreakdown } from "@/lib/protocol/generated/v2/TokenUsageBreakdown";
 import { extractUuidV7TimestampMs, normalizeEpochSecondsToMs } from "./timing";
 
 export interface StreamingReasoningState {
@@ -135,6 +136,7 @@ export interface ThreadViewState {
   turnPlanStepTimings: Record<string, TurnPlanStepTiming>;
   turnDiff: string | null;
   tokenUsage: ThreadTokenUsage | null;
+  turnTokenUsages: Record<string, TokenUsageBreakdown>;
   pendingRequests: PendingServerRequest[];
   queuedSubmissions: QueuedPrompt[];
   authRecovery: AuthRecoveryState | null;
@@ -175,6 +177,7 @@ export function createInitialThreadState(generation = 0): ThreadViewState {
     turnPlanStepTimings: {},
     turnDiff: null,
     tokenUsage: null,
+    turnTokenUsages: {},
     pendingRequests: [],
     queuedSubmissions: [],
     authRecovery: null,
@@ -1178,9 +1181,16 @@ export function applyServerNotification(
     case "thread/tokenUsage/updated": {
       const tokenUsage = payload.tokenUsage as ThreadTokenUsage | undefined;
       if (!tokenUsage) return state;
+      const usageTurnId =
+        (typeof payload.turnId === "string" && payload.turnId) || state.activeTurnId || null;
+      const turnTokenUsages =
+        usageTurnId && tokenUsage.last
+          ? { ...state.turnTokenUsages, [usageTurnId]: tokenUsage.last }
+          : state.turnTokenUsages;
       return {
         ...state,
         tokenUsage,
+        turnTokenUsages,
       };
     }
 

@@ -11,6 +11,7 @@ import {
   Terminal,
   ChevronDown as ArrowDown,
   GitFork,
+  GitPullRequest,
   Minimize2,
   X,
   AlertTriangle,
@@ -56,8 +57,10 @@ import {
   UnifiedDiffView,
 } from "@/components/ChatItems";
 import { ThreadTimelineItem } from "@/components/ThreadTimelineItem";
+import { CodeReviewModal, type ReviewMode } from "@/components/CodeReviewModal";
 import { countDiffLines } from "@/components/ChatItems";
 import type { TurnFileChangeSummary } from "@/lib/structured-output";
+import type { ReviewTarget } from "@/lib/protocol/generated/v2/ReviewTarget";
 import { ActiveWorkStrip, LiveElapsed } from "@/components/ChatTiming";
 import { ProcessTraceGroup } from "@/components/ProcessTraceGroup";
 import { ProcessVisibilityControl } from "@/components/ProcessVisibilityControl";
@@ -217,6 +220,8 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
 
   const [editingName, setEditingName] = useState(false);
   const [editNameValue, setEditNameValue] = useState("");
+  const [reviewModalOpen, setReviewModalOpen] = useState(false);
+  const [startingReview, setStartingReview] = useState(false);
 
   useEffect(() => {
     if (state.threadId) {
@@ -760,18 +765,72 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
     [state.threadId, state.turnActive, client],
   );
 
-  const handleStartReview = useCallback(async () => {
+  const handleStartReview = useCallback(() => {
     if (!state.threadId || state.turnActive) return;
     setSendError(null);
-    try {
-      const resp = await client.startReview(state.threadId, { type: "uncommittedChanges" });
-      if (resp?.turn?.id) {
-        setState((prev) => ({ ...prev, turnActive: true, activeTurnId: resp.turn.id }));
+    setReviewModalOpen(true);
+  }, [state.threadId, state.turnActive]);
+
+  const handleConfirmReview = useCallback(
+    async (target: ReviewTarget, mode: ReviewMode) => {
+      if (startingReview) return;
+      if (mode === "inline" && (!state.threadId || state.turnActive)) return;
+      setStartingReview(true);
+      setSendError(null);
+      try {
+        if (mode === "detached") {
+          const effectiveCwd = cwdOverride.trim() || state.cwd || undefined;
+          const started = await client.startThread({
+            cwd: effectiveCwd,
+            model: threadModel.model || null,
+            modelProvider: threadModel.modelProvider || null,
+          });
+          let reviewThread = started.thread;
+          const reviewLabel =
+            target.type === "baseBranch"
+              ? `代码评审 (${target.branch})`
+              : target.type === "commit"
+                ? `代码评审 (${target.sha.slice(0, 7)})`
+                : target.type === "custom"
+                  ? "代码评审 (自定义)"
+                  : "代码评审 (未提交改动)";
+          try {
+            await client.setThreadName(reviewThread.id, reviewLabel);
+            reviewThread = { ...reviewThread, name: reviewLabel };
+          } catch {
+            // ignore rename failure
+          }
+          upsertRecentThread(reviewThread);
+          const resp = await client.startReview(reviewThread.id, target);
+          setReviewModalOpen(false);
+          navigate(`/chat?thread=${resp.reviewThreadId || reviewThread.id}`);
+          return;
+        }
+
+        const resp = await client.startReview(state.threadId!, target);
+        setReviewModalOpen(false);
+        if (resp?.turn?.id) {
+          setState((prev) => ({ ...prev, turnActive: true, activeTurnId: resp.turn.id }));
+        }
+      } catch (e) {
+        setSendError(`代码审查启动失败：${e instanceof Error ? e.message : String(e)}`);
+      } finally {
+        setStartingReview(false);
       }
-    } catch (e) {
-      setSendError(`代码审查启动失败：${String(e)}`);
-    }
-  }, [state.threadId, state.turnActive, client]);
+    },
+    [
+      startingReview,
+      state.threadId,
+      state.turnActive,
+      state.cwd,
+      cwdOverride,
+      client,
+      threadModel.model,
+      threadModel.modelProvider,
+      upsertRecentThread,
+      navigate,
+    ],
+  );
 
   const handleExportMarkdown = useCallback(() => {
     const markdown = exportThreadToMarkdown(state);
@@ -1569,6 +1628,21 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
           )}
           <button
             type="button"
+            onClick={handleStartReview}
+            disabled={startingReview || state.turnActive || readOnlyMode}
+            className="hidden sm:flex items-center gap-1 rounded-md border border-border-subtle bg-bg-surface px-2 py-1 text-xs text-text-secondary hover:border-border-default hover:text-text-primary disabled:opacity-40 transition-colors"
+            title="发起原生代码评审 (/review)"
+            aria-label="发起代码评审"
+          >
+            {startingReview ? (
+              <Loader2 className="h-3 w-3 animate-spin text-accent" />
+            ) : (
+              <GitPullRequest className="h-3 w-3" />
+            )}
+            <span className="hidden md:inline">评审</span>
+          </button>
+          <button
+            type="button"
             onClick={() => handleFork()}
             disabled={forking || state.items.length === 0}
             className="hidden sm:flex items-center gap-1 rounded-md border border-border-subtle bg-bg-surface px-2 py-1 text-xs text-text-secondary hover:border-border-default hover:text-text-primary disabled:opacity-40 transition-colors"
@@ -1901,6 +1975,7 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
                   itemKey={itemKey}
                   itemTurnId={itemTurnId}
                   turnTiming={itemTurnId ? state.turnTimings[itemTurnId] : undefined}
+                  turnTokenUsage={itemTurnId ? state.turnTokenUsages[itemTurnId] ?? null : null}
                   isLastAssistantInTurn={Boolean(
                     itemTurnId &&
                       item.type === "agentMessage" &&
@@ -2057,6 +2132,12 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
         onInterrupt={handleInterrupt}
       />
       <ContextMenu menu={contextMenu} onClose={closeContextMenu} />
+      <CodeReviewModal
+        open={reviewModalOpen}
+        busy={startingReview}
+        onClose={() => setReviewModalOpen(false)}
+        onStartReview={handleConfirmReview}
+      />
     </div>
     <InspectorDrawer
       open={inspectorOpen}

@@ -67,6 +67,7 @@ import type {
   TurnPlanStep,
   UserInput,
 } from "@/lib/types";
+import type { TurnCacheMetrics } from "@/lib/cache-telemetry";
 
 // ── Message bubble ───────────────────────────────────────────────────
 
@@ -77,6 +78,7 @@ export const MessageItem = memo(function MessageItem({
   timestampMs = null,
   startedAtMs = null,
   durationMs = null,
+  cacheMetrics = null,
   attachments = [],
   editableAttachments,
   turnCheckpoint = null,
@@ -99,6 +101,7 @@ export const MessageItem = memo(function MessageItem({
   timestampMs?: number | null;
   startedAtMs?: number | null;
   durationMs?: number | null;
+  cacheMetrics?: TurnCacheMetrics | null;
   attachments?: Array<{
     kind: "mention" | "skill" | "image" | "file";
     label: string;
@@ -286,6 +289,23 @@ export const MessageItem = memo(function MessageItem({
                   title="本轮总耗时"
                 >
                   耗时 {formatElapsedDuration(durationMs)}
+                </span>
+              )}
+              {!isUser && !streaming && cacheMetrics && (
+                <span
+                  data-testid="turn-cache-badge"
+                  data-cache-tier={cacheMetrics.tier}
+                  title={cacheMetrics.tooltip}
+                  className={cn(
+                    "shrink-0 rounded border px-1.5 py-0.5 font-mono text-[10px] tabular-nums",
+                    cacheMetrics.tier === "high"
+                      ? "border-success/30 bg-success/10 text-success"
+                      : cacheMetrics.tier === "warm"
+                        ? "border-warning/30 bg-warning/10 text-warning"
+                        : "border-danger/30 bg-danger/10 text-danger",
+                  )}
+                >
+                  KV {cacheMetrics.percentText}
                 </span>
               )}
               <div

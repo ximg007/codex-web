@@ -52,6 +52,11 @@ import type {
   UserInput,
 } from "./types";
 import { detectAndDecodeBytesToUtf8 } from "./text-encoding";
+import type { HooksListParams } from "@/lib/protocol/generated/v2/HooksListParams";
+import type { HooksListResponse } from "@/lib/protocol/generated/v2/HooksListResponse";
+import type { PluginListParams } from "@/lib/protocol/generated/v2/PluginListParams";
+import type { PluginListResponse } from "@/lib/protocol/generated/v2/PluginListResponse";
+import type { PluginInstalledResponse } from "@/lib/protocol/generated/v2/PluginInstalledResponse";
 
 type NotificationHandler = (method: string, params: unknown) => void;
 type ServerRequestHandler = (method: string, id: RequestId, params: unknown) => void;
@@ -554,6 +559,18 @@ export class CodexClient {
 
   async reloadMcpServers(): Promise<unknown> {
     return this.request("config/mcpServer/reload", undefined);
+  }
+
+  async listHooks(params: HooksListParams = {}): Promise<HooksListResponse> {
+    return this.request<HooksListResponse>("hooks/list", params);
+  }
+
+  async listInstalledPlugins(): Promise<PluginInstalledResponse> {
+    return this.request<PluginInstalledResponse>("plugin/installed", {});
+  }
+
+  async listPlugins(params: PluginListParams = {}): Promise<PluginListResponse> {
+    return this.request<PluginListResponse>("plugin/list", params);
   }
 
   async fuzzyFileSearch(
