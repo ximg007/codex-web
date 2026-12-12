@@ -339,9 +339,67 @@ function mapCandidateRow(row) {
   };
 }
 
+const DEFAULT_MAX_EVENTS = parseInt(process.env.CODEX_WEB_MAX_EVENTS || "10000", 10) || 10_000;
+const MAX_ARCHIVED_STRING_CHARS = 2048;
+const PRUNE_EVERY_N_APPENDS = 500;
+
+const LARGE_STRING_FIELDS = new Set([
+  "delta",
+  "aggregatedOutput",
+  "output",
+  "stdout",
+  "stderr",
+  "diff",
+  "patch",
+  "rawOutput",
+]);
+
+export function compactEventPayloadForStorage(kind, payload) {
+  if (payload === null || payload === undefined || typeof payload !== "object") {
+    return payload;
+  }
+  const isDeltaKind =
+    kind === "item/commandExecution/outputDelta" ||
+    kind === "command/exec/outputDelta" ||
+    kind === "process/outputDelta" ||
+    kind === "item/fileChange/outputDelta";
+  const limit = isDeltaKind ? 512 : MAX_ARCHIVED_STRING_CHARS;
+
+  const visit = (node, depth) => {
+    if (node === null || node === undefined || depth > 6) return node;
+    if (typeof node === "string") {
+      if (node.length <= limit) return node;
+      return `${node.slice(0, limit)}...[truncated ${node.length - limit} chars]`;
+    }
+    if (Array.isArray(node)) {
+      return node.map((item) => visit(item, depth + 1));
+    }
+    if (typeof node === "object") {
+      const out = {};
+      for (const [k, v] of Object.entries(node)) {
+        if (typeof v === "string" && LARGE_STRING_FIELDS.has(k) && v.length > limit) {
+          out[k] = `${v.slice(0, limit)}...[truncated ${v.length - limit} chars]`;
+        } else if (typeof v === "string" && v.length > MAX_ARCHIVED_STRING_CHARS * 2) {
+          out[k] = `${v.slice(0, MAX_ARCHIVED_STRING_CHARS * 2)}...[truncated ${v.length - MAX_ARCHIVED_STRING_CHARS * 2} chars]`;
+        } else if (v && typeof v === "object") {
+          out[k] = visit(v, depth + 1);
+        } else {
+          out[k] = v;
+        }
+      }
+      return out;
+    }
+    return node;
+  };
+
+  return visit(payload, 0);
+}
+
 export class GatewayStore {
-  constructor(dbPath = resolveDefaultDbPath()) {
+  constructor(dbPath = resolveDefaultDbPath(), { maxEvents = DEFAULT_MAX_EVENTS } = {}) {
     this.dbPath = dbPath;
+    this.maxEvents = Math.max(100, Number(maxEvents) || DEFAULT_MAX_EVENTS);
+    this.appendsSincePrune = 0;
     if (dbPath !== ":memory:") {
       mkdirSync(dirname(dbPath), { recursive: true });
     }
@@ -351,6 +409,7 @@ export class GatewayStore {
     this.db.exec("PRAGMA foreign_keys = ON;");
     this.db.exec("PRAGMA busy_timeout = 5000;");
     this.runMigrations();
+    this.pruneEventsKeepLatest(this.maxEvents);
   }
 
   runMigrations() {
@@ -413,6 +472,7 @@ export class GatewayStore {
   }
 
   appendEvent({ threadId = null, runId = null, source = "upstream", kind, payload = null, createdAt = Date.now() }) {
+    const storedPayload = compactEventPayloadForStorage(kind, payload);
     const stmt = this.db.prepare(`
       INSERT INTO events (thread_id, run_id, source, kind, payload_json, created_at)
       VALUES (?, ?, ?, ?, ?, ?)
@@ -422,16 +482,21 @@ export class GatewayStore {
       runId,
       source,
       kind,
-      JSON.stringify(payload ?? null),
+      JSON.stringify(storedPayload ?? null),
       createdAt,
     );
+    this.appendsSincePrune += 1;
+    if (this.appendsSincePrune >= PRUNE_EVERY_N_APPENDS) {
+      this.appendsSincePrune = 0;
+      this.pruneEventsKeepLatest(this.maxEvents);
+    }
     return {
       seq: Number(result.lastInsertRowid),
       threadId,
       runId,
       source,
       kind,
-      payload,
+      payload: storedPayload,
       createdAt,
     };
   }
@@ -488,7 +553,15 @@ export class GatewayStore {
       .get(keep - 1);
     if (!cutoffRow) return 0;
     const res = this.db.prepare("DELETE FROM events WHERE seq < ?").run(Number(cutoffRow.seq));
-    return Number(res.changes ?? 0);
+    const removed = Number(res.changes ?? 0);
+    if (removed > 0 && this.dbPath !== ":memory:") {
+      try {
+        this.db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+      } catch {
+        // ignore busy checkpoint
+      }
+    }
+    return removed;
   }
 
   createRun({ threadId, turnId = null, triggerId = null, status = "running", budget = null, startedAt = Date.now() }) {

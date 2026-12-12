@@ -7,11 +7,13 @@ import type {
 } from "./types.d.mts";
 
 export function resolveDefaultDbPath(): string;
+export function compactEventPayloadForStorage(kind: string, payload: unknown): unknown;
 
 export class GatewayStore {
   dbPath: string;
   db: DatabaseSync;
-  constructor(dbPath?: string);
+  maxEvents: number;
+  constructor(dbPath?: string, opts?: { maxEvents?: number });
   runMigrations(): void;
   close(): void;
   getJournalMode(): string;

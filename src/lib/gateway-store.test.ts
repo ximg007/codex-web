@@ -132,4 +132,31 @@ describe("GatewayStore (SQLite WAL Control Plane persistence)", () => {
       store.close();
     }
   });
+
+  it("bounds oversized archived event payloads and auto-prunes rolling event retention", () => {
+    const dir = mkdtempSync(join(tmpdir(), "codex-gw-store-prune-"));
+    tempDirs.push(dir);
+    const store = new GatewayStore(join(dir, "gateway.db"), { maxEvents: 120 });
+    try {
+      const hugeOutput = "x".repeat(20_000);
+      const ev = store.appendEvent({
+        threadId: "t1",
+        kind: "item/completed",
+        payload: { item: { type: "commandExecution", aggregatedOutput: hugeOutput, exitCode: 0 } },
+      });
+      const saved = (ev.payload as { item: { aggregatedOutput: string; exitCode: number } }).item;
+      expect(saved.exitCode).toBe(0);
+      expect(saved.aggregatedOutput.length).toBeLessThan(2500);
+      expect(saved.aggregatedOutput).toContain("truncated");
+
+      for (let i = 0; i < 150; i += 1) {
+        store.appendEvent({ threadId: "t1", kind: "item/agentMessage/delta", payload: { delta: "a" } });
+      }
+      const removed = store.pruneEventsKeepLatest(120);
+      expect(removed).toBeGreaterThan(0);
+      expect(store.getStats().eventCount).toBe(120);
+    } finally {
+      store.close();
+    }
+  });
 });

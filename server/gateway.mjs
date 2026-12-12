@@ -5,6 +5,7 @@ import { TriggerEngine, verifyWebhookSignature } from "./trigger-engine.mjs";
 import { McpControlServer } from "./mcp-control-server.mjs";
 import { EpisodeExtractor, EvolutionDistiller } from "./evolution-engine.mjs";
 import { ChannelHub } from "./channel-hub.mjs";
+import { MAX_STT_AUDIO_BYTES, SttService } from "./stt-service.mjs";
 
 function extractThreadId(params) {
   if (!params || typeof params !== "object") return null;
@@ -41,9 +42,11 @@ export class CodexGateway {
     skillsRoot,
     memoryNotesRoot,
     fetchImpl,
+    sttService,
   }) {
     this.engine = engine;
     this.store = store;
+    this.sttService = sttService ?? new SttService();
     this.policyEngine = new PolicyEngine({ store });
     this.channelHub = new ChannelHub({
       store,
@@ -241,21 +244,25 @@ export class CodexGateway {
       }
     }
 
-    const event = this.store.appendEvent({
-      threadId,
-      runId: activeRun?.runId ?? null,
-      source: "upstream",
-      kind: method,
-      payload: params ?? null,
-    });
-
     // Fan out to all /ws clients (native JSON-RPC notification format)
     const rpcFrame = { jsonrpc: "2.0", method, params };
     for (const client of this.wsClients) {
       safeSend(client.ws, rpcFrame);
     }
-    // Fan out to all /gw clients (structured event with monotonic seq)
-    this.broadcastGatewayEvent(event);
+
+    // Skip persisting high-frequency ephemeral stdout/hook noise to SQLite WAL
+    // (live /ws clients still receive full real-time output verbatim; completed items & turns are persisted).
+    if (!EPHEMERAL_NOISE_NOTIFICATIONS.has(method)) {
+      const event = this.store.appendEvent({
+        threadId,
+        runId: activeRun?.runId ?? null,
+        source: "upstream",
+        kind: method,
+        payload: params ?? null,
+      });
+      // Fan out to all /gw clients (structured event with monotonic seq)
+      this.broadcastGatewayEvent(event);
+    }
 
     // Auto-drain durable server-side queue when a turn finishes (even with 0 browsers open!)
     if (method === "turn/completed" && threadId) {
@@ -575,6 +582,75 @@ export class CodexGateway {
     }
   }
 
+  supportsPaginatedTurns() {
+    const methods = this.engine.getCapabilities()?.clientMethods;
+    return Array.isArray(methods) && methods.includes("thread/turns/list");
+  }
+
+  async hydrateLegacyTurns(threadId, initialCursor = null) {
+    const maxPages = 10;
+    const pageLimit = 50;
+    const descendingTurns = [];
+    let cursor = initialCursor;
+    const seenCursors = new Set();
+
+    for (let pageIndex = 0; pageIndex < maxPages; pageIndex += 1) {
+      const page = await this.engine.request("thread/turns/list", {
+        threadId,
+        cursor,
+        limit: pageLimit,
+        sortDirection: "desc",
+        itemsView: "full",
+      });
+      const batch = Array.isArray(page?.data) ? page.data : [];
+      descendingTurns.push(...batch);
+      const nextCursor = typeof page?.nextCursor === "string" && page.nextCursor ? page.nextCursor : null;
+      if (!nextCursor || seenCursors.has(nextCursor)) {
+        break;
+      }
+      seenCursors.add(nextCursor);
+      cursor = nextCursor;
+    }
+
+    return descendingTurns.reverse();
+  }
+
+  async forwardClientRequest(method, params) {
+    if (!this.supportsPaginatedTurns() || !params || typeof params !== "object") {
+      return this.engine.request(method, params);
+    }
+
+    if ((method === "thread/resume" || method === "thread/fork") && params.excludeTurns !== true) {
+      const result = await this.engine.request(method, { ...params, excludeTurns: true });
+      const thread = result?.thread;
+      if (thread && typeof thread.id === "string" && !thread.ephemeral) {
+        try {
+          const turns = await this.hydrateLegacyTurns(thread.id, result.turnsBackwardsCursor ?? null);
+          return { ...result, thread: { ...thread, turns } };
+        } catch {
+          return result;
+        }
+      }
+      return result;
+    }
+
+    if (method === "thread/read" && params.includeTurns === true) {
+      const result = await this.engine.request(method, { ...params, includeTurns: false });
+      const thread = result?.thread;
+      if (thread && typeof thread.id === "string" && !thread.ephemeral) {
+        try {
+          const turns = await this.hydrateLegacyTurns(thread.id, null);
+          return { ...result, thread: { ...thread, turns } };
+        } catch {
+          return result;
+        }
+      }
+      return result;
+    }
+
+    return this.engine.request(method, params);
+  }
+
   attachWsClient(ws) {
     const client = { id: `ws-${this.clientSeq++}`, ws };
     this.wsClients.add(client);
@@ -644,7 +720,7 @@ export class CodexGateway {
             }
           }
 
-          const result = await this.engine.request(method, params);
+          const result = await this.forwardClientRequest(method, params);
           if (trackedRun) {
             const turnId = extractTurnId(result);
             if (turnId) this.store.updateRun(trackedRun.runId, { turnId });
@@ -705,7 +781,7 @@ export class CodexGateway {
         try {
           const result = msg.method.startsWith("gateway/")
             ? await this.handleGatewayControlMethod(msg.method, msg.params)
-            : await this.engine.request(msg.method, msg.params);
+            : await this.forwardClientRequest(msg.method, msg.params);
           safeSend(ws, { jsonrpc: "2.0", id: msg.id, result });
         } catch (err) {
           safeSend(ws, {
@@ -731,13 +807,15 @@ export class CodexGateway {
     return text ? JSON.parse(text) : {};
   }
 
-  async readRawBody(req) {
+  async readRawBody(req, maxBytes = 1_048_576) {
     const chunks = [];
     let total = 0;
     for await (const chunk of req) {
       total += chunk.length;
-      if (total > 1_048_576) {
-        throw new Error("Request body too large");
+      if (total > maxBytes) {
+        const err = new Error("Request body too large");
+        err.statusCode = 413;
+        throw err;
       }
       chunks.push(chunk);
     }
@@ -770,6 +848,11 @@ export class CodexGateway {
 
     // Zero-fork Streamable HTTP MCP endpoint (`codex-web-control`)
     if (pathname === "/mcp") {
+      if (req.method === "DELETE") {
+        res.writeHead(204);
+        res.end();
+        return true;
+      }
       if (req.method !== "POST") {
         sendJson(405, { error: "Use POST for MCP JSON-RPC" });
         return true;
@@ -804,6 +887,24 @@ export class CodexGateway {
       }
       if (req.method === "GET" && pathname === "/api/gateway/capabilities") {
         sendJson(200, this.engine.getCapabilities() ?? { available: false });
+        return true;
+      }
+      if (req.method === "GET" && pathname === "/api/gateway/stt") {
+        sendJson(200, this.sttService.getStatus());
+        return true;
+      }
+      if (req.method === "POST" && pathname === "/api/gateway/transcribe") {
+        const contentTypeHeader = req.headers["content-type"];
+        const contentType = Array.isArray(contentTypeHeader)
+          ? contentTypeHeader[0]
+          : contentTypeHeader || "";
+        const language = parsed.searchParams.get("lang") || null;
+        const audioBuffer = await this.readRawBody(req, MAX_STT_AUDIO_BYTES);
+        const result = await this.sttService.transcribe(audioBuffer, {
+          contentType,
+          language,
+        });
+        sendJson(200, result);
         return true;
       }
       if (req.method === "GET" && pathname === "/api/gateway/events") {
@@ -1037,8 +1138,22 @@ export class CodexGateway {
       sendJson(404, { error: "Unknown gateway API route" });
       return true;
     } catch (err) {
-      sendJson(400, { error: err instanceof Error ? err.message : String(err) });
+      const statusCode =
+        err && typeof err === "object" && typeof err.statusCode === "number"
+          ? err.statusCode
+          : 400;
+      sendJson(statusCode, { error: err instanceof Error ? err.message : String(err) });
       return true;
     }
   }
 }
+const EPHEMERAL_NOISE_NOTIFICATIONS = new Set([
+  "item/commandExecution/outputDelta",
+  "command/exec/outputDelta",
+  "process/outputDelta",
+  "item/fileChange/outputDelta",
+  "hook/started",
+  "hook/completed",
+  "mcpServer/startupStatus/updated",
+]);
+
