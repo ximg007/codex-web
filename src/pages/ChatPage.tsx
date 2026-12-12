@@ -27,6 +27,7 @@ import type {
   PendingServerRequest,
   SandboxMode,
   ThreadGoalStatus,
+  ThreadItem,
   UserInput,
 } from "@/lib/types";
 import {
@@ -56,6 +57,18 @@ import {
   UnifiedDiffView,
 } from "@/components/ChatItems";
 import { ThreadTimelineItem } from "@/components/ThreadTimelineItem";
+import { ActiveWorkStrip, LiveElapsed } from "@/components/ChatTiming";
+import { ProcessTraceGroup } from "@/components/ProcessTraceGroup";
+import { ProcessVisibilityControl } from "@/components/ProcessVisibilityControl";
+import { resolveActiveTurnStartedAtMs } from "@/lib/timing";
+import {
+  buildTimelineSegments,
+  countProcessItems,
+  getStoredProcessVisibility,
+  nextProcessVisibilityMode,
+  saveProcessVisibility,
+  type ProcessVisibilityMode,
+} from "@/lib/process-visibility";
 import ModelSelector from "@/components/ModelSelector";
 import {
   ChatComposer,
@@ -76,6 +89,14 @@ import { useThreadAttachments } from "@/hooks/useThreadAttachments";
 import { useThreadQueue } from "@/hooks/useThreadQueue";
 import { useThreadContextMenu } from "@/hooks/useThreadContextMenu";
 import { useThreadLifecycle } from "@/hooks/useThreadLifecycle";
+import { findPreviousTurnId } from "@/lib/message-edit";
+import {
+  fetchThreadCheckpoints,
+  previewWorkspaceCheckpoint,
+  restoreWorkspaceCheckpoint,
+  type TurnCheckpoint,
+} from "@/lib/checkpoints";
+import { buildPinnedContextBrief } from "@/lib/context-prune";
 
 function formatCompactNumber(value: number): string {
   if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`;
@@ -102,7 +123,21 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
   const location = useLocation();
   const [searchParams] = useSearchParams();
   const resumeThreadId = searchParams.get("thread");
-  const navState = location.state as { newChat?: number; forkedFrom?: string } | null;
+  const navState = location.state as {
+    newChat?: number;
+    forkedFrom?: string;
+    seedDraft?: {
+      nonce: number;
+      targetThreadId: string;
+      text: string;
+    };
+    pendingResend?: {
+      nonce: number;
+      targetThreadId: string;
+      text: string;
+      input: UserInput[];
+    };
+  } | null;
   const newChatNonce = navState?.newChat ?? 0;
   const [forkBanner, setForkBanner] = useState<string | null>(null);
 
@@ -139,6 +174,18 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [activeMatchIndex, setActiveMatchIndex] = useState(0);
+  const [editingItemKey, setEditingItemKey] = useState<string | null>(null);
+  const [processVisibility, setProcessVisibility] = useState<ProcessVisibilityMode>(() =>
+    getStoredProcessVisibility(),
+  );
+  const [expandedProcessGroups, setExpandedProcessGroups] = useState<Record<string, boolean>>({});
+  const [turnCheckpoints, setTurnCheckpoints] = useState<Record<string, TurnCheckpoint>>({});
+  const [restoreUndoBanner, setRestoreUndoBanner] = useState<{
+    message: string;
+    backupCheckpointId: string;
+  } | null>(null);
+  const [undoingRestore, setUndoingRestore] = useState(false);
+  const [pinnedItemIds, setPinnedItemIds] = useState<string[]>([]);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -146,6 +193,9 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
   const generationRef = useRef(0);
   const activeThreadIdRef = useRef<string | null>(activeThreadId);
   activeThreadIdRef.current = activeThreadId;
+  const suppressRevertSyncRef = useRef(false);
+  const consumedPendingResendNonceRef = useRef(0);
+  const consumedSeedDraftNonceRef = useRef(0);
 
   const defaultModel: ThreadModel = useMemo(() => {
     const serverDefault = models.find((entry) => entry.isDefault) ?? models[0];
@@ -241,6 +291,25 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
     }
   }, [editingName]);
 
+  const handleProcessVisibilityChange = useCallback((nextMode: ProcessVisibilityMode) => {
+    setProcessVisibility(nextMode);
+    saveProcessVisibility(nextMode);
+    setExpandedProcessGroups({});
+  }, []);
+
+  const handleCycleProcessVisibility = useCallback(() => {
+    setProcessVisibility((prev) => {
+      const nextMode = nextProcessVisibilityMode(prev);
+      saveProcessVisibility(nextMode);
+      return nextMode;
+    });
+    setExpandedProcessGroups({});
+  }, []);
+
+  const handleToggleProcessGroup = useCallback((groupId: string, nextExpanded: boolean) => {
+    setExpandedProcessGroups((prev) => ({ ...prev, [groupId]: nextExpanded }));
+  }, []);
+
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key === "k") {
@@ -253,6 +322,11 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "f") {
         e.preventDefault();
         setSearchOpen((prev) => !prev);
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "e") {
+        e.preventDefault();
+        handleCycleProcessVisibility();
         return;
       }
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === "N") {
@@ -268,7 +342,7 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [navigate, isActive]);
+  }, [navigate, isActive, handleCycleProcessVisibility]);
 
   const streamingActivityKey = useMemo(
     () =>
@@ -313,9 +387,76 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
     setReadOnlyMode(false);
     setShowTurnDiff(false);
     setEditingGoal(false);
+    setEditingItemKey(null);
+    setTurnCheckpoints({});
+    setRestoreUndoBanner(null);
     setDismissedPressureBand(0);
     setSearchOpen(false);
     setSearchQuery("");
+    setExpandedProcessGroups({});
+  }, []);
+
+  useEffect(() => {
+    if (!state.threadId || state.ephemeral) {
+      setTurnCheckpoints({});
+      return;
+    }
+    let cancelled = false;
+    fetchThreadCheckpoints(state.threadId)
+      .then((indexed) => {
+        if (!cancelled) setTurnCheckpoints(indexed);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [state.threadId, state.ephemeral, state.turnActive, state.activeTurnId]);
+
+  useEffect(() => {
+    if (!state.threadId) {
+      setPinnedItemIds([]);
+      return;
+    }
+    try {
+      const raw = sessionStorage.getItem(`codex-web-pins:${state.threadId}`);
+      const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+      setPinnedItemIds(Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === "string") : []);
+    } catch {
+      setPinnedItemIds([]);
+    }
+  }, [state.threadId]);
+
+  const handleTogglePinItem = useCallback(
+    (itemId: string) => {
+      if (!itemId) return;
+      setPinnedItemIds((prev) => {
+        const next = prev.includes(itemId)
+          ? prev.filter((id) => id !== itemId)
+          : [...prev, itemId];
+        if (state.threadId) {
+          try {
+            if (next.length > 0) {
+              sessionStorage.setItem(`codex-web-pins:${state.threadId}`, JSON.stringify(next));
+            } else {
+              sessionStorage.removeItem(`codex-web-pins:${state.threadId}`);
+            }
+          } catch {
+            // sessionStorage unavailable
+          }
+        }
+        return next;
+      });
+    },
+    [state.threadId],
+  );
+
+  const handleJumpToItem = useCallback((itemId: string) => {
+    const container = scrollRef.current;
+    if (!container || !itemId) return;
+    const el = container.querySelector(`[data-thread-item-id="${CSS.escape(itemId)}"]`);
+    if (el instanceof HTMLElement) {
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
   }, []);
 
   useThreadLifecycle({
@@ -332,6 +473,7 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
     setState,
     generationRef,
     activeThreadIdRef,
+    suppressRevertSyncRef,
     upsertRecentThread,
     onBeforeLoadReset: resetUiForThreadLoad,
     onSyncThreadUrl: handleSyncThreadUrl,
@@ -588,6 +730,7 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
     async (turnId: string) => {
       if (!state.threadId || state.turnActive) return;
       setSendError(null);
+      suppressRevertSyncRef.current = true;
       try {
         const revertResp = await client.revertThread(state.threadId, turnId);
         const baseThread = revertResp?.thread ?? (await client.readThread(state.threadId, false)).thread;
@@ -603,8 +746,8 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
             ? { ...baseThread, turns: chronologicalTurns }
             : baseThread;
         const nextGen = generationRef.current;
-        setState((prev) =>
-          hydrateThread(prev, nextGen, {
+        setState((prev) => ({
+          ...hydrateThread(prev, nextGen, {
             thread: hydratedThread,
             earlierTurnsCursor: turnsResp.nextCursor ?? null,
             model: prev.model,
@@ -614,9 +757,14 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
             sandbox: prev.sandbox,
             cwd: prev.cwd,
           }),
-        );
+          goal: prev.goal,
+        }));
       } catch (e) {
         setSendError(`回退失败：${String(e)}`);
+      } finally {
+        setTimeout(() => {
+          suppressRevertSyncRef.current = false;
+        }, 600);
       }
     },
     [state.threadId, state.turnActive, client],
@@ -671,6 +819,9 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
     handleUploadFile,
     handleRemoveStagedFile,
     insertIntoComposer,
+    consumeDraftInsert,
+    consumeDroppedFiles,
+    consumeOpenFilePicker,
     triggerFilePicker,
     handlePaneDragEnter,
     handlePaneDragOver,
@@ -695,6 +846,355 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
     setShowTurnDiff((prev) => !prev);
   }, []);
 
+  const waitForTurnIdle = useCallback(
+    (threadId: string, timeoutMs = 5000): Promise<boolean> =>
+      new Promise((resolve) => {
+        let settled = false;
+        const finish = (ok: boolean) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          unsub();
+          resolve(ok);
+        };
+        const unsub = client.onNotification((method, params) => {
+          if (method !== "turn/completed") return;
+          const notifThreadId = (params as { threadId?: string } | null)?.threadId;
+          if (notifThreadId === threadId) {
+            finish(true);
+          }
+        });
+        const timer = setTimeout(() => finish(false), timeoutMs);
+      }),
+    [client],
+  );
+
+  const handleEditAndResend = useCallback(
+    async (
+      turnId: string,
+      parts: UserInput[],
+      displayText: string,
+      options?: { restoreCheckpointId?: string },
+    ): Promise<string | null> => {
+      if (!state.threadId || readOnlyMode) return "当前会话为只读模式，无法编辑重跑。";
+      if (connectionState !== "open") return "连接已断开，请等待重连后再重试。";
+      const threadId = state.threadId;
+      setSendError(null);
+
+      if (state.turnActive && state.activeTurnId) {
+        const idlePromise = waitForTurnIdle(threadId, 5000);
+        try {
+          await client.interruptTurn(threadId, state.activeTurnId);
+        } catch (err) {
+          return `中断当前轮次失败：${err instanceof Error ? err.message : String(err)}`;
+        }
+        const settled = await idlePromise;
+        if (!settled) {
+          return "当前轮次未能在预期时间内停止，请先点击停止后再试。";
+        }
+      }
+
+      if (options?.restoreCheckpointId) {
+        try {
+          const restoreOut = await restoreWorkspaceCheckpoint(options.restoreCheckpointId);
+          if (restoreOut.backupCheckpoint) {
+            setRestoreUndoBanner({
+              message: `已恢复工作区至该轮前快照（还原 ${restoreOut.filesRestored} 个文件，清理 ${restoreOut.filesDeleted} 个新增文件）`,
+              backupCheckpointId: restoreOut.backupCheckpoint.checkpointId,
+            });
+          }
+        } catch (restoreErr) {
+          return `恢复工作区快照失败（未回退对话）：${
+            restoreErr instanceof Error ? restoreErr.message : String(restoreErr)
+          }`;
+        }
+      }
+
+      suppressRevertSyncRef.current = true;
+      try {
+        const revertResp = await client.revertThread(threadId, turnId);
+        const baseThread = revertResp?.thread ?? (await client.readThread(threadId, false)).thread;
+        const turnsResp = await client.listThreadTurns(threadId, {
+          cursor: revertResp?.turnsBackwardsCursor ?? null,
+          limit: 20,
+          sortDirection: "desc",
+          itemsView: "full",
+        });
+        const chronologicalTurns = [...(turnsResp.data ?? [])].reverse();
+        const hydratedThread =
+          chronologicalTurns.length > 0
+            ? { ...baseThread, turns: chronologicalTurns }
+            : baseThread;
+        const nextGen = generationRef.current;
+        const clientMessageId = `client-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        const effectiveCwd = cwdOverride.trim() || state.cwd || undefined;
+
+        setState((prev) =>
+          appendOptimisticUserMessage(
+            {
+              ...hydrateThread(prev, nextGen, {
+                thread: hydratedThread,
+                earlierTurnsCursor: turnsResp.nextCursor ?? null,
+                model: prev.model,
+                modelProvider: prev.modelProvider,
+                reasoningEffort: prev.reasoningEffort,
+                approvalPolicy: prev.approvalPolicy,
+                sandbox: prev.sandbox,
+                cwd: prev.cwd,
+              }),
+              goal: prev.goal,
+              queuedSubmissions: prev.queuedSubmissions,
+            },
+            clientMessageId,
+            parts,
+          ),
+        );
+        setEditingItemKey(null);
+
+        try {
+          touchRecentThread(threadId, {
+            preview: displayText,
+            updatedAt: Math.floor(Date.now() / 1000),
+          });
+          const resp = await client.startTurn(threadId, displayText, {
+            model: threadModel.model || undefined,
+            effort: effort || undefined,
+            approvalPolicy,
+            sandboxPolicy: sandboxModeToPolicy(sandboxMode, effectiveCwd),
+            cwd: effectiveCwd,
+            clientUserMessageId: clientMessageId,
+            input: parts,
+          });
+          if (resp?.turn?.id) {
+            setState((prev) => ({
+              ...prev,
+              cwd: effectiveCwd ?? prev.cwd,
+              approvalPolicy,
+              sandbox: sandboxModeToPolicy(sandboxMode, effectiveCwd),
+              turnActive: true,
+              activeTurnId: resp.turn.id,
+            }));
+          }
+          return null;
+        } catch (startErr) {
+          setState((prev) => removeOptimisticUserMessage(prev, clientMessageId));
+          if (displayText) {
+            insertIntoComposer(displayText, true);
+          }
+          const msg = `已回退历史，但重新发送失败（新提示词已保留在输入框）：${
+            startErr instanceof Error ? startErr.message : String(startErr)
+          }`;
+          setSendError(msg);
+          return null;
+        }
+      } catch (revertErr) {
+        return `回退并重跑失败：${revertErr instanceof Error ? revertErr.message : String(revertErr)}`;
+      } finally {
+        setTimeout(() => {
+          suppressRevertSyncRef.current = false;
+        }, 800);
+      }
+    },
+    [
+      state.threadId,
+      state.turnActive,
+      state.activeTurnId,
+      state.cwd,
+      readOnlyMode,
+      connectionState,
+      waitForTurnIdle,
+      client,
+      cwdOverride,
+      touchRecentThread,
+      threadModel.model,
+      effort,
+      approvalPolicy,
+      sandboxMode,
+      insertIntoComposer,
+    ],
+  );
+
+  const handleEditAndFork = useCallback(
+    async (turnId: string, parts: UserInput[], displayText: string): Promise<string | null> => {
+      if (!state.threadId || readOnlyMode) return "当前会话为只读模式，无法创建修改分支。";
+      if (connectionState !== "open") return "连接已断开，请等待重连后再重试。";
+      const sourceId = state.threadId;
+      const previousTurnId = findPreviousTurnId(state.items, state.itemTurnIds, turnId);
+      const baseTitle = (state.threadName || "新对话").replace(/\s*\((?:Fork|分支|修改分支)\)$/i, "");
+      const forkTitle = `${baseTitle} (修改分支)`;
+
+      try {
+        let targetThread;
+        if (previousTurnId) {
+          const resp = await client.forkThread(sourceId, previousTurnId);
+          targetThread = resp.thread;
+        } else {
+          const started = await client.startThread(
+            threadModel.model
+              ? { model: threadModel.model, modelProvider: threadModel.modelProvider }
+              : undefined,
+          );
+          targetThread = started.thread;
+        }
+        try {
+          await client.setThreadName(targetThread.id, forkTitle);
+          targetThread = { ...targetThread, name: forkTitle };
+        } catch {
+          // Keep server-assigned name if rename fails
+        }
+        setEditingItemKey(null);
+        upsertRecentThread(targetThread);
+        navigate(`/chat?thread=${targetThread.id}`, {
+          state: {
+            forkedFrom: sourceId,
+            pendingResend: {
+              nonce: Date.now(),
+              targetThreadId: targetThread.id,
+              text: displayText,
+              input: parts,
+            },
+          },
+        });
+        return null;
+      } catch (err) {
+        return `创建修改分支失败：${err instanceof Error ? err.message : String(err)}`;
+      }
+    },
+    [
+      state.threadId,
+      state.items,
+      state.itemTurnIds,
+      state.threadName,
+      readOnlyMode,
+      connectionState,
+      client,
+      threadModel.model,
+      threadModel.modelProvider,
+      upsertRecentThread,
+      navigate,
+    ],
+  );
+
+  const handleSubmitEditMessage = useCallback(
+    (
+      turnId: string,
+      parts: UserInput[],
+      displayText: string,
+      mode: "resend" | "fork",
+      options?: { restoreCheckpointId?: string },
+    ) => {
+      if (mode === "fork") {
+        return handleEditAndFork(turnId, parts, displayText);
+      }
+      return handleEditAndResend(turnId, parts, displayText, options);
+    },
+    [handleEditAndFork, handleEditAndResend],
+  );
+
+  const handleUndoWorkspaceRestore = useCallback(async () => {
+    if (!restoreUndoBanner || undoingRestore) return;
+    setUndoingRestore(true);
+    try {
+      const out = await restoreWorkspaceCheckpoint(restoreUndoBanner.backupCheckpointId);
+      setRestoreUndoBanner(null);
+      setState((prev) => ({
+        ...prev,
+        notices: [
+          ...prev.notices.slice(-4),
+          {
+            id: `undo-ckpt-${Date.now()}`,
+            severity: "info",
+            message: `已撤销工作区恢复（还原 ${out.filesRestored} 个文件，清理 ${out.filesDeleted} 个文件）`,
+          },
+        ],
+      }));
+    } catch (e) {
+      setSendError(`撤销工作区恢复失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setUndoingRestore(false);
+    }
+  }, [restoreUndoBanner, undoingRestore]);
+
+  useEffect(() => {
+    const pending = navState?.pendingResend;
+    if (
+      !pending ||
+      !isActive ||
+      state.threadId !== pending.targetThreadId ||
+      state.turnActive ||
+      connectionState !== "open" ||
+      consumedPendingResendNonceRef.current === pending.nonce
+    ) {
+      return;
+    }
+    consumedPendingResendNonceRef.current = pending.nonce;
+    void sendOrSteerMessage(pending.text, pending.input);
+  }, [navState?.pendingResend, isActive, state.threadId, state.turnActive, connectionState, sendOrSteerMessage]);
+
+  useEffect(() => {
+    const seed = navState?.seedDraft;
+    if (
+      !seed ||
+      !isActive ||
+      state.threadId !== seed.targetThreadId ||
+      consumedSeedDraftNonceRef.current === seed.nonce
+    ) {
+      return;
+    }
+    consumedSeedDraftNonceRef.current = seed.nonce;
+    insertIntoComposer(seed.text, true);
+  }, [navState?.seedDraft, isActive, state.threadId, insertIntoComposer]);
+
+  const handleStartPrunedThread = useCallback(async () => {
+    if (!state.threadId || state.turnActive) return;
+    const brief = buildPinnedContextBrief({
+      threadName: state.threadName,
+      goal: state.goal,
+      items: state.items,
+      pinnedItemIds,
+    });
+    const baseTitle = (state.threadName || "新对话").replace(/\s*\((?:Fork|分支|修改分支|精简)\)$/i, "");
+    const prunedTitle = `${baseTitle} (精简)`;
+    try {
+      const started = await client.startThread(
+        threadModel.model
+          ? { model: threadModel.model, modelProvider: threadModel.modelProvider }
+          : undefined,
+      );
+      let newThread = started.thread;
+      try {
+        await client.setThreadName(newThread.id, prunedTitle);
+        newThread = { ...newThread, name: prunedTitle };
+      } catch {
+        // ignore rename error
+      }
+      upsertRecentThread(newThread);
+      navigate(`/chat?thread=${newThread.id}`, {
+        state: {
+          seedDraft: {
+            nonce: Date.now(),
+            targetThreadId: newThread.id,
+            text: brief,
+          },
+        },
+      });
+    } catch (e) {
+      setSendError(`创建精简会话失败：${e instanceof Error ? e.message : String(e)}`);
+    }
+  }, [
+    state.threadId,
+    state.turnActive,
+    state.threadName,
+    state.goal,
+    state.items,
+    pinnedItemIds,
+    client,
+    threadModel.model,
+    threadModel.modelProvider,
+    upsertRecentThread,
+    navigate,
+  ]);
+
   const { contextMenu, closeContextMenu, openMessageContextMenu, openCanvasContextMenu } =
     useThreadContextMenu({
       readOnlyMode,
@@ -713,6 +1213,8 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
       onCompact: handleCompact,
       onFork: handleFork,
       onRevertBeforeTurn: handleRevertBeforeTurn,
+      onStartEditMessage: setEditingItemKey,
+      onTogglePinItem: handleTogglePinItem,
       onExportMarkdown: handleExportMarkdown,
     });
 
@@ -764,11 +1266,21 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
         case "find":
           setSearchOpen(true);
           break;
+        case "process":
+          handleCycleProcessVisibility();
+          break;
         default:
           break;
       }
     },
-    [navigate, handleCompact, handleFork, handleStartReview, handleExportMarkdown],
+    [
+      navigate,
+      handleCompact,
+      handleFork,
+      handleStartReview,
+      handleExportMarkdown,
+      handleCycleProcessVisibility,
+    ],
   );
 
   const handleServerRequestRespond = useCallback(
@@ -813,6 +1325,58 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
 
   const activeSearchMatch =
     searchMatches.length > 0 ? searchMatches[activeMatchIndex % searchMatches.length] : null;
+
+  const timelineSegments = useMemo(
+    () =>
+      buildTimelineSegments(state.items, {
+        mode: processVisibility,
+        itemTurnIds: state.itemTurnIds,
+        turnActive: state.turnActive,
+        activeTurnId: state.activeTurnId,
+        streaming: {
+          streamingMessages: state.streamingMessages,
+          streamingReasoning: state.streamingReasoning,
+          streamingCommandOutput: state.streamingCommandOutput,
+          streamingPlans: state.streamingPlans,
+          streamingMcpProgress: state.streamingMcpProgress,
+        },
+      }),
+    [
+      processVisibility,
+      state.items,
+      state.itemTurnIds,
+      state.turnActive,
+      state.activeTurnId,
+      state.streamingMessages,
+      state.streamingReasoning,
+      state.streamingCommandOutput,
+      state.streamingPlans,
+      state.streamingMcpProgress,
+    ],
+  );
+
+  const processItemCount = useMemo(
+    () => countProcessItems(timelineSegments),
+    [timelineSegments],
+  );
+
+  const activeTurnStartedAtMs = useMemo(
+    () => resolveActiveTurnStartedAtMs(state),
+    [state],
+  );
+
+  const lastAssistantIdByTurn = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const entry of state.items) {
+      if (entry.type === "agentMessage" && entry.id) {
+        const turnId = state.itemTurnIds[entry.id];
+        if (turnId) {
+          map[turnId] = entry.id;
+        }
+      }
+    }
+    return map;
+  }, [state.items, state.itemTurnIds]);
 
   useEffect(() => {
     if (!activeSearchMatch || !scrollRef.current) return;
@@ -908,6 +1472,12 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
             <span className="flex shrink-0 items-center gap-1.5 text-accent">
               <span className="h-2 w-2 rounded-full bg-accent pulse-dot" />
               <span className="text-[10px]">执行中</span>
+              {activeTurnStartedAtMs !== null && (
+                <LiveElapsed
+                  startedAtMs={activeTurnStartedAtMs}
+                  className="text-accent/90"
+                />
+              )}
             </span>
           )}
         </div>
@@ -981,6 +1551,11 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
           >
             <Download className="h-3 w-3" />
           </button>
+          <ProcessVisibilityControl
+            mode={processVisibility}
+            processCount={processItemCount}
+            onChange={handleProcessVisibilityChange}
+          />
           <button
             type="button"
             onClick={() => setInspectorOpen((prev) => !prev)}
@@ -1128,6 +1703,30 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
         </div>
       )}
 
+      {restoreUndoBanner && (
+        <div className="flex items-center justify-between gap-2 border-b border-warning/30 bg-warning/10 px-4 py-2 text-xs text-warning">
+          <span className="min-w-0 truncate">{restoreUndoBanner.message}</span>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => void handleUndoWorkspaceRestore()}
+              disabled={undoingRestore}
+              className="rounded border border-warning/40 bg-bg-surface px-2 py-0.5 text-[11px] font-medium text-warning hover:bg-warning/20 disabled:opacity-40"
+            >
+              {undoingRestore ? "撤销中..." : "撤销文件恢复"}
+            </button>
+            <button
+              type="button"
+              onClick={() => setRestoreUndoBanner(null)}
+              className="rounded p-0.5 hover:bg-bg-elevated"
+              aria-label="关闭恢复提示"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {state.notices.map((notice) => (
         <div
           key={notice.id}
@@ -1218,35 +1817,97 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
             </div>
           )}
 
-          {state.items.map((item, idx) => {
-            const itemKey = item.id || String(idx);
-            return (
-              <ThreadTimelineItem
-                key={itemKey}
-                item={item}
-                itemKey={itemKey}
-                itemTurnId={item.id ? state.itemTurnIds[item.id] : undefined}
-                isSearchHit={activeSearchMatch?.itemId === itemKey}
-                turnActive={state.turnActive}
-                readOnlyMode={readOnlyMode}
-                streamingText={state.streamingMessages[item.id]}
-                streamingReasoning={state.streamingReasoning[item.id]}
-                streamingCommandOutput={state.streamingCommandOutput[item.id]}
-                streamingPlan={state.streamingPlans[item.id]}
-                streamingMcpProgress={state.streamingMcpProgress[item.id]}
-                onRevertBeforeTurn={handleRevertBeforeTurn}
-                onFork={handleFork}
-                onOpenMessageContextMenu={openMessageContextMenu}
-              />
-            );
-          })}
+          {(() => {
+            const renderTimelineEntry = (
+              item: ThreadItem,
+              itemKey: string,
+              options: {
+                compactCommentary?: boolean;
+                defaultExpandReasoning?: boolean;
+              } = {},
+            ) => {
+              const itemTurnId = item.id ? state.itemTurnIds[item.id] : undefined;
+              return (
+                <ThreadTimelineItem
+                  key={itemKey}
+                  item={item}
+                  itemKey={itemKey}
+                  itemTurnId={itemTurnId}
+                  turnTiming={itemTurnId ? state.turnTimings[itemTurnId] : undefined}
+                  isLastAssistantInTurn={Boolean(
+                    itemTurnId &&
+                      item.type === "agentMessage" &&
+                      item.id &&
+                      lastAssistantIdByTurn[itemTurnId] === item.id,
+                  )}
+                  turnCheckpoint={itemTurnId ? turnCheckpoints[itemTurnId] ?? null : null}
+                  isSearchHit={activeSearchMatch?.itemId === itemKey}
+                  isEditing={editingItemKey === itemKey}
+                  isPinned={Boolean(item.id && pinnedItemIds.includes(item.id))}
+                  compactCommentary={Boolean(options.compactCommentary)}
+                  defaultExpandReasoning={Boolean(options.defaultExpandReasoning)}
+                  connectionOpen={connectionState === "open"}
+                  turnActive={state.turnActive}
+                  readOnlyMode={readOnlyMode}
+                  streamingText={state.streamingMessages[item.id]}
+                  streamingReasoning={state.streamingReasoning[item.id]}
+                  streamingCommandOutput={state.streamingCommandOutput[item.id]}
+                  streamingPlan={state.streamingPlans[item.id]}
+                  streamingMcpProgress={state.streamingMcpProgress[item.id]}
+                  onStartEditMessage={setEditingItemKey}
+                  onCancelEditMessage={() => setEditingItemKey(null)}
+                  onSubmitEditMessage={handleSubmitEditMessage}
+                  onPreviewCheckpoint={previewWorkspaceCheckpoint}
+                  onTogglePinItem={handleTogglePinItem}
+                  onRevertBeforeTurn={handleRevertBeforeTurn}
+                  onFork={handleFork}
+                  onOpenMessageContextMenu={openMessageContextMenu}
+                />
+              );
+            };
 
-          {state.turnPlan && (
+            if (processVisibility === "full") {
+              return state.items.map((item, idx) =>
+                renderTimelineEntry(item, item.id || String(idx)),
+              );
+            }
+
+            return timelineSegments.map((segment) => {
+              if (segment.kind === "item") {
+                return renderTimelineEntry(segment.item, segment.itemKey, {
+                  compactCommentary:
+                    segment.isCommentary && processVisibility === "compact",
+                });
+              }
+              return (
+                <ProcessTraceGroup
+                  key={segment.id}
+                  group={segment}
+                  mode={processVisibility}
+                  manualExpanded={expandedProcessGroups[segment.id]}
+                  containsSearchHit={Boolean(
+                    activeSearchMatch && segment.summary.itemKeys.has(activeSearchMatch.itemId),
+                  )}
+                  onToggleExpand={handleToggleProcessGroup}
+                  renderEntry={(entry) =>
+                    renderTimelineEntry(entry.item, entry.itemKey, {
+                      defaultExpandReasoning: true,
+                    })
+                  }
+                />
+              );
+            });
+          })()}
+
+          {state.turnPlan && (processVisibility !== "clean" || state.turnActive) && (
             <TurnPlanStrip
               explanation={state.turnPlan.explanation}
               plan={state.turnPlan.plan}
+              stepTimings={state.turnPlanStepTimings}
             />
           )}
+
+          <ActiveWorkStrip state={state} />
 
           {state.pendingRequests.map((req) => (
             <ServerRequestCard
@@ -1315,8 +1976,11 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
         onUploadFile={handleUploadFile}
         onRemoveStagedFile={handleRemoveStagedFile}
         draftInsert={draftInsert}
+        onConsumeDraftInsert={consumeDraftInsert}
         externalFiles={droppedFiles}
+        onConsumeExternalFiles={consumeDroppedFiles}
         openFilePickerNonce={openFilePickerNonce}
+        onConsumeOpenFilePicker={consumeOpenFilePicker}
         onSlashCommand={handleSlashCommand}
         onSend={(parts, displayText) => sendOrSteerMessage(displayText, parts)}
         onQueue={handleQueueMessage}
@@ -1338,6 +2002,12 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
       sandboxMode={sandboxMode}
       compacting={compacting}
       onCompact={handleCompact}
+      pinnedItemIds={pinnedItemIds}
+      onTogglePinItem={handleTogglePinItem}
+      onJumpToItem={handleJumpToItem}
+      onStartPrunedThread={() => {
+        void handleStartPrunedThread();
+      }}
       onFetchRemoteDiff={handleFetchRemoteDiff}
       onFetchSummary={handleFetchSummary}
     />

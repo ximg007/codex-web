@@ -373,4 +373,68 @@ describe("useThreadLifecycle", () => {
       itemsView: "full",
     });
   });
+
+  it("re-hydrates turns on external thread/reverted notifications", async () => {
+    const { client, spies, emitNotification } = createMockClient();
+    spies.resumeThread.mockResolvedValue({
+      thread: makeThread("thread-rev", []),
+      model: "gpt-5",
+      modelProvider: "openai",
+      turnsBackwardsCursor: "cur-2",
+    });
+    spies.readThread.mockResolvedValue({
+      thread: makeThread("thread-rev", []),
+    });
+    spies.listThreadTurns
+      .mockResolvedValueOnce({
+        data: [
+          {
+            id: "turn-2",
+            status: "completed",
+            itemsView: "full",
+            items: [{ type: "agentMessage", id: "m2", text: "second" }],
+          },
+          {
+            id: "turn-1",
+            status: "completed",
+            itemsView: "full",
+            items: [
+              {
+                type: "userMessage",
+                id: "m1",
+                content: [{ type: "text", text: "first", text_elements: [] }],
+              },
+            ],
+          },
+        ],
+        nextCursor: null,
+      })
+      .mockResolvedValueOnce({
+        data: [
+          {
+            id: "turn-1",
+            status: "completed",
+            itemsView: "full",
+            items: [
+              {
+                type: "userMessage",
+                id: "m1",
+                content: [{ type: "text", text: "first", text_elements: [] }],
+              },
+            ],
+          },
+        ],
+        nextCursor: null,
+      });
+
+    const { getByTestId } = render(<Harness client={client} resumeThreadId="thread-rev" />);
+    await waitFor(() => expect(getByTestId("item-count").textContent).toBe("2"));
+
+    act(() => {
+      emitNotification("thread/reverted", { threadId: "thread-rev" });
+    });
+
+    await waitFor(() => expect(getByTestId("item-count").textContent).toBe("1"));
+    expect(spies.readThread).toHaveBeenCalledWith("thread-rev", false);
+  });
 });

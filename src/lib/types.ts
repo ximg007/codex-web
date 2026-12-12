@@ -153,4 +153,5 @@ export interface PendingServerRequest {
   method: string;
   params: unknown;
   threadId?: string | null;
+  receivedAtMs?: number;
 }

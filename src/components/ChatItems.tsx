@@ -1,4 +1,4 @@
-import { memo, useState, useCallback, useMemo } from "react";
+import { memo, useState, useCallback, useMemo, useEffect, useRef } from "react";
 import {
   ChevronRight,
   Terminal,
@@ -30,10 +30,25 @@ import {
   GitFork,
   RotateCcw,
   FileText,
+  Send,
+  X,
+  Pin,
 } from "lucide-react";
 import { cn, formatDuration } from "@/lib/utils";
 import { MarkdownRenderer } from "@/components/MarkdownRenderer";
 import { McpElicitationCard } from "@/components/McpElicitationCard";
+import { LiveElapsed, TimePointBadge } from "@/components/ChatTiming";
+import {
+  formatElapsedDuration,
+  resolveItemDurationMs,
+  resolveServerRequestStartedAtMs,
+} from "@/lib/timing";
+import type { TurnPlanStepTiming } from "@/lib/thread-reducer";
+import {
+  buildEditedUserInput,
+  type EditableMessageAttachment,
+} from "@/lib/message-edit";
+import type { CheckpointPreview, TurnCheckpoint } from "@/lib/checkpoints";
 import type {
   CommandExecutionApprovalDecision,
   CommandExecutionRequestApprovalParams,
@@ -47,6 +62,7 @@ import type {
   ToolRequestUserInputParams,
   ToolRequestUserInputResponse,
   TurnPlanStep,
+  UserInput,
 } from "@/lib/types";
 
 // ── Message bubble ───────────────────────────────────────────────────
@@ -55,7 +71,19 @@ export const MessageItem = memo(function MessageItem({
   role,
   text,
   streaming = false,
+  timestampMs = null,
+  startedAtMs = null,
+  durationMs = null,
   attachments = [],
+  editableAttachments,
+  turnCheckpoint = null,
+  isEditing = false,
+  pinned = false,
+  onStartEdit,
+  onCancelEdit,
+  onSubmitEdit,
+  onPreviewCheckpoint,
+  onTogglePin,
   onForkHere,
   onRevertBefore,
   onContextMenu,
@@ -63,12 +91,29 @@ export const MessageItem = memo(function MessageItem({
   role: "user" | "assistant";
   text: string;
   streaming?: boolean;
+  timestampMs?: number | null;
+  startedAtMs?: number | null;
+  durationMs?: number | null;
   attachments?: Array<{
     kind: "mention" | "skill" | "image" | "file";
     label: string;
     url?: string;
     path?: string;
   }>;
+  editableAttachments?: EditableMessageAttachment[];
+  turnCheckpoint?: TurnCheckpoint | null;
+  isEditing?: boolean;
+  pinned?: boolean;
+  onStartEdit?: () => void;
+  onCancelEdit?: () => void;
+  onSubmitEdit?: (
+    parts: UserInput[],
+    displayText: string,
+    mode: "resend" | "fork",
+    options?: { restoreCheckpointId?: string },
+  ) => Promise<string | null | void> | string | null | void;
+  onPreviewCheckpoint?: (checkpointId: string) => Promise<CheckpointPreview>;
+  onTogglePin?: () => void;
   onForkHere?: () => void;
   onRevertBefore?: () => void;
   onContextMenu?: (e: React.MouseEvent<HTMLDivElement>) => void;
@@ -76,6 +121,96 @@ export const MessageItem = memo(function MessageItem({
   const isUser = role === "user";
   const [copied, setCopied] = useState(false);
   const [copiedMd, setCopiedMd] = useState(false);
+  const [editDraft, setEditDraft] = useState(text);
+  const [keptAttachments, setKeptAttachments] = useState<EditableMessageAttachment[]>(
+    () => editableAttachments ?? [],
+  );
+  const [editError, setEditError] = useState<string | null>(null);
+  const [submittingMode, setSubmittingMode] = useState<"resend" | "fork" | null>(null);
+  const [restoreFilesChecked, setRestoreFilesChecked] = useState(false);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [checkpointPreview, setCheckpointPreview] = useState<CheckpointPreview | null>(null);
+  const editTextareaRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    if (!isEditing) {
+      setEditError(null);
+      setSubmittingMode(null);
+      setRestoreFilesChecked(false);
+      setCheckpointPreview(null);
+      setPreviewLoading(false);
+      return;
+    }
+    setEditDraft(text);
+    setKeptAttachments(editableAttachments ?? []);
+    setEditError(null);
+    setSubmittingMode(null);
+    setRestoreFilesChecked(false);
+    setCheckpointPreview(null);
+    requestAnimationFrame(() => {
+      const el = editTextareaRef.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(el.value.length, el.value.length);
+      el.style.height = "auto";
+      el.style.height = `${Math.min(Math.max(el.scrollHeight, 60), 260)}px`;
+    });
+  }, [isEditing, text, editableAttachments]);
+
+  const canSubmitEdit = editDraft.trim().length > 0 || keptAttachments.length > 0;
+
+  const handleCommitEdit = useCallback(
+    async (mode: "resend" | "fork") => {
+      if (!onSubmitEdit || submittingMode !== null || !canSubmitEdit) return;
+      const { parts, displayText } = buildEditedUserInput(editDraft, keptAttachments);
+      if (parts.length === 0) return;
+      setEditError(null);
+      setSubmittingMode(mode);
+      try {
+        const restoreCheckpointId =
+          mode === "resend" && restoreFilesChecked && turnCheckpoint
+            ? turnCheckpoint.checkpointId
+            : undefined;
+        const err = restoreCheckpointId
+          ? await onSubmitEdit(parts, displayText, mode, { restoreCheckpointId })
+          : await onSubmitEdit(parts, displayText, mode);
+        if (typeof err === "string" && err) {
+          setEditError(err);
+        }
+      } catch (e) {
+        setEditError(e instanceof Error ? e.message : String(e));
+      } finally {
+        setSubmittingMode(null);
+      }
+    },
+    [
+      onSubmitEdit,
+      submittingMode,
+      canSubmitEdit,
+      editDraft,
+      keptAttachments,
+      restoreFilesChecked,
+      turnCheckpoint,
+    ],
+  );
+
+  const handleToggleCheckpointPreview = useCallback(async () => {
+    if (!turnCheckpoint || !onPreviewCheckpoint) return;
+    if (checkpointPreview) {
+      setCheckpointPreview(null);
+      return;
+    }
+    setPreviewLoading(true);
+    setEditError(null);
+    try {
+      const preview = await onPreviewCheckpoint(turnCheckpoint.checkpointId);
+      setCheckpointPreview(preview);
+    } catch (e) {
+      setEditError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setPreviewLoading(false);
+    }
+  }, [turnCheckpoint, onPreviewCheckpoint, checkpointPreview]);
 
   const handleCopy = useCallback(() => {
     navigator.clipboard.writeText(text).then(() => {
@@ -105,9 +240,56 @@ export const MessageItem = memo(function MessageItem({
         >
           {isUser ? <User className="h-3.5 w-3.5" /> : <Bot className="h-3.5 w-3.5" />}
         </div>
-        <div className={cn("min-w-0 max-w-[85%]", isUser && "flex flex-col items-end")}>
-          {/* Copy actions (hover) */}
-          <div className={cn("mb-0.5 flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100", isUser ? "flex-row-reverse" : "")}>
+        <div className={cn("min-w-0", isEditing ? "w-full max-w-[92%]" : "max-w-[85%]", isUser && "flex flex-col items-end")}>
+          {/* Time point & copy actions */}
+          {!isEditing && (
+            <div className={cn("mb-0.5 flex items-center gap-1.5", isUser ? "flex-row-reverse" : "")}>
+              {timestampMs !== null && <TimePointBadge timestampMs={timestampMs} />}
+              {!isUser && streaming && startedAtMs !== null && (
+                <LiveElapsed startedAtMs={startedAtMs} prefix="生成 " className="text-accent/90" />
+              )}
+              {!isUser && !streaming && durationMs !== null && durationMs > 0 && (
+                <span
+                  className="shrink-0 font-mono text-[10px] tabular-nums text-text-tertiary"
+                  title="本轮总耗时"
+                >
+                  耗时 {formatElapsedDuration(durationMs)}
+                </span>
+              )}
+              <div
+                className={cn(
+                  "flex items-center gap-0.5 transition-opacity",
+                  pinned ? "opacity-100" : "opacity-0 group-hover:opacity-100",
+                  isUser ? "flex-row-reverse" : "",
+                )}
+              >
+              {onTogglePin && !streaming && (
+                <button
+                  type="button"
+                  onClick={onTogglePin}
+                  className={cn(
+                    "flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] transition-colors",
+                    pinned
+                      ? "bg-accent/15 text-accent font-medium"
+                      : "text-text-tertiary hover:text-accent hover:bg-bg-elevated",
+                  )}
+                  title={pinned ? "取消钉选关键上下文" : "钉选为关键上下文（精简新会话时保留）"}
+                >
+                  <Pin className="h-2.5 w-2.5" />
+                  <span>{pinned ? "已钉选" : "钉选"}</span>
+                </button>
+              )}
+              {isUser && onStartEdit && !streaming && (
+                <button
+                  type="button"
+                  onClick={onStartEdit}
+                  className="flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-text-tertiary hover:text-accent hover:bg-bg-elevated transition-colors"
+                  title="编辑并重新执行此消息"
+                >
+                  <Pencil className="h-2.5 w-2.5" />
+                  <span>编辑</span>
+                </button>
+              )}
             <button
               onClick={handleCopy}
               className="flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-text-tertiary hover:text-text-primary hover:bg-bg-elevated transition-colors"
@@ -164,16 +346,207 @@ export const MessageItem = memo(function MessageItem({
                 <span>回退</span>
               </button>
             )}
+              </div>
           </div>
+          )}
           <div
             onContextMenu={onContextMenu}
             className={cn(
               "min-w-0 rounded-lg px-3.5 py-2.5 text-sm leading-relaxed",
-              isUser
+              isUser && isEditing
+                ? "w-full border border-accent/60 bg-bg-surface text-text-primary shadow-sm"
+                : isUser
                 ? "bg-accent/10 text-text-primary"
                 : "bg-bg-surface text-text-primary",
             )}
           >
+            {isUser && isEditing ? (
+              <div className="space-y-2.5">
+                {keptAttachments.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {keptAttachments.map((att) => (
+                      <span
+                        key={att.id}
+                        title={att.path || att.label}
+                        className="inline-flex items-center gap-1 rounded border border-border-subtle bg-bg-elevated px-1.5 py-0.5 font-mono text-[11px] text-text-secondary"
+                      >
+                        {att.kind === "skill" ? (
+                          <Sparkles className="h-2.5 w-2.5 text-accent" />
+                        ) : att.kind === "image" ? (
+                          <ImageIcon className="h-2.5 w-2.5 text-info" />
+                        ) : att.kind === "file" ? (
+                          <FileText className="h-2.5 w-2.5 text-accent" />
+                        ) : (
+                          <FileCode className="h-2.5 w-2.5 text-info" />
+                        )}
+                        <span className="max-w-[160px] truncate">{att.label}</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setKeptAttachments((prev) => prev.filter((item) => item.id !== att.id))
+                          }
+                          disabled={submittingMode !== null}
+                          aria-label={`移除附件 ${att.label}`}
+                          className="rounded p-0.5 text-text-tertiary hover:text-text-primary disabled:opacity-40"
+                        >
+                          <X className="h-2.5 w-2.5" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+                <textarea
+                  ref={editTextareaRef}
+                  aria-label="编辑已发送消息"
+                  value={editDraft}
+                  disabled={submittingMode !== null}
+                  onChange={(e) => {
+                    setEditDraft(e.target.value);
+                    e.currentTarget.style.height = "auto";
+                    e.currentTarget.style.height = `${Math.min(Math.max(e.currentTarget.scrollHeight, 60), 260)}px`;
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") {
+                      e.preventDefault();
+                      if (submittingMode === null) onCancelEdit?.();
+                      return;
+                    }
+                    if (e.key === "Enter" && !e.shiftKey) {
+                      e.preventDefault();
+                      void handleCommitEdit("resend");
+                    }
+                  }}
+                  rows={2}
+                  className="w-full resize-none rounded border border-border-default bg-bg-base px-2.5 py-2 text-sm text-text-primary placeholder:text-text-tertiary focus:border-accent/60 focus:outline-none disabled:opacity-50"
+                  placeholder="输入新的提示词..."
+                />
+                {editError && (
+                  <div className="flex items-center gap-1.5 text-xs text-danger">
+                    <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                    <span>{editError}</span>
+                  </div>
+                )}
+                {turnCheckpoint && (
+                  <div className="space-y-1.5 rounded border border-border-subtle bg-bg-elevated/60 px-2.5 py-2 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="flex cursor-pointer items-center gap-2 text-text-primary">
+                        <input
+                          type="checkbox"
+                          checked={restoreFilesChecked}
+                          disabled={submittingMode !== null}
+                          onChange={(e) => setRestoreFilesChecked(e.target.checked)}
+                          className="h-3.5 w-3.5 rounded border-border-default accent-accent"
+                        />
+                        <span>同时恢复工作区文件到此轮之前（自动创建撤销备份）</span>
+                      </label>
+                      {onPreviewCheckpoint && (
+                        <button
+                          type="button"
+                          onClick={() => void handleToggleCheckpointPreview()}
+                          disabled={previewLoading || submittingMode !== null}
+                          className="flex items-center gap-1 rounded border border-border-subtle bg-bg-surface px-2 py-0.5 text-[11px] text-text-secondary hover:text-text-primary disabled:opacity-40"
+                        >
+                          {previewLoading ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <FileDiff className="h-3 w-3" />
+                          )}
+                          <span>{checkpointPreview ? "收起差异" : "预览文件差异"}</span>
+                        </button>
+                      )}
+                    </div>
+                    {checkpointPreview && (
+                      <div className="space-y-1.5 border-t border-border-subtle pt-1.5 text-[11px]">
+                        {checkpointPreview.headChanged && (
+                          <div className="rounded bg-warning/10 px-2 py-1 text-warning">
+                            注意：自该轮快照后 Git HEAD 已发生变动；恢复仅还原工作区文件内容，不修改提交历史。
+                          </div>
+                        )}
+                        {!checkpointPreview.hasChanges ? (
+                          <p className="text-text-tertiary">当前工作区与该轮前快照完全一致，无需恢复文件。</p>
+                        ) : (
+                          <>
+                            <div className="flex flex-wrap gap-1.5">
+                              {checkpointPreview.files.map((file) => (
+                                <span
+                                  key={`${file.status}:${file.path}`}
+                                  className="inline-flex items-center gap-1 rounded border border-border-subtle bg-bg-surface px-1.5 py-0.5 font-mono text-[10px] text-text-secondary"
+                                >
+                                  <span
+                                    className={cn(
+                                      "font-semibold",
+                                      file.status === "A"
+                                        ? "text-success"
+                                        : file.status === "D"
+                                          ? "text-danger"
+                                          : "text-warning",
+                                    )}
+                                  >
+                                    {file.status}
+                                  </span>
+                                  <span>{file.path}</span>
+                                </span>
+                              ))}
+                            </div>
+                            {checkpointPreview.diffPreview && (
+                              <pre className="max-h-40 overflow-auto rounded bg-bg-base p-2 font-mono text-[10px] leading-relaxed text-text-secondary">
+                                {checkpointPreview.diffPreview}
+                              </pre>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-text-tertiary">
+                  <span>
+                    {turnCheckpoint
+                      ? "默认仅回退对话历史；勾选上方快照选项可同步恢复工作区文件"
+                      : "原地重跑会回退此轮及之后的对话历史（不撤回本地文件改动）；保留原记录请选「分支重跑」"}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={onCancelEdit}
+                      disabled={submittingMode !== null}
+                      className="rounded border border-border-default px-2.5 py-1 text-xs text-text-secondary hover:bg-bg-elevated hover:text-text-primary disabled:opacity-40"
+                    >
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleCommitEdit("fork")}
+                      disabled={!canSubmitEdit || submittingMode !== null}
+                      className="flex items-center gap-1 rounded border border-border-default bg-bg-elevated px-2.5 py-1 text-xs text-text-primary hover:border-accent/50 hover:text-accent disabled:opacity-40"
+                      title="保留原会话，从上一轮创建新分支并用新提示词执行"
+                    >
+                      {submittingMode === "fork" ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <GitFork className="h-3 w-3" />
+                      )}
+                      <span>分支重跑</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleCommitEdit("resend")}
+                      disabled={!canSubmitEdit || submittingMode !== null}
+                      className="flex items-center gap-1 rounded bg-accent/20 px-2.5 py-1 text-xs font-medium text-accent hover:bg-accent/30 disabled:opacity-40"
+                      title="回退到此轮前并按新提示词原地重跑（Enter）"
+                    >
+                      {submittingMode === "resend" ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <Send className="h-3 w-3" />
+                      )}
+                      <span>保存并重跑</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <>
             {isUser && attachments.length > 0 && (
               <div className="mb-2 flex flex-wrap gap-1.5">
                 {attachments.map((att, idx) =>
@@ -216,6 +589,8 @@ export const MessageItem = memo(function MessageItem({
                 className={cn(streaming && !text.endsWith("\n") && "blink-cursor")}
               />
             )}
+              </>
+            )}
           </div>
         </div>
       </div>
@@ -229,18 +604,31 @@ export const ReasoningItem = memo(function ReasoningItem({
   summary,
   content = [],
   streaming = false,
+  defaultExpanded = false,
   durationMs = null,
+  startedAtMs = null,
+  completedAtMs = null,
 }: {
   summary: string[];
   content?: string[];
   streaming?: boolean;
+  defaultExpanded?: boolean;
   durationMs?: number | null;
+  startedAtMs?: number | null;
+  completedAtMs?: number | null;
 }) {
   const [manualExpanded, setManualExpanded] = useState<boolean | null>(null);
-  const expanded = manualExpanded ?? streaming;
+  const expanded = manualExpanded ?? (streaming || defaultExpanded);
   const hasSummary = summary.some((line) => line.trim().length > 0);
   const hasContent = content.some((line) => line.trim().length > 0);
   if (!hasSummary && !hasContent && !streaming) return null;
+  const resolvedDurationMs =
+    durationMs !== null
+      ? durationMs
+      : startedAtMs !== null && completedAtMs !== null
+        ? Math.max(0, completedAtMs - startedAtMs)
+        : null;
+  const timePointMs = startedAtMs ?? completedAtMs;
 
   return (
     <div className="fade-in py-1">
@@ -261,11 +649,15 @@ export const ReasoningItem = memo(function ReasoningItem({
           )}
         </div>
         <span>{streaming ? "思考中..." : "推理过程"}</span>
-        {durationMs !== null && durationMs > 0 && !streaming && (
-          <span className="font-mono text-[10px] text-text-tertiary">
-            {formatDuration(durationMs)}
+        {streaming && startedAtMs !== null && (
+          <LiveElapsed startedAtMs={startedAtMs} className="text-accent" />
+        )}
+        {resolvedDurationMs !== null && resolvedDurationMs > 0 && !streaming && (
+          <span className="font-mono text-[10px] tabular-nums text-text-tertiary">
+            {formatDuration(resolvedDurationMs)}
           </span>
         )}
+        {timePointMs !== null && <TimePointBadge timestampMs={timePointMs} withSeconds />}
         <ChevronRight
           className={cn("h-3 w-3 transition-transform duration-200", expanded && "rotate-90")}
         />
@@ -300,11 +692,20 @@ export const ReasoningItem = memo(function ReasoningItem({
 export const PlanItem = memo(function PlanItem({
   text,
   streaming = false,
+  startedAtMs = null,
+  completedAtMs = null,
 }: {
   text: string;
   streaming?: boolean;
+  startedAtMs?: number | null;
+  completedAtMs?: number | null;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const durationMs =
+    !streaming && startedAtMs !== null && completedAtMs !== null
+      ? Math.max(0, completedAtMs - startedAtMs)
+      : null;
+  const timePointMs = startedAtMs ?? completedAtMs;
   return (
     <div className="fade-in py-1">
       <button
@@ -313,6 +714,15 @@ export const PlanItem = memo(function PlanItem({
       >
         <ListChecks className="h-3 w-3" />
         <span>{streaming ? "规划中..." : "执行计划"}</span>
+        {streaming && startedAtMs !== null && (
+          <LiveElapsed startedAtMs={startedAtMs} className="text-info" />
+        )}
+        {durationMs !== null && durationMs > 0 && (
+          <span className="font-mono text-[10px] tabular-nums text-text-tertiary">
+            {formatDuration(durationMs)}
+          </span>
+        )}
+        {timePointMs !== null && <TimePointBadge timestampMs={timePointMs} withSeconds />}
         <ChevronRight className={cn("h-3 w-3 transition-transform", expanded && "rotate-90")} />
       </button>
       {(expanded || streaming) && (
@@ -329,9 +739,11 @@ export const PlanItem = memo(function PlanItem({
 export const TurnPlanStrip = memo(function TurnPlanStrip({
   explanation,
   plan,
+  stepTimings,
 }: {
   explanation: string | null;
   plan: TurnPlanStep[];
+  stepTimings?: Record<string, TurnPlanStepTiming>;
 }) {
   const [collapsed, setCollapsed] = useState(false);
   if (!plan.length) return null;
@@ -359,7 +771,15 @@ export const TurnPlanStrip = memo(function TurnPlanStrip({
       </button>
       {!collapsed && (
         <ul className="mt-2 space-y-1 border-t border-border-subtle pt-2">
-          {plan.map((step, idx) => (
+          {plan.map((step, idx) => {
+            const timing = stepTimings?.[step.step];
+            const doneMs =
+              step.status === "completed" &&
+              timing &&
+              timing.completedAtMs !== null
+                ? Math.max(0, timing.completedAtMs - timing.startedAtMs)
+                : null;
+            return (
             <li key={idx} className="flex items-start gap-2 text-[11px]">
               {step.status === "completed" ? (
                 <CheckCircle2 className="mt-0.5 h-3 w-3 shrink-0 text-success" />
@@ -379,8 +799,20 @@ export const TurnPlanStrip = memo(function TurnPlanStrip({
               >
                 {step.step}
               </span>
+              {step.status === "inProgress" && timing && (
+                <LiveElapsed
+                  startedAtMs={timing.startedAtMs}
+                  className="ml-auto text-accent"
+                />
+              )}
+              {doneMs !== null && doneMs > 0 && (
+                <span className="ml-auto shrink-0 font-mono text-[10px] tabular-nums text-text-tertiary">
+                  {formatElapsedDuration(doneMs)}
+                </span>
+              )}
             </li>
-          ))}
+            );
+          })}
         </ul>
       )}
     </div>
@@ -413,6 +845,8 @@ export const CommandItem = memo(function CommandItem({
   const [expanded, setExpanded] = useState(false);
   const outputText = liveOutput ?? item.aggregatedOutput ?? "";
   const isRunning = item.status === "inProgress";
+  const completedDurationMs = isRunning ? null : resolveItemDurationMs(item);
+  const timePointMs = item.startedAtMs ?? item.completedAtMs ?? null;
 
   const actionSummary = useMemo(() => {
     if (!item.commandActions?.length) return null;
@@ -472,13 +906,19 @@ export const CommandItem = memo(function CommandItem({
               退出码: {item.exitCode}
             </span>
           )}
-          {item.durationMs !== null && (
-            <span className="text-[10px] text-text-tertiary">
-              {formatDuration(item.durationMs)}
+          {isRunning && item.startedAtMs != null && (
+            <LiveElapsed startedAtMs={item.startedAtMs} className="text-warning" />
+          )}
+          {completedDurationMs !== null && (
+            <span className="font-mono text-[10px] tabular-nums text-text-tertiary">
+              {formatDuration(completedDurationMs)}
             </span>
           )}
           {actionSummary && (
             <span className="truncate text-[10px] text-text-tertiary">{actionSummary}</span>
+          )}
+          {timePointMs !== null && (
+            <TimePointBadge timestampMs={timePointMs} withSeconds className="ml-auto" />
           )}
         </div>
       </button>
@@ -568,13 +1008,23 @@ function resolveChangeMeta(change: CompatibleFileChange): {
 export const FileChangeItem = memo(function FileChangeItem({
   changes,
   status,
+  startedAtMs = null,
+  completedAtMs = null,
 }: {
   changes: CompatibleFileChange[];
   status: string;
+  startedAtMs?: number | null;
+  completedAtMs?: number | null;
 }) {
   const [expanded, setExpanded] = useState(false);
   const [openDiffs, setOpenDiffs] = useState<Record<number, boolean>>({});
   if (!changes.length) return null;
+  const isRunning = status === "inProgress";
+  const durationMs =
+    !isRunning && startedAtMs !== null && completedAtMs !== null
+      ? Math.max(0, completedAtMs - startedAtMs)
+      : null;
+  const timePointMs = startedAtMs ?? completedAtMs;
 
   const totals = useMemo(() => {
     let added = 0;
@@ -610,7 +1060,18 @@ export const FileChangeItem = memo(function FileChangeItem({
               {totals.removed > 0 && <span className="text-danger">-{totals.removed}</span>}
             </span>
           )}
-          <ChevronRight className={cn("ml-auto h-3 w-3 text-text-tertiary transition-transform duration-200", expanded && "rotate-90")} />
+          {isRunning && startedAtMs !== null && (
+            <LiveElapsed startedAtMs={startedAtMs} className="text-warning" />
+          )}
+          {durationMs !== null && durationMs > 0 && (
+            <span className="font-mono text-[10px] tabular-nums text-text-tertiary">
+              {formatDuration(durationMs)}
+            </span>
+          )}
+          <div className="ml-auto flex items-center gap-2">
+            {timePointMs !== null && <TimePointBadge timestampMs={timePointMs} withSeconds />}
+            <ChevronRight className={cn("h-3 w-3 text-text-tertiary transition-transform duration-200", expanded && "rotate-90")} />
+          </div>
         </div>
       </button>
       {expanded && (
@@ -676,6 +1137,9 @@ export const McpToolCallItem = memo(function McpToolCallItem({
   progress?: string[];
 }) {
   const [expanded, setExpanded] = useState(false);
+  const isRunning = item.status === "inProgress";
+  const completedDurationMs = isRunning ? null : resolveItemDurationMs(item);
+  const timePointMs = item.startedAtMs ?? item.completedAtMs ?? null;
   return (
     <div className="fade-in py-1.5">
       <button
@@ -690,10 +1154,18 @@ export const McpToolCallItem = memo(function McpToolCallItem({
           <span className="rounded bg-bg-elevated px-1.5 py-0.5 text-[10px] text-text-tertiary">
             {formatItemStatus(item.status)}
           </span>
-          {item.durationMs !== null && (
-            <span className="text-[10px] text-text-tertiary">{formatDuration(item.durationMs)}</span>
+          {isRunning && item.startedAtMs != null && (
+            <LiveElapsed startedAtMs={item.startedAtMs} className="text-warning" />
           )}
-          <ChevronRight className={cn("ml-auto h-3 w-3 text-text-tertiary transition-transform", expanded && "rotate-90")} />
+          {completedDurationMs !== null && (
+            <span className="font-mono text-[10px] tabular-nums text-text-tertiary">
+              {formatDuration(completedDurationMs)}
+            </span>
+          )}
+          <div className="ml-auto flex items-center gap-2">
+            {timePointMs !== null && <TimePointBadge timestampMs={timePointMs} withSeconds />}
+            <ChevronRight className={cn("h-3 w-3 text-text-tertiary transition-transform", expanded && "rotate-90")} />
+          </div>
         </div>
         {progress.length > 0 && item.status === "inProgress" && (
           <p className="mt-1 truncate text-[11px] text-text-tertiary">
@@ -727,11 +1199,21 @@ export const WebSearchThreadItem = memo(function WebSearchThreadItem({
 }: {
   item: Extract<ThreadItem, { type: "webSearch" }>;
 }) {
+  const durationMs = resolveItemDurationMs(item);
+  const timePointMs = item.startedAtMs ?? item.completedAtMs ?? null;
   return (
     <div className="fade-in flex items-center gap-2 rounded-lg border border-border-subtle bg-bg-surface px-3 py-2 text-xs">
       <Globe className="h-3.5 w-3.5 shrink-0 text-info" />
       <span className="text-text-tertiary">网页搜索：</span>
       <span className="truncate font-mono text-text-primary">{item.query}</span>
+      {durationMs !== null && durationMs > 0 && (
+        <span className="shrink-0 font-mono text-[10px] tabular-nums text-text-tertiary">
+          {formatDuration(durationMs)}
+        </span>
+      )}
+      {timePointMs !== null && (
+        <TimePointBadge timestampMs={timePointMs} withSeconds className="ml-auto" />
+      )}
     </div>
   );
 });
@@ -742,6 +1224,9 @@ export const CollabAgentItem = memo(function CollabAgentItem({
   item: Extract<ThreadItem, { type: "collabAgentToolCall" }>;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const isRunning = item.status === "inProgress";
+  const completedDurationMs = isRunning ? null : resolveItemDurationMs(item);
+  const timePointMs = item.startedAtMs ?? item.completedAtMs ?? null;
   return (
     <div className="fade-in py-1.5">
       <button
@@ -757,7 +1242,18 @@ export const CollabAgentItem = memo(function CollabAgentItem({
           {item.model && (
             <span className="font-mono text-[10px] text-text-tertiary">{item.model}</span>
           )}
-          <ChevronRight className={cn("ml-auto h-3 w-3 text-text-tertiary transition-transform", expanded && "rotate-90")} />
+          {isRunning && item.startedAtMs != null && (
+            <LiveElapsed startedAtMs={item.startedAtMs} className="text-warning" />
+          )}
+          {completedDurationMs !== null && completedDurationMs > 0 && (
+            <span className="font-mono text-[10px] tabular-nums text-text-tertiary">
+              {formatDuration(completedDurationMs)}
+            </span>
+          )}
+          <div className="ml-auto flex items-center gap-2">
+            {timePointMs !== null && <TimePointBadge timestampMs={timePointMs} withSeconds />}
+            <ChevronRight className={cn("h-3 w-3 text-text-tertiary transition-transform", expanded && "rotate-90")} />
+          </div>
         </div>
       </button>
       {expanded && item.prompt && (
@@ -769,12 +1265,17 @@ export const CollabAgentItem = memo(function CollabAgentItem({
   );
 });
 
-export const ContextCompactionItem = memo(function ContextCompactionItem() {
+export const ContextCompactionItem = memo(function ContextCompactionItem({
+  timestampMs = null,
+}: {
+  timestampMs?: number | null;
+} = {}) {
   return (
     <div className="fade-in my-2 flex items-center gap-2 text-xs text-text-tertiary">
       <div className="h-px flex-1 bg-border-subtle" />
       <Minimize2 className="h-3 w-3 text-accent" />
       <span>上下文已压缩</span>
+      {timestampMs !== null && <TimePointBadge timestampMs={timestampMs} withSeconds />}
       <div className="h-px flex-1 bg-border-subtle" />
     </div>
   );
@@ -786,6 +1287,47 @@ export const GenericThreadItem = memo(function GenericThreadItem({
   item: ThreadItem;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const timePointMs = item.startedAtMs ?? item.completedAtMs ?? null;
+
+  if (item.type === "dynamicToolCall") {
+    const isRunning = item.status === "inProgress";
+    const completedDurationMs = isRunning ? null : resolveItemDurationMs(item);
+    return (
+      <div className="fade-in py-1.5">
+        <button
+          onClick={() => setExpanded((prev) => !prev)}
+          className="w-full rounded-lg border border-border-subtle bg-bg-surface px-3 py-2 text-left hover:border-border-default transition-colors"
+        >
+          <div className="flex items-center gap-2 text-xs">
+            <Wrench className="h-3.5 w-3.5 shrink-0 text-accent" />
+            <span className="truncate font-mono text-text-primary">
+              {item.namespace ? `${item.namespace}/${item.tool}` : item.tool}
+            </span>
+            <span className="rounded bg-bg-elevated px-1.5 py-0.5 text-[10px] text-text-tertiary">
+              {formatItemStatus(item.status)}
+            </span>
+            {isRunning && item.startedAtMs != null && (
+              <LiveElapsed startedAtMs={item.startedAtMs} className="text-warning" />
+            )}
+            {completedDurationMs !== null && (
+              <span className="font-mono text-[10px] tabular-nums text-text-tertiary">
+                {formatDuration(completedDurationMs)}
+              </span>
+            )}
+            <div className="ml-auto flex items-center gap-2">
+              {timePointMs !== null && <TimePointBadge timestampMs={timePointMs} withSeconds />}
+              <ChevronRight className={cn("h-3 w-3 text-text-tertiary transition-transform", expanded && "rotate-90")} />
+            </div>
+          </div>
+        </button>
+        {expanded && (
+          <pre className="ml-8 mt-1.5 max-h-48 overflow-auto rounded border border-border-subtle bg-bg-base p-2 font-mono text-[11px] text-text-secondary">
+            {JSON.stringify(item.arguments, null, 2)}
+          </pre>
+        )}
+      </div>
+    );
+  }
 
   if (item.type === "subAgentActivity") {
     return (
@@ -794,6 +1336,9 @@ export const GenericThreadItem = memo(function GenericThreadItem({
         <span>子代理</span>
         <span className="font-mono text-text-primary">{item.agentPath}</span>
         {item.model && <span className="text-[10px] text-text-tertiary">({item.model})</span>}
+        {timePointMs !== null && (
+          <TimePointBadge timestampMs={timePointMs} withSeconds className="ml-auto" />
+        )}
       </div>
     );
   }
@@ -803,6 +1348,9 @@ export const GenericThreadItem = memo(function GenericThreadItem({
       <div className="fade-in flex items-center gap-2 rounded-md border border-border-subtle bg-bg-surface px-3 py-1.5 text-xs text-text-secondary">
         <ImageIcon className="h-3.5 w-3.5 text-info" />
         <span className="truncate font-mono">{item.path}</span>
+        {timePointMs !== null && (
+          <TimePointBadge timestampMs={timePointMs} withSeconds className="ml-auto" />
+        )}
       </div>
     );
   }
@@ -815,6 +1363,9 @@ export const GenericThreadItem = memo(function GenericThreadItem({
           {item.type === "enteredReviewMode" ? "已进入审查模式" : "已退出审查模式"}：
           {item.review}
         </span>
+        {timePointMs !== null && (
+          <TimePointBadge timestampMs={timePointMs} withSeconds className="ml-auto" />
+        )}
       </div>
     );
   }
@@ -827,6 +1378,7 @@ export const GenericThreadItem = memo(function GenericThreadItem({
       >
         <AlertCircle className="h-3 w-3" />
         <span className="font-mono">{item.type}</span>
+        {timePointMs !== null && <TimePointBadge timestampMs={timePointMs} withSeconds />}
         <ChevronRight className={cn("h-3 w-3 transition-transform", expanded && "rotate-90")} />
       </button>
       {expanded && (
@@ -850,6 +1402,7 @@ export function ServerRequestCard({
   onRespond: (req: PendingServerRequest, result: unknown) => void;
 }) {
   const [answers, setAnswers] = useState<Record<string, string>>({});
+  const requestStartedAtMs = resolveServerRequestStartedAtMs(request);
 
   if (request.method === "mcpServer/elicitation/request") {
     return <McpElicitationCard request={request} onRespond={onRespond} />;
@@ -880,6 +1433,12 @@ export function ServerRequestCard({
         <div className="flex items-center gap-2">
           <HelpCircle className="h-4 w-4 text-info" />
           <span className="text-sm font-medium text-text-primary">需要您的输入</span>
+          {requestStartedAtMs !== null && (
+            <div className="ml-auto flex items-center gap-2">
+              <LiveElapsed startedAtMs={requestStartedAtMs} prefix="已等待 " className="text-info" />
+              <TimePointBadge timestampMs={requestStartedAtMs} withSeconds />
+            </div>
+          )}
         </div>
         {questions.map((question) => (
           <div key={question.id} className="space-y-1.5">
@@ -942,6 +1501,12 @@ export function ServerRequestCard({
         <div className="mb-2 flex items-center gap-2">
           <ShieldCheck className="h-4 w-4 text-warning" />
           <span className="text-sm font-medium text-text-primary">权限审批</span>
+          {requestStartedAtMs !== null && (
+            <div className="ml-auto flex items-center gap-2">
+              <LiveElapsed startedAtMs={requestStartedAtMs} prefix="已等待 " className="text-warning" />
+              <TimePointBadge timestampMs={requestStartedAtMs} withSeconds />
+            </div>
+          )}
         </div>
         {params.reason && <p className="mb-2 text-xs text-text-secondary">{params.reason}</p>}
         <pre className="mb-3 max-h-36 overflow-auto rounded-md bg-bg-base p-2 font-mono text-xs text-text-secondary">
@@ -1000,6 +1565,12 @@ export function ServerRequestCard({
             <span className="ml-auto truncate font-mono text-[10px] text-text-tertiary">
               {params.cwd}
             </span>
+          )}
+          {requestStartedAtMs !== null && (
+            <div className={cn("flex items-center gap-2", !params.cwd && "ml-auto")}>
+              <LiveElapsed startedAtMs={requestStartedAtMs} prefix="已等待 " className="text-warning" />
+              <TimePointBadge timestampMs={requestStartedAtMs} withSeconds />
+            </div>
           )}
         </div>
         {params.reason && <p className="mb-2 text-xs text-text-secondary">{params.reason}</p>}
@@ -1066,6 +1637,12 @@ export function ServerRequestCard({
         <div className="mb-1.5 flex items-center gap-2">
           <AlertCircle className="h-4 w-4 text-warning" />
           <span className="text-sm font-medium text-text-primary">文件修改审批</span>
+          {requestStartedAtMs !== null && (
+            <div className="ml-auto flex items-center gap-2">
+              <LiveElapsed startedAtMs={requestStartedAtMs} prefix="已等待 " className="text-warning" />
+              <TimePointBadge timestampMs={requestStartedAtMs} withSeconds />
+            </div>
+          )}
         </div>
         {params.reason && <p className="mb-2 text-xs text-text-secondary">{params.reason}</p>}
         {detail && (
@@ -1109,6 +1686,12 @@ export function ServerRequestCard({
         <AlertCircle className="h-4 w-4 text-warning" />
         <span className="text-sm font-medium text-text-primary">需要审批</span>
         <span className="font-mono text-[10px] text-text-tertiary">{request.method}</span>
+        {requestStartedAtMs !== null && (
+          <div className="ml-auto flex items-center gap-2">
+            <LiveElapsed startedAtMs={requestStartedAtMs} prefix="已等待 " className="text-warning" />
+            <TimePointBadge timestampMs={requestStartedAtMs} withSeconds />
+          </div>
+        )}
       </div>
       <pre className="mb-3 max-h-36 overflow-auto rounded-md bg-bg-base p-2 font-mono text-xs text-text-secondary">
         {JSON.stringify(request.params ?? {}, null, 2)}

@@ -119,4 +119,34 @@ export class GatewayStore {
     channelId: string;
     threadId: string;
   }): Record<string, unknown> | null;
+  createCheckpoint(input: {
+    checkpointId?: string;
+    threadId: string;
+    turnId?: string | null;
+    repoRoot: string;
+    cwd: string;
+    treeSha: string;
+    headSha?: string | null;
+    branch?: string | null;
+    kind?: "pre_turn" | "manual" | "pre_restore";
+    label?: string | null;
+  }): TurnCheckpointRecord | null;
+  bindCheckpointTurn(checkpointId: string, turnId: string): TurnCheckpointRecord | null;
+  getCheckpoint(checkpointId: string): TurnCheckpointRecord | null;
+  listCheckpoints(opts?: { threadId?: string | null; limit?: number }): TurnCheckpointRecord[];
+  listRecentRuns(opts?: { limit?: number }): Array<Record<string, unknown>>;
+}
+
+export interface TurnCheckpointRecord {
+  checkpointId: string;
+  threadId: string;
+  turnId: string | null;
+  repoRoot: string;
+  cwd: string;
+  treeSha: string;
+  headSha: string | null;
+  branch: string | null;
+  kind: "pre_turn" | "manual" | "pre_restore";
+  label: string | null;
+  createdAt: number;
 }

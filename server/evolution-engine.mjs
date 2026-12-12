@@ -399,13 +399,28 @@ export class EvolutionDistiller {
     const episodes = this.store.searchEpisodes({ limit: 200 });
     const approvals = this.store.listRecentApprovals({ limit: 500 });
 
+    const baselineTotalApprovals = approvals.length;
+    const baselineTotalRetries = episodes.reduce((sum, ep) => sum + (Number(ep.retryCount) || 0), 0);
+    const baselineCompactions = episodes.filter((ep) => ep.compacted).length;
+    const baselineFrictionScore =
+      baselineTotalApprovals + baselineTotalRetries * 2 + baselineCompactions * 3;
+
     let matchedEpisodes = 0;
     let estimatedApprovalsSaved = 0;
     let estimatedRetriesAddressed = 0;
+    let estimatedCompactionsAddressed = 0;
+    const riskFlags = [];
 
     if (candidate.kind === "policy") {
       const rule = JSON.parse(candidate.diffOrContent);
-      const regex = rule.commandRegex ? new RegExp(rule.commandRegex, "i") : null;
+      const rawRegex = typeof rule.commandRegex === "string" ? rule.commandRegex.trim() : "";
+      if (
+        rule.action === "allow" &&
+        (!rawRegex || rawRegex === ".*" || rawRegex === "^.*$" || rawRegex === ".+")
+      ) {
+        riskFlags.push("overly_broad_allow_rule");
+      }
+      const regex = rawRegex ? new RegExp(rawRegex, "i") : null;
       const matchedRuns = new Set();
       for (const ap of approvals) {
         if (rule.method && rule.method !== "*" && ap.method !== rule.method) continue;
@@ -419,17 +434,36 @@ export class EvolutionDistiller {
       const retryEps = episodes.filter((ep) => ep.retryCount > 0 || ep.frictionTags.includes("tool_retry_loop"));
       matchedEpisodes = retryEps.length;
       estimatedRetriesAddressed = retryEps.reduce((sum, ep) => sum + ep.retryCount, 0);
+      if (!candidate.diffOrContent || !candidate.diffOrContent.trim()) {
+        riskFlags.push("empty_skill_content");
+      }
     } else {
       const compactEps = episodes.filter((ep) => ep.compacted);
       matchedEpisodes = compactEps.length;
+      estimatedCompactionsAddressed = compactEps.length;
+      if (!candidate.diffOrContent || !candidate.diffOrContent.trim()) {
+        riskFlags.push("empty_memory_content");
+      }
     }
 
+    const projectedApprovals = Math.max(0, baselineTotalApprovals - estimatedApprovalsSaved);
+    const projectedRetries = Math.max(0, baselineTotalRetries - estimatedRetriesAddressed);
+    const projectedCompactions = Math.max(0, baselineCompactions - estimatedCompactionsAddressed);
+    const projectedFrictionScore =
+      projectedApprovals + projectedRetries * 2 + projectedCompactions * 3;
+    const frictionReductionPct =
+      baselineFrictionScore > 0
+        ? Math.round(((baselineFrictionScore - projectedFrictionScore) / baselineFrictionScore) * 100)
+        : 0;
+
     const recommendation =
-      estimatedApprovalsSaved >= 2 || estimatedRetriesAddressed >= 2 || matchedEpisodes >= 2
-        ? "promote"
-        : matchedEpisodes >= 1
-          ? "review"
-          : "insufficient_evidence";
+      riskFlags.length > 0
+        ? "review"
+        : estimatedApprovalsSaved >= 2 || estimatedRetriesAddressed >= 2 || matchedEpisodes >= 2
+          ? "promote"
+          : matchedEpisodes >= 1
+            ? "review"
+            : "insufficient_evidence";
 
     const evalScore = {
       evaluatedEpisodes: episodes.length,
@@ -437,6 +471,27 @@ export class EvolutionDistiller {
       estimatedApprovalsSaved,
       estimatedRetriesAddressed,
       recommendation,
+      abComparison: {
+        baseline: {
+          totalApprovals: baselineTotalApprovals,
+          totalRetries: baselineTotalRetries,
+          compactionEpisodes: baselineCompactions,
+          frictionScore: baselineFrictionScore,
+        },
+        treatment: {
+          projectedApprovals,
+          projectedRetries,
+          projectedCompactions,
+          projectedFrictionScore,
+        },
+        delta: {
+          approvalsDelta: projectedApprovals - baselineTotalApprovals,
+          retriesDelta: projectedRetries - baselineTotalRetries,
+          compactionsDelta: projectedCompactions - baselineCompactions,
+          frictionReductionPct,
+          riskFlags,
+        },
+      },
       evaluatedAt: Date.now(),
     };
 

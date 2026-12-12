@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import {
   MessageItem,
   ReasoningItem,
@@ -277,5 +277,163 @@ describe("Zero silent drop items", () => {
     expect(screen.getByText("github/search_code")).toBeDefined();
     expect(screen.getByText("openclaw ui")).toBeDefined();
     expect(screen.getByText("上下文已压缩")).toBeDefined();
+  });
+});
+
+describe("MessageItem inline edit & resend", () => {
+  it("renders edit trigger on user messages and invokes onStartEdit", () => {
+    const onStartEdit = vi.fn();
+    render(<MessageItem role="user" text="Original prompt" onStartEdit={onStartEdit} />);
+    fireEvent.click(screen.getByRole("button", { name: "编辑" }));
+    expect(onStartEdit).toHaveBeenCalledTimes(1);
+  });
+
+  it("supports inline editing with attachment preservation, removal, resend, and fork modes", async () => {
+    const onSubmitEdit = vi.fn().mockResolvedValue(null);
+    const onCancelEdit = vi.fn();
+    render(
+      <MessageItem
+        role="user"
+        text="Original prompt"
+        isEditing={true}
+        editableAttachments={[
+          {
+            id: "att-1",
+            kind: "mention",
+            label: "@App.tsx",
+            path: "/repo/src/App.tsx",
+            input: { type: "mention", name: "App.tsx", path: "/repo/src/App.tsx" },
+          },
+          {
+            id: "att-2",
+            kind: "skill",
+            label: "$pdf",
+            path: "/skills/pdf/SKILL.md",
+            input: { type: "skill", name: "pdf", path: "/skills/pdf/SKILL.md" },
+          },
+        ]}
+        onCancelEdit={onCancelEdit}
+        onSubmitEdit={onSubmitEdit}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "移除附件 $pdf" }));
+    const textarea = screen.getByLabelText("编辑已发送消息") as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: "Updated prompt" } });
+    fireEvent.click(screen.getByRole("button", { name: /保存并重跑/ }));
+
+    await waitFor(() =>
+      expect(onSubmitEdit).toHaveBeenCalledWith(
+        [
+          { type: "mention", name: "App.tsx", path: "/repo/src/App.tsx" },
+          { type: "text", text: "Updated prompt", text_elements: [] },
+        ],
+        "Updated prompt",
+        "resend",
+      ),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /分支重跑/ }));
+    await waitFor(() =>
+      expect(onSubmitEdit).toHaveBeenCalledWith(
+        [
+          { type: "mention", name: "App.tsx", path: "/repo/src/App.tsx" },
+          { type: "text", text: "Updated prompt", text_elements: [] },
+        ],
+        "Updated prompt",
+        "fork",
+      ),
+    );
+
+    fireEvent.keyDown(textarea, { key: "Escape" });
+    expect(onCancelEdit).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps edited draft intact and displays inline error when onSubmitEdit returns an error", async () => {
+    const onSubmitEdit = vi.fn().mockResolvedValue("回退失败：当前轮次忙碌");
+    render(
+      <MessageItem
+        role="user"
+        text="Old text"
+        isEditing={true}
+        onCancelEdit={vi.fn()}
+        onSubmitEdit={onSubmitEdit}
+      />,
+    );
+
+    const textarea = screen.getByLabelText("编辑已发送消息") as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: "Keep this edited draft" } });
+    fireEvent.click(screen.getByRole("button", { name: /保存并重跑/ }));
+
+    await waitFor(() => expect(screen.getByText("回退失败：当前轮次忙碌")).toBeDefined());
+    expect(textarea.value).toBe("Keep this edited draft");
+  });
+
+  it("previews workspace checkpoint diff and forwards restoreCheckpointId when opted in", async () => {
+    const onSubmitEdit = vi.fn().mockResolvedValue(null);
+    const onPreviewCheckpoint = vi.fn().mockResolvedValue({
+      checkpoint: {
+        checkpointId: "ckpt-1",
+        threadId: "t1",
+        turnId: "turn-1",
+        repoRoot: "/repo",
+        cwd: "/repo",
+        treeSha: "abc123",
+        headSha: "oldhead",
+        branch: "main",
+        kind: "pre_turn",
+        label: null,
+        createdAt: 1700000000000,
+      },
+      hasChanges: true,
+      headChanged: true,
+      currentHeadSha: "newhead",
+      files: [{ status: "M", path: "src/app.ts" }],
+      diffStat: "1 file changed",
+      diffPreview: "-broken\n+fixed",
+      truncated: false,
+    });
+
+    render(
+      <MessageItem
+        role="user"
+        text="Fix login"
+        isEditing={true}
+        turnCheckpoint={{
+          checkpointId: "ckpt-1",
+          threadId: "t1",
+          turnId: "turn-1",
+          repoRoot: "/repo",
+          cwd: "/repo",
+          treeSha: "abc123",
+          headSha: "oldhead",
+          branch: "main",
+          kind: "pre_turn",
+          label: null,
+          createdAt: 1700000000000,
+        }}
+        onCancelEdit={vi.fn()}
+        onSubmitEdit={onSubmitEdit}
+        onPreviewCheckpoint={onPreviewCheckpoint}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /预览文件差异/ }));
+    await waitFor(() => expect(onPreviewCheckpoint).toHaveBeenCalledWith("ckpt-1"));
+    await waitFor(() => expect(screen.getByText("src/app.ts")).toBeDefined());
+    expect(screen.getByText(/Git HEAD 已发生变动/)).toBeDefined();
+
+    const checkbox = screen.getByRole("checkbox");
+    fireEvent.click(checkbox);
+    fireEvent.click(screen.getByRole("button", { name: /保存并重跑/ }));
+
+    await waitFor(() =>
+      expect(onSubmitEdit).toHaveBeenCalledWith(
+        [{ type: "text", text: "Fix login", text_elements: [] }],
+        "Fix login",
+        "resend",
+        { restoreCheckpointId: "ckpt-1" },
+      ),
+    );
   });
 });

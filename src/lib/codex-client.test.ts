@@ -266,7 +266,7 @@ describe("CodexClient", () => {
       completeHandshake();
       await connectPromise;
 
-      const resumePromise = client.resumeThread("thread-abc");
+      const resumePromise = client.resumeThread("thread-abc", { excludeTurns: undefined });
       const forkPromise = client.forkThread("thread-abc");
       const readPromise = client.readThread("thread-abc");
       const steerPromise = client.steerTurn("thread-abc", "turn-1", "pivot now");

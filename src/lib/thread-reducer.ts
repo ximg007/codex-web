@@ -12,11 +12,24 @@ import type {
   TurnPlanStep,
   UserInput,
 } from "./types";
+import { extractUuidV7TimestampMs, normalizeEpochSecondsToMs } from "./timing";
 
 export interface StreamingReasoningState {
   summary: string[];
   content: string[];
   startedAtMs: number;
+}
+
+export interface TurnTiming {
+  startedAtMs: number | null;
+  completedAtMs: number | null;
+  durationMs: number | null;
+  status: string;
+}
+
+export interface TurnPlanStepTiming {
+  startedAtMs: number;
+  completedAtMs: number | null;
 }
 
 export interface ThreadNotice {
@@ -56,6 +69,8 @@ export interface HookRunView {
   durationMs: number | null;
   statusMessage: string | null;
   outputSummary: string | null;
+  startedAtMs?: number | null;
+  completedAtMs?: number | null;
 }
 
 export interface GuardianReviewView {
@@ -65,6 +80,8 @@ export interface GuardianReviewView {
   rationale: string | null;
   actionLabel: string;
   targetItemId: string | null;
+  startedAtMs?: number | null;
+  completedAtMs?: number | null;
 }
 
 export interface ThreadPredictionState {
@@ -104,6 +121,7 @@ export interface ThreadViewState {
   goal: ThreadGoal | null;
   items: ThreadItem[];
   itemTurnIds: Record<string, string>;
+  turnTimings: Record<string, TurnTiming>;
   earlierTurnsCursor: string | null;
   activeTurnId: string | null;
   turnActive: boolean;
@@ -114,6 +132,7 @@ export interface ThreadViewState {
   streamingPlans: Record<string, string>;
   streamingMcpProgress: Record<string, string[]>;
   turnPlan: { explanation: string | null; plan: TurnPlanStep[] } | null;
+  turnPlanStepTimings: Record<string, TurnPlanStepTiming>;
   turnDiff: string | null;
   tokenUsage: ThreadTokenUsage | null;
   pendingRequests: PendingServerRequest[];
@@ -142,6 +161,7 @@ export function createInitialThreadState(generation = 0): ThreadViewState {
     goal: null,
     items: [],
     itemTurnIds: {},
+    turnTimings: {},
     earlierTurnsCursor: null,
     activeTurnId: null,
     turnActive: false,
@@ -152,6 +172,7 @@ export function createInitialThreadState(generation = 0): ThreadViewState {
     streamingPlans: {},
     streamingMcpProgress: {},
     turnPlan: null,
+    turnPlanStepTimings: {},
     turnDiff: null,
     tokenUsage: null,
     pendingRequests: [],
@@ -181,6 +202,67 @@ export function beginThreadLoad(state: ThreadViewState): ThreadViewState {
   return createInitialThreadState(state.generation + 1);
 }
 
+function buildTurnTiming(
+  turn: {
+    id?: string;
+    status?: string;
+    startedAt?: number | null;
+    completedAt?: number | null;
+    durationMs?: number | null;
+    items?: ThreadItem[];
+  },
+  existing?: TurnTiming,
+): TurnTiming {
+  const items = turn.items ?? [];
+  let earliestItemStart: number | null = null;
+  let latestItemComplete: number | null = null;
+  for (const item of items) {
+    if (typeof item.startedAtMs === "number" && Number.isFinite(item.startedAtMs) && item.startedAtMs > 0) {
+      if (earliestItemStart === null || item.startedAtMs < earliestItemStart) {
+        earliestItemStart = item.startedAtMs;
+      }
+    }
+    const endCandidate = item.completedAtMs ?? item.startedAtMs;
+    if (typeof endCandidate === "number" && Number.isFinite(endCandidate) && endCandidate > 0) {
+      if (latestItemComplete === null || endCandidate > latestItemComplete) {
+        latestItemComplete = endCandidate;
+      }
+    }
+  }
+
+  const status = turn.status ?? existing?.status ?? "completed";
+  const startedAtMs =
+    normalizeEpochSecondsToMs(turn.startedAt) ??
+    existing?.startedAtMs ??
+    earliestItemStart ??
+    extractUuidV7TimestampMs(turn.id) ??
+    null;
+  const completedAtMs =
+    status === "inProgress"
+      ? null
+      : (normalizeEpochSecondsToMs(turn.completedAt) ??
+        existing?.completedAtMs ??
+        latestItemComplete ??
+        null);
+  const rawDuration =
+    typeof turn.durationMs === "number" && Number.isFinite(turn.durationMs)
+      ? Math.max(0, turn.durationMs)
+      : null;
+  const durationMs =
+    rawDuration ??
+    existing?.durationMs ??
+    (startedAtMs !== null && completedAtMs !== null
+      ? Math.max(0, completedAtMs - startedAtMs)
+      : null);
+
+  return {
+    startedAtMs,
+    completedAtMs,
+    durationMs,
+    status,
+  };
+}
+
 export function hydrateThread(
   state: ThreadViewState,
   expectedGeneration: number,
@@ -192,6 +274,7 @@ export function hydrateThread(
 
   const items: ThreadItem[] = [];
   const itemTurnIds: Record<string, string> = {};
+  const turnTimings: Record<string, TurnTiming> = {};
   let activeTurnId: string | null = null;
   for (const turn of payload.thread.turns ?? []) {
     for (const item of turn.items) {
@@ -199,6 +282,9 @@ export function hydrateThread(
       if (item.id && turn.id) {
         itemTurnIds[item.id] = turn.id;
       }
+    }
+    if (turn.id) {
+      turnTimings[turn.id] = buildTurnTiming(turn);
     }
     if (turn.status === "inProgress") {
       activeTurnId = turn.id;
@@ -218,6 +304,7 @@ export function hydrateThread(
     sandbox: payload.sandbox ?? null,
     items,
     itemTurnIds,
+    turnTimings,
     earlierTurnsCursor: payload.earlierTurnsCursor ?? null,
     activeTurnId,
     turnActive: activeTurnId !== null,
@@ -247,10 +334,14 @@ export function prependEarlierTurns(
   const existingIds = new Set(state.items.map((item) => item.id));
   const olderItems: ThreadItem[] = [];
   const nextItemTurnIds = { ...state.itemTurnIds };
+  const nextTurnTimings = { ...state.turnTimings };
 
   // Descending pages arrive newest-first; sort chronologically by reversing when needed
   const chronological = [...turns].reverse();
   for (const turn of chronological) {
+    if (turn.id) {
+      nextTurnTimings[turn.id] = buildTurnTiming(turn, nextTurnTimings[turn.id]);
+    }
     for (const item of turn.items ?? []) {
       if (!item?.id || existingIds.has(item.id)) continue;
       existingIds.add(item.id);
@@ -265,6 +356,7 @@ export function prependEarlierTurns(
     ...state,
     items: olderItems.length > 0 ? [...olderItems, ...state.items] : state.items,
     itemTurnIds: nextItemTurnIds,
+    turnTimings: nextTurnTimings,
     earlierTurnsCursor: nextCursor,
   };
 }
@@ -288,13 +380,32 @@ export function reconcileHydratedThread(
   }
   const serverItems: ThreadItem[] = [];
   const itemTurnIds: Record<string, string> = { ...state.itemTurnIds };
+  const turnTimings: Record<string, TurnTiming> = { ...state.turnTimings };
+  const existingById = new Map<string, ThreadItem>();
+  for (const existing of state.items) {
+    if (existing.id) existingById.set(existing.id, existing);
+  }
   let activeTurnId: string | null = null;
   for (const turn of thread.turns ?? []) {
     for (const item of turn.items ?? []) {
-      serverItems.push(item);
+      const prevItem = item.id ? existingById.get(item.id) : undefined;
+      const preservedItem: ThreadItem =
+        prevItem &&
+        ((item.startedAtMs == null && prevItem.startedAtMs != null) ||
+          (item.completedAtMs == null && prevItem.completedAtMs != null))
+          ? {
+              ...item,
+              startedAtMs: item.startedAtMs ?? prevItem.startedAtMs ?? null,
+              completedAtMs: item.completedAtMs ?? prevItem.completedAtMs ?? null,
+            }
+          : item;
+      serverItems.push(preservedItem);
       if (item.id && turn.id) {
         itemTurnIds[item.id] = turn.id;
       }
+    }
+    if (turn.id) {
+      turnTimings[turn.id] = buildTurnTiming(turn, turnTimings[turn.id]);
     }
     if (turn.status === "inProgress") {
       activeTurnId = turn.id;
@@ -323,11 +434,23 @@ export function reconcileHydratedThread(
       !serverIds.has(existing.id) &&
       !(existing.clientId && serverClientIds.has(existing.clientId)),
   );
+  const turnActive = activeTurnId !== null;
+  const preservedEarlierIds = new Set(preservedEarlier.map((item) => item.id));
+  const trailingInFlight = turnActive
+    ? state.items.filter(
+        (existing) =>
+          !serverIds.has(existing.id) &&
+          !preservedEarlierIds.has(existing.id) &&
+          isInFlightItem(state, existing),
+      )
+    : [];
   const mergedItems =
     serverItems.length > 0
-      ? [...preservedEarlier, ...serverItems, ...pendingOptimistic]
+      ? [...preservedEarlier, ...serverItems, ...trailingInFlight, ...pendingOptimistic]
       : state.items;
-  const turnActive = activeTurnId !== null;
+  const completedServerIds = new Set(
+    serverItems.filter(isCompletedServerItem).map((item) => item.id),
+  );
 
   return {
     ...state,
@@ -336,13 +459,25 @@ export function reconcileHydratedThread(
     model: thread.model ?? state.model,
     items: mergedItems,
     itemTurnIds,
+    turnTimings,
     activeTurnId,
     turnActive,
-    streamingMessages: turnActive ? state.streamingMessages : {},
-    streamingReasoning: turnActive ? state.streamingReasoning : {},
-    streamingCommandOutput: turnActive ? state.streamingCommandOutput : {},
-    streamingPlans: turnActive ? state.streamingPlans : {},
-    streamingMcpProgress: turnActive ? state.streamingMcpProgress : {},
+    streamingMessages: turnActive
+      ? omitKeys(state.streamingMessages, completedServerIds)
+      : {},
+    streamingReasoning: turnActive
+      ? omitKeys(state.streamingReasoning, completedServerIds)
+      : {},
+    streamingCommandOutput: turnActive
+      ? omitKeys(state.streamingCommandOutput, completedServerIds)
+      : {},
+    streamingPlans: turnActive
+      ? omitKeys(state.streamingPlans, completedServerIds)
+      : {},
+    streamingMcpProgress: turnActive
+      ? omitKeys(state.streamingMcpProgress, completedServerIds)
+      : {},
+    notices: turnActive ? state.notices : clearRetryingNotices(state.notices),
   };
 }
 
@@ -484,7 +619,12 @@ function upsertItem(items: ThreadItem[], incoming: ThreadItem): ThreadItem[] {
     );
     if (optimisticIndex >= 0) {
       const next = [...items];
-      next[optimisticIndex] = incoming;
+      const prev = items[optimisticIndex];
+      next[optimisticIndex] = {
+        ...incoming,
+        startedAtMs: incoming.startedAtMs ?? prev.startedAtMs ?? null,
+        completedAtMs: incoming.completedAtMs ?? prev.completedAtMs ?? null,
+      };
       return next;
     }
   }
@@ -492,7 +632,12 @@ function upsertItem(items: ThreadItem[], incoming: ThreadItem): ThreadItem[] {
   const existingIndex = items.findIndex((existing) => existing.id === incoming.id);
   if (existingIndex >= 0) {
     const next = [...items];
-    next[existingIndex] = incoming;
+    const prev = items[existingIndex];
+    next[existingIndex] = {
+      ...incoming,
+      startedAtMs: incoming.startedAtMs ?? prev.startedAtMs ?? null,
+      completedAtMs: incoming.completedAtMs ?? prev.completedAtMs ?? null,
+    };
     return next;
   }
   return [...items, incoming];
@@ -503,6 +648,46 @@ function omitKey<T>(record: Record<string, T>, key: string): Record<string, T> {
   const next = { ...record };
   delete next[key];
   return next;
+}
+
+function omitKeys<T>(record: Record<string, T>, keys: Set<string>): Record<string, T> {
+  if (keys.size === 0) return record;
+  let changed = false;
+  const next: Record<string, T> = {};
+  for (const [entryKey, entryValue] of Object.entries(record)) {
+    if (keys.has(entryKey)) {
+      changed = true;
+    } else {
+      next[entryKey] = entryValue;
+    }
+  }
+  return changed ? next : record;
+}
+
+function clearRetryingNotices(notices: ThreadNotice[]): ThreadNotice[] {
+  if (!notices.some((notice) => notice.willRetry)) return notices;
+  return notices.filter((notice) => !notice.willRetry);
+}
+
+function isInFlightItem(state: ThreadViewState, item: ThreadItem): boolean {
+  if (!item.id || item.id.startsWith("client-")) return false;
+  if (
+    item.id in state.streamingMessages ||
+    item.id in state.streamingReasoning ||
+    item.id in state.streamingCommandOutput ||
+    item.id in state.streamingPlans ||
+    item.id in state.streamingMcpProgress
+  ) {
+    return true;
+  }
+  return "status" in item && item.status === "inProgress";
+}
+
+function isCompletedServerItem(item: ThreadItem): boolean {
+  if ("status" in item) {
+    return item.status !== "inProgress";
+  }
+  return true;
 }
 
 function updateStringAtIndex(list: string[], index: number, delta: string): string[] {
@@ -553,6 +738,8 @@ function parseHookRunView(run: unknown): HookRunView | null {
       ? rec.statusMessage.trim()
       : null,
     outputSummary,
+    startedAtMs: normalizeEpochSecondsToMs(toFiniteNumber(rec.startedAt)),
+    completedAtMs: normalizeEpochSecondsToMs(toFiniteNumber(rec.completedAt)),
   };
 }
 
@@ -593,6 +780,8 @@ function parseGuardianReviewView(payload: Record<string, unknown>): GuardianRevi
       : null,
     actionLabel: describeGuardianAction(payload.action),
     targetItemId: typeof payload.targetItemId === "string" ? payload.targetItemId : null,
+    startedAtMs: toFiniteNumber(payload.startedAtMs),
+    completedAtMs: toFiniteNumber(payload.completedAtMs),
   };
 }
 
@@ -601,6 +790,7 @@ export function applyServerRequest(
   method: string,
   requestId: RequestId,
   params: unknown,
+  nowMs = Date.now(),
 ): ThreadViewState {
   if (!state.threadId) return state;
   const record = (params ?? {}) as Record<string, unknown>;
@@ -618,7 +808,7 @@ export function applyServerRequest(
     ...state,
     pendingRequests: [
       ...state.pendingRequests,
-      { requestId, method, params, threadId: reqThreadId },
+      { requestId, method, params, threadId: reqThreadId, receivedAtMs: nowMs },
     ],
   };
 }
@@ -638,38 +828,91 @@ export function applyServerNotification(
 
   switch (method) {
     case "turn/started": {
-      const turn = payload.turn as { id?: string } | undefined;
+      const turn = payload.turn as {
+        id?: string;
+        status?: string;
+        startedAt?: number | null;
+      } | undefined;
+      const nextTurnId = turn?.id ?? state.activeTurnId;
+      const startedAtMs =
+        normalizeEpochSecondsToMs(turn?.startedAt) ?? nowMs;
+      const nextTurnTimings = nextTurnId
+        ? {
+            ...state.turnTimings,
+            [nextTurnId]: {
+              startedAtMs: state.turnTimings[nextTurnId]?.startedAtMs ?? startedAtMs,
+              completedAtMs: null,
+              durationMs: null,
+              status: turn?.status ?? "inProgress",
+            },
+          }
+        : state.turnTimings;
       return {
         ...state,
         turnActive: true,
         lastTurnFailed: false,
-        activeTurnId: turn?.id ?? state.activeTurnId,
+        activeTurnId: nextTurnId,
+        turnTimings: nextTurnTimings,
+        turnPlanStepTimings: {},
         prediction: null,
         strictReviewRequired: false,
         contextOverflow: null,
+        notices: clearRetryingNotices(state.notices),
       };
     }
 
     case "turn/completed": {
-      const turn = payload.turn as { status?: string; error?: { message?: string } | null } | undefined;
+      const turn = payload.turn as {
+        id?: string;
+        status?: string;
+        startedAt?: number | null;
+        completedAt?: number | null;
+        durationMs?: number | null;
+        error?: { message?: string } | null;
+      } | undefined;
       const failed = turn?.status === "failed" || Boolean(turn?.error?.message);
       const turnErrorMessage = turn?.error?.message ?? "";
-      const nextNotices =
-        turn?.error?.message
-          ? [
-              ...state.notices,
-              {
-                id: `turn-error-${nowMs}`,
-                severity: "error" as const,
-                message: turn.error.message,
-              },
-            ]
-          : state.notices;
+      const completedTurnId = turn?.id ?? state.activeTurnId;
+      let nextTurnTimings = state.turnTimings;
+      if (completedTurnId) {
+        const prevTiming = state.turnTimings[completedTurnId];
+        const startedAtMs =
+          normalizeEpochSecondsToMs(turn?.startedAt) ?? prevTiming?.startedAtMs ?? null;
+        const completedAtMs =
+          normalizeEpochSecondsToMs(turn?.completedAt) ?? nowMs;
+        const durationMs =
+          typeof turn?.durationMs === "number" && Number.isFinite(turn.durationMs)
+            ? Math.max(0, turn.durationMs)
+            : startedAtMs !== null
+              ? Math.max(0, completedAtMs - startedAtMs)
+              : (prevTiming?.durationMs ?? null);
+        nextTurnTimings = {
+          ...state.turnTimings,
+          [completedTurnId]: {
+            startedAtMs,
+            completedAtMs,
+            durationMs,
+            status: turn?.status ?? (failed ? "failed" : "completed"),
+          },
+        };
+      }
+      const baseNotices = clearRetryingNotices(state.notices);
+      const nextNotices = turn?.error?.message
+        ? [
+            ...baseNotices,
+            {
+              id: `turn-error-${nowMs}`,
+              severity: "error" as const,
+              message: turn.error.message,
+            },
+          ]
+        : baseNotices;
       return {
         ...state,
         turnActive: false,
         lastTurnFailed: failed,
         activeTurnId: null,
+        turnTimings: nextTurnTimings,
         streamingMessages: {},
         streamingReasoning: {},
         streamingCommandOutput: {},
@@ -686,8 +929,13 @@ export function applyServerNotification(
     case "item/started": {
       const item = payload.item as ThreadItem | undefined;
       if (!item) return state;
+      const existing = state.items.find((entry) => entry.id === item.id);
       const startedAtMs =
-        typeof payload.startedAtMs === "number" ? payload.startedAtMs : nowMs;
+        typeof payload.startedAtMs === "number"
+          ? payload.startedAtMs
+          : typeof item.startedAtMs === "number"
+            ? item.startedAtMs
+            : (existing?.startedAtMs ?? nowMs);
       const turnId = typeof payload.turnId === "string" ? payload.turnId : state.activeTurnId;
       const enrichedItem: ThreadItem = { ...item, startedAtMs };
       const nextState: ThreadViewState = {
@@ -697,6 +945,7 @@ export function applyServerNotification(
           turnId && item.id
             ? { ...state.itemTurnIds, [item.id]: turnId }
             : state.itemTurnIds,
+        notices: clearRetryingNotices(state.notices),
       };
       if (item.type === "agentMessage") {
         nextState.streamingMessages = {
@@ -733,9 +982,11 @@ export function applyServerNotification(
         typeof payload.completedAtMs === "number" ? payload.completedAtMs : nowMs;
       const turnId = typeof payload.turnId === "string" ? payload.turnId : state.activeTurnId;
       const existing = state.items.find((entry) => entry.id === item.id);
+      const reasoningStart =
+        item.type === "reasoning" ? state.streamingReasoning[item.id]?.startedAtMs : undefined;
       const enrichedItem: ThreadItem = {
         ...item,
-        startedAtMs: item.startedAtMs ?? existing?.startedAtMs ?? null,
+        startedAtMs: item.startedAtMs ?? existing?.startedAtMs ?? reasoningStart ?? null,
         completedAtMs,
       };
       return {
@@ -750,6 +1001,7 @@ export function applyServerNotification(
         streamingCommandOutput: omitKey(state.streamingCommandOutput, item.id),
         streamingPlans: omitKey(state.streamingPlans, item.id),
         streamingMcpProgress: omitKey(state.streamingMcpProgress, item.id),
+        notices: clearRetryingNotices(state.notices),
       };
     }
 
@@ -763,6 +1015,7 @@ export function applyServerNotification(
           ...state.streamingMessages,
           [itemId]: `${state.streamingMessages[itemId] ?? ""}${delta}`,
         },
+        notices: clearRetryingNotices(state.notices),
       };
     }
 
@@ -785,6 +1038,7 @@ export function applyServerNotification(
             summary: updateStringAtIndex(current.summary, summaryIndex, delta),
           },
         },
+        notices: clearRetryingNotices(state.notices),
       };
     }
 
@@ -828,6 +1082,7 @@ export function applyServerNotification(
             content: updateStringAtIndex(current.content, contentIndex, delta),
           },
         },
+        notices: clearRetryingNotices(state.notices),
       };
     }
 
@@ -888,9 +1143,27 @@ export function applyServerNotification(
       const explanation =
         typeof payload.explanation === "string" ? payload.explanation : null;
       if (!Array.isArray(plan)) return state;
+      const nextStepTimings: Record<string, TurnPlanStepTiming> = {
+        ...state.turnPlanStepTimings,
+      };
+      for (const step of plan) {
+        const prev = nextStepTimings[step.step];
+        if (step.status === "inProgress") {
+          if (!prev) {
+            nextStepTimings[step.step] = { startedAtMs: nowMs, completedAtMs: null };
+          } else if (prev.completedAtMs !== null) {
+            nextStepTimings[step.step] = { startedAtMs: prev.startedAtMs, completedAtMs: null };
+          }
+        } else if (step.status === "completed") {
+          if (prev && prev.completedAtMs === null) {
+            nextStepTimings[step.step] = { ...prev, completedAtMs: nowMs };
+          }
+        }
+      }
       return {
         ...state,
         turnPlan: { explanation, plan },
+        turnPlanStepTimings: nextStepTimings,
       };
     }
 
@@ -1048,10 +1321,21 @@ export function applyServerNotification(
       const parsed = parseHookRunView(payload.run);
       if (!parsed) return state;
       const existingIdx = state.hookRuns.findIndex((entry) => entry.id === parsed.id);
+      const existingHook = existingIdx >= 0 ? state.hookRuns[existingIdx] : null;
+      const mergedHook: HookRunView = {
+        ...parsed,
+        startedAtMs:
+          parsed.startedAtMs ??
+          existingHook?.startedAtMs ??
+          (method === "hook/started" ? nowMs : null),
+        completedAtMs:
+          parsed.completedAtMs ??
+          (method === "hook/completed" ? nowMs : existingHook?.completedAtMs ?? null),
+      };
       const nextHooks =
         existingIdx >= 0
-          ? state.hookRuns.map((entry, idx) => (idx === existingIdx ? parsed : entry))
-          : [...state.hookRuns.slice(-7), parsed];
+          ? state.hookRuns.map((entry, idx) => (idx === existingIdx ? mergedHook : entry))
+          : [...state.hookRuns.slice(-7), mergedHook];
       return { ...state, hookRuns: nextHooks };
     }
 
@@ -1062,10 +1346,23 @@ export function applyServerNotification(
       const existingIdx = state.guardianReviews.findIndex(
         (entry) => entry.reviewId === parsed.reviewId,
       );
+      const existingReview = existingIdx >= 0 ? state.guardianReviews[existingIdx] : null;
+      const mergedReview: GuardianReviewView = {
+        ...parsed,
+        startedAtMs:
+          parsed.startedAtMs ??
+          existingReview?.startedAtMs ??
+          (method === "item/autoApprovalReview/started" ? nowMs : null),
+        completedAtMs:
+          parsed.completedAtMs ??
+          (method === "item/autoApprovalReview/completed"
+            ? nowMs
+            : existingReview?.completedAtMs ?? null),
+      };
       const nextReviews =
         existingIdx >= 0
-          ? state.guardianReviews.map((entry, idx) => (idx === existingIdx ? parsed : entry))
-          : [...state.guardianReviews.slice(-5), parsed];
+          ? state.guardianReviews.map((entry, idx) => (idx === existingIdx ? mergedReview : entry))
+          : [...state.guardianReviews.slice(-5), mergedReview];
       return { ...state, guardianReviews: nextReviews };
     }
 
@@ -1107,25 +1404,46 @@ export function applyServerNotification(
     }
 
     case "error": {
-      const errObj = payload.error as { message?: string } | string | undefined;
-      const message =
+      const errObj = payload.error as
+        | { message?: string; additionalDetails?: string | null }
+        | string
+        | undefined;
+      const baseMessage =
         typeof errObj === "string"
           ? errObj
           : typeof errObj?.message === "string"
             ? errObj.message
             : JSON.stringify(errObj ?? payload);
+      const additionalDetails =
+        typeof errObj === "object" &&
+        errObj !== null &&
+        typeof errObj.additionalDetails === "string" &&
+        errObj.additionalDetails.trim().length > 0
+          ? errObj.additionalDetails.trim()
+          : "";
+      const message =
+        additionalDetails && !baseMessage.includes(additionalDetails)
+          ? `${baseMessage}：${additionalDetails}`
+          : baseMessage;
       const willRetry = Boolean(payload.willRetry);
+      const baseNotices = clearRetryingNotices(state.notices);
       return {
         ...state,
         turnActive: willRetry ? state.turnActive : false,
+        activeTurnId: willRetry ? state.activeTurnId : null,
+        streamingMessages: willRetry ? state.streamingMessages : {},
+        streamingReasoning: willRetry ? state.streamingReasoning : {},
+        streamingCommandOutput: willRetry ? state.streamingCommandOutput : {},
+        streamingPlans: willRetry ? state.streamingPlans : {},
+        streamingMcpProgress: willRetry ? state.streamingMcpProgress : {},
         contextOverflow: isContextOverflowError(message)
           ? { message }
           : state.contextOverflow,
         notices: [
-          ...state.notices.slice(-4),
+          ...baseNotices.slice(-4),
           {
             id: `err-${nowMs}-${state.notices.length}`,
-            severity: "error",
+            severity: willRetry ? "warning" : "error",
             message,
             willRetry,
           },

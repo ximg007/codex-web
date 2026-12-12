@@ -11,6 +11,7 @@ import {
   Scale,
   BookOpen,
   AlertCircle,
+  Activity,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -26,9 +27,69 @@ export interface EvolutionCandidate {
     estimatedApprovalsSaved?: number;
     estimatedRetriesAddressed?: number;
     recommendation?: string;
+    abComparison?: {
+      baseline: {
+        totalApprovals: number;
+        totalRetries: number;
+        compactionEpisodes: number;
+        frictionScore: number;
+      };
+      treatment: {
+        projectedApprovals: number;
+        projectedRetries: number;
+        projectedCompactions: number;
+        projectedFrictionScore: number;
+      };
+      delta: {
+        approvalsDelta: number;
+        retriesDelta: number;
+        compactionsDelta: number;
+        frictionReductionPct: number;
+        riskFlags: string[];
+      };
+    };
   } | null;
   status: "draft" | "verified" | "applied" | "rejected";
   createdAt: number;
+}
+
+export interface GatewayTelemetrySummary {
+  generatedAt: number;
+  runs: {
+    total: number;
+    completed: number;
+    failed: number;
+    interrupted: number;
+    successRate: number | null;
+  };
+  tokens: {
+    totalInputTokens: number;
+    totalCachedInputTokens: number;
+    totalOutputTokens: number;
+    totalReasoningTokens: number;
+    cacheHitRate: number | null;
+  };
+  episodes: {
+    total: number;
+    totalToolCalls: number;
+    totalRetries: number;
+    compactedEpisodes: number;
+    retryRate: number | null;
+    compactionRate: number | null;
+    topFrictionTags: Array<{ tag: string; count: number }>;
+  };
+  approvals: {
+    total: number;
+    declinedCount: number;
+    policyResolvedCount: number;
+    declineRate: number | null;
+    topApprovalMethods: Array<{ method: string; count: number }>;
+  };
+}
+
+function formatPct(rate: number | null | undefined): string {
+  if (typeof rate !== "number" || !Number.isFinite(rate)) return "—";
+  return `${Math.round(rate * 100)}%`;
 }
 
 export interface EpisodeRecord {
@@ -78,6 +139,7 @@ const OUTCOME_LABELS: Record<string, string> = {
 export function EvolutionInbox() {
   const [candidates, setCandidates] = useState<EvolutionCandidate[]>([]);
   const [episodes, setEpisodes] = useState<EpisodeRecord[]>([]);
+  const [telemetry, setTelemetry] = useState<GatewayTelemetrySummary | null>(null);
   const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(false);
   const [distilling, setDistilling] = useState(false);
@@ -91,9 +153,10 @@ export function EvolutionInbox() {
     setLoading(true);
     setError(null);
     try {
-      const [candResp, epResp] = await Promise.all([
+      const [candResp, epResp, telemetryResp] = await Promise.all([
         fetch("/api/gateway/candidates"),
         fetch(`/api/gateway/episodes?q=${encodeURIComponent(searchText)}&limit=15`),
+        fetch("/api/gateway/telemetry").catch(() => null),
       ]);
       if (!candResp.ok || !epResp.ok) {
         setGatewayUnavailable(true);
@@ -101,6 +164,12 @@ export function EvolutionInbox() {
       }
       const candJson = await candResp.json();
       const epJson = await epResp.json();
+      if (telemetryResp && telemetryResp.ok) {
+        const telemetryJson = await telemetryResp.json().catch(() => null);
+        if (telemetryJson && telemetryJson.runs && telemetryJson.tokens) {
+          setTelemetry(telemetryJson as GatewayTelemetrySummary);
+        }
+      }
       setGatewayUnavailable(false);
       setCandidates(Array.isArray(candJson.candidates) ? candJson.candidates : []);
       setEpisodes(Array.isArray(epJson.episodes) ? epJson.episodes : []);
@@ -233,6 +302,59 @@ export function EvolutionInbox() {
 
       {!gatewayUnavailable && (
         <>
+          {telemetry && (
+            <div className="rounded-md border border-border-subtle bg-bg-base/50 p-3 space-y-2">
+              <div className="flex items-center justify-between text-[11px] font-medium uppercase tracking-wide text-text-tertiary">
+                <span className="flex items-center gap-1.5">
+                  <Activity className="h-3 w-3 text-accent" />
+                  闭环效能观测
+                </span>
+                <span className="font-mono text-[10px]">
+                  {telemetry.runs.total} 次运行 · {telemetry.episodes.total} 条记录
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 text-xs">
+                <div className="rounded bg-bg-surface px-2.5 py-2">
+                  <div className="text-[10px] text-text-tertiary">缓存命中率</div>
+                  <div className="mt-0.5 font-mono text-sm font-semibold text-accent">
+                    {formatPct(telemetry.tokens.cacheHitRate)}
+                  </div>
+                </div>
+                <div className="rounded bg-bg-surface px-2.5 py-2">
+                  <div className="text-[10px] text-text-tertiary">运行成功率</div>
+                  <div className="mt-0.5 font-mono text-sm font-semibold text-text-primary">
+                    {formatPct(telemetry.runs.successRate)}
+                  </div>
+                </div>
+                <div className="rounded bg-bg-surface px-2.5 py-2">
+                  <div className="text-[10px] text-text-tertiary">工具重试率</div>
+                  <div className="mt-0.5 font-mono text-sm font-semibold text-warning">
+                    {formatPct(telemetry.episodes.retryRate)}
+                  </div>
+                </div>
+                <div className="rounded bg-bg-surface px-2.5 py-2">
+                  <div className="text-[10px] text-text-tertiary">审批驳回率</div>
+                  <div className="mt-0.5 font-mono text-sm font-semibold text-info">
+                    {formatPct(telemetry.approvals.declineRate)}
+                  </div>
+                </div>
+              </div>
+              {telemetry.episodes.topFrictionTags.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[10px]">
+                  <span className="text-text-tertiary">摩擦热点：</span>
+                  {telemetry.episodes.topFrictionTags.map((entry) => (
+                    <span
+                      key={entry.tag}
+                      className="rounded border border-warning/30 bg-warning/10 px-1.5 py-0.5 font-mono text-warning"
+                    >
+                      {entry.tag} ×{entry.count}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Gated candidates list */}
           <div className="space-y-2">
             <div className="text-[11px] font-medium uppercase tracking-wide text-text-tertiary">
@@ -302,6 +424,18 @@ export function EvolutionInbox() {
                               评估={cand.evalScore.recommendation}
                             </span>
                           )}
+                          {cand.evalScore?.abComparison && (
+                            <span className="rounded bg-accent/10 px-1.5 py-0.5 font-mono text-[10px] text-accent">
+                              A/B 摩擦 {cand.evalScore.abComparison.baseline.frictionScore} →{" "}
+                              {cand.evalScore.abComparison.treatment.projectedFrictionScore} (↓
+                              {cand.evalScore.abComparison.delta.frictionReductionPct}%)
+                            </span>
+                          )}
+                          {cand.evalScore?.abComparison?.delta?.riskFlags?.length ? (
+                            <span className="rounded bg-danger/15 px-1.5 py-0.5 font-mono text-[10px] text-danger">
+                              风险：{cand.evalScore.abComparison.delta.riskFlags.join(", ")}
+                            </span>
+                          ) : null}
                         </div>
 
                         {isActionable && (

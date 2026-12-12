@@ -18,10 +18,16 @@ import {
   GitCompare,
   RefreshCw,
   FileText,
+  Pin,
+  Sparkles,
 } from "lucide-react";
 import { cn, formatDuration } from "@/lib/utils";
 import { formatApprovalLabel, formatSandboxLabel, type SimpleApprovalPolicy } from "@/lib/policy";
 import { UnifiedDiffView } from "@/components/ChatItems";
+import {
+  analyzeThreadContext,
+  extractPinnableMessageText,
+} from "@/lib/context-prune";
 import type { ThreadViewState } from "@/lib/thread-reducer";
 import type {
   ConversationSummary,
@@ -172,6 +178,10 @@ interface InspectorDrawerProps {
   sandboxMode: SandboxMode;
   onCompact: () => void;
   compacting: boolean;
+  pinnedItemIds?: string[];
+  onTogglePinItem?: (itemId: string) => void;
+  onJumpToItem?: (itemId: string) => void;
+  onStartPrunedThread?: () => void;
   onFetchRemoteDiff?: (cwd: string) => Promise<GitDiffToRemoteResponse>;
   onFetchSummary?: (threadId: string) => Promise<ConversationSummary | null>;
 }
@@ -189,6 +199,10 @@ export function InspectorDrawer({
   sandboxMode,
   onCompact,
   compacting,
+  pinnedItemIds = [],
+  onTogglePinItem,
+  onJumpToItem,
+  onStartPrunedThread,
   onFetchRemoteDiff,
   onFetchSummary,
 }: InspectorDrawerProps) {
@@ -259,6 +273,22 @@ export function InspectorDrawer({
   }, [state.turnDiff, changedFiles]);
 
   const activities = useMemo(() => summarizeActivity(state.items), [state.items]);
+  const contextAnalysis = useMemo(() => analyzeThreadContext(state.items), [state.items]);
+  const pinnedItems = useMemo(() => {
+    const pinSet = new Set(pinnedItemIds);
+    const matched: Array<{ id: string; role: string; preview: string }> = [];
+    for (const item of state.items) {
+      if (!item.id || !pinSet.has(item.id)) continue;
+      const info = extractPinnableMessageText(item);
+      if (!info) continue;
+      matched.push({
+        id: item.id,
+        role: info.role,
+        preview: info.text.replace(/\s+/g, " ").slice(0, 72),
+      });
+    }
+    return matched;
+  }, [state.items, pinnedItemIds]);
 
   if (!open) return null;
 
@@ -371,6 +401,124 @@ export function InspectorDrawer({
                     <dd className="font-mono text-info">{formatNumber(usage.total.reasoningOutputTokens)}</dd>
                   </div>
                 </dl>
+              )}
+            </section>
+
+            {contextAnalysis.categories.length > 0 && (
+              <section className="rounded-lg border border-border-subtle bg-bg-base/70 p-3 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] font-medium uppercase tracking-wide text-text-tertiary">
+                    上下文占用拆解
+                  </span>
+                  <span className="font-mono text-[10px] text-text-tertiary">
+                    ~{formatNumber(contextAnalysis.totalEstimatedTokens)} tok
+                  </span>
+                </div>
+                <div className="space-y-1.5">
+                  {contextAnalysis.categories.map((cat) => {
+                    const share =
+                      contextAnalysis.totalEstimatedTokens > 0
+                        ? Math.round((cat.estimatedTokens / contextAnalysis.totalEstimatedTokens) * 100)
+                        : 0;
+                    return (
+                      <div key={cat.key} className="space-y-0.5 text-[11px]">
+                        <div className="flex items-center justify-between">
+                          <span className="text-text-secondary">
+                            {cat.label} ({cat.count})
+                          </span>
+                          <span className="font-mono text-[10px] text-text-tertiary">
+                            ~{formatNumber(cat.estimatedTokens)} ({share}%)
+                          </span>
+                        </div>
+                        <div className="h-1 w-full overflow-hidden rounded-full bg-bg-elevated">
+                          <div
+                            className={cn(
+                              "h-full rounded-full",
+                              cat.key === "command"
+                                ? "bg-warning"
+                                : cat.key === "fileChange"
+                                  ? "bg-info"
+                                  : "bg-accent",
+                            )}
+                            style={{ width: `${Math.max(share, 2)}%` }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+                {contextAnalysis.heaviestItems.length > 0 && (
+                  <div className="space-y-1 border-t border-border-subtle pt-2">
+                    <span className="text-[10px] text-text-tertiary">最重条目（点击定位）</span>
+                    {contextAnalysis.heaviestItems.map((entry) => (
+                      <button
+                        key={entry.itemId}
+                        type="button"
+                        onClick={() => onJumpToItem?.(entry.itemId)}
+                        className="flex w-full items-center justify-between gap-2 rounded px-1.5 py-1 text-left text-[11px] text-text-secondary hover:bg-bg-elevated hover:text-text-primary transition-colors"
+                      >
+                        <span className="truncate">{entry.label}</span>
+                        <span className="shrink-0 font-mono text-[10px] text-text-tertiary">
+                          ~{formatNumber(entry.estimatedTokens)}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </section>
+            )}
+
+            <section className="rounded-lg border border-border-subtle bg-bg-base/70 p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1 text-[10px] font-medium uppercase tracking-wide text-text-tertiary">
+                  <Pin className="h-3 w-3 text-accent" />
+                  已钉选上下文 ({pinnedItems.length})
+                </span>
+                {onStartPrunedThread && (pinnedItems.length > 0 || Boolean(state.goal)) && (
+                  <button
+                    type="button"
+                    onClick={onStartPrunedThread}
+                    disabled={state.turnActive}
+                    className="flex items-center gap-1 rounded bg-accent/15 px-2 py-0.5 text-[10px] font-medium text-accent hover:bg-accent/25 disabled:opacity-40"
+                    title="开新会话并仅携带目标与已钉选消息，彻底剥离冗余工具输出"
+                  >
+                    <Sparkles className="h-2.5 w-2.5" />
+                    精简新会话
+                  </button>
+                )}
+              </div>
+              {pinnedItems.length === 0 ? (
+                <p className="text-[11px] text-text-tertiary">
+                  悬停或右键任意消息点击「钉选」，可一键创建仅保留关键决策的精简新会话。
+                </p>
+              ) : (
+                <div className="space-y-1">
+                  {pinnedItems.map((entry) => (
+                    <div
+                      key={entry.id}
+                      className="flex items-center justify-between gap-1.5 rounded bg-bg-surface px-2 py-1 text-[11px]"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onJumpToItem?.(entry.id)}
+                        className="min-w-0 flex-1 truncate text-left text-text-secondary hover:text-text-primary"
+                      >
+                        <span className="mr-1 text-[10px] text-accent">[{entry.role}]</span>
+                        {entry.preview}
+                      </button>
+                      {onTogglePinItem && (
+                        <button
+                          type="button"
+                          onClick={() => onTogglePinItem(entry.id)}
+                          className="shrink-0 rounded p-0.5 text-text-tertiary hover:text-danger"
+                          aria-label={`取消钉选 ${entry.preview}`}
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
               )}
             </section>
 

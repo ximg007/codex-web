@@ -12,6 +12,7 @@ import {
   Paperclip,
   Minimize2,
   FileDiff,
+  Pin,
 } from "lucide-react";
 import { formatQuoteMarkdown } from "@/lib/attachments";
 import type { ContextMenuItem, ContextMenuState } from "@/components/ContextMenu";
@@ -33,6 +34,8 @@ export function useThreadContextMenu({
   onCompact,
   onFork,
   onRevertBeforeTurn,
+  onStartEditMessage,
+  onTogglePinItem,
   onExportMarkdown,
 }: {
   readOnlyMode: boolean;
@@ -51,6 +54,8 @@ export function useThreadContextMenu({
   onCompact: () => Promise<void>;
   onFork: (lastTurnId?: string | null) => Promise<void>;
   onRevertBeforeTurn: (turnId: string) => Promise<void>;
+  onStartEditMessage?: (itemKey: string) => void;
+  onTogglePinItem?: (itemId: string) => void;
   onExportMarkdown: () => void;
 }) {
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
@@ -59,10 +64,12 @@ export function useThreadContextMenu({
     (
       e: MouseEvent<HTMLDivElement>,
       options: {
+        itemKey?: string;
         role: "user" | "assistant";
         text: string;
         streaming?: boolean;
         itemTurnId?: string;
+        pinned?: boolean;
       },
     ) => {
       if (e.shiftKey) return;
@@ -123,11 +130,22 @@ export function useThreadContextMenu({
       );
 
       if (options.role === "user" && !options.streaming) {
+        if (options.itemTurnId && options.itemKey && onStartEditMessage) {
+          const keyToEdit = options.itemKey;
+          items.push({
+            id: "edit-resend",
+            label: "编辑并重发",
+            icon: <Pencil className="h-3.5 w-3.5" />,
+            dividerBefore: true,
+            disabled: readOnlyMode,
+            onSelect: () => onStartEditMessage(keyToEdit),
+          });
+        }
         items.push({
           id: "edit-reuse",
-          label: "重新编辑此消息",
-          icon: <Pencil className="h-3.5 w-3.5" />,
-          dividerBefore: true,
+          label: "填充到输入框",
+          icon: <Clipboard className="h-3.5 w-3.5" />,
+          dividerBefore: !(options.itemTurnId && options.itemKey && onStartEditMessage),
           disabled: !options.text || readOnlyMode,
           onSelect: () => insertIntoComposer(options.text, true),
         });
@@ -160,6 +178,17 @@ export function useThreadContextMenu({
         });
       }
 
+      if (!options.streaming && options.itemKey && onTogglePinItem) {
+        const targetId = options.itemKey;
+        items.push({
+          id: "toggle-pin",
+          label: options.pinned ? "取消钉选关键上下文" : "钉选为关键上下文",
+          icon: <Pin className="h-3.5 w-3.5" />,
+          dividerBefore: options.role === "user",
+          onSelect: () => onTogglePinItem(targetId),
+        });
+      }
+
       items.push(
         {
           id: "toggle-inspector",
@@ -187,6 +216,8 @@ export function useThreadContextMenu({
       inspectorOpen,
       insertIntoComposer,
       onRevertBeforeTurn,
+      onStartEditMessage,
+      onTogglePinItem,
       onFork,
       onToggleInspector,
       onExportMarkdown,

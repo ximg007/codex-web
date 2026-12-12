@@ -194,6 +194,32 @@ describe("ChatComposer", () => {
     await waitFor(() => expect(textarea.value).toBe("> quoted line\n\n"));
   });
 
+  it("scopes draftInsert strictly to the target threadId and never leaks into other threads on remount", async () => {
+    sessionStorage.clear();
+    const onConsumeDraftInsert = vi.fn();
+    const staleInsert = { nonce: 42, text: "> only for thread A\n\n", threadId: "thread-a" };
+
+    const first = renderComposer({
+      threadId: "thread-a",
+      draftInsert: staleInsert,
+      onConsumeDraftInsert,
+    });
+    const textareaA = screen.getByRole("textbox") as HTMLTextAreaElement;
+    await waitFor(() => expect(textareaA.value).toBe("> only for thread A\n\n"));
+    expect(onConsumeDraftInsert).toHaveBeenCalledWith(42);
+    first.unmount();
+
+    // Remount composer for another thread even if parent still holds the previous draftInsert
+    renderComposer({
+      threadId: "thread-b",
+      draftInsert: staleInsert,
+    });
+    const textareaB = screen.getByRole("textbox") as HTMLTextAreaElement;
+    expect(textareaB.value).toBe("");
+    expect(sessionStorage.getItem("codex-web-draft:thread-b")).toBeNull();
+    expect(sessionStorage.getItem("codex-web-draft:thread-a")).toBe("> only for thread A\n\n");
+  });
+
   it("supports queuing follow-up prompts while a turn is active", () => {
     const onQueue = vi.fn();
     renderComposer({ turnActive: true, activeTurnId: "turn-1", onQueue });
@@ -249,5 +275,59 @@ describe("ChatComposer", () => {
     await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(restoredTextarea.value).toBe(""));
     expect(sessionStorage.getItem("codex-web-draft:thread-draft-1")).toBeNull();
+  });
+
+  it("dictates via voice button and Alt+V shortcut, inserting transcribed text into composer", async () => {
+    class MockRecognition {
+      static latest: MockRecognition | null = null;
+      lang = "zh-CN";
+      continuous = false;
+      interimResults = false;
+      onresult: ((ev: unknown) => void) | null = null;
+      onerror: ((ev: unknown) => void) | null = null;
+      onend: (() => void) | null = null;
+      start = vi.fn();
+      stop = vi.fn(() => {
+        this.onend?.();
+      });
+      abort = vi.fn();
+      constructor() {
+        MockRecognition.latest = this;
+      }
+    }
+
+    const win = window as unknown as { webkitSpeechRecognition?: unknown };
+    win.webkitSpeechRecognition = MockRecognition;
+    try {
+      renderComposer({ threadId: "thread-voice-1" });
+      const textarea = screen.getByRole("textbox") as HTMLTextAreaElement;
+      fireEvent.change(textarea, { target: { value: "请帮我" } });
+
+      fireEvent.click(screen.getByRole("button", { name: "语音录入" }));
+      expect(MockRecognition.latest?.start).toHaveBeenCalledTimes(1);
+
+      MockRecognition.latest?.onresult?.({
+        resultIndex: 0,
+        results: {
+          length: 1,
+          0: { isFinal: false, 0: { transcript: "检查测试" } },
+        },
+      });
+      await waitFor(() => expect(screen.getByText("检查测试")).toBeTruthy());
+
+      MockRecognition.latest?.onresult?.({
+        resultIndex: 0,
+        results: {
+          length: 1,
+          0: { isFinal: true, 0: { transcript: "检查所有单元测试" } },
+        },
+      });
+      await waitFor(() => expect(textarea.value).toBe("请帮我检查所有单元测试"));
+
+      fireEvent.keyDown(textarea, { key: "v", altKey: true });
+      expect(MockRecognition.latest?.stop).toHaveBeenCalledTimes(1);
+    } finally {
+      delete win.webkitSpeechRecognition;
+    }
   });
 });

@@ -28,6 +28,8 @@ import {
   ListPlus,
   Terminal,
   AlertTriangle,
+  Mic,
+  MicOff,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
@@ -42,6 +44,7 @@ import {
   SANDBOX_OPTIONS,
   type SimpleApprovalPolicy,
 } from "@/lib/policy";
+import { useVoiceInput } from "@/hooks/useVoiceInput";
 import type {
   FuzzyFileSearchResult,
   SandboxMode,
@@ -59,7 +62,8 @@ export type SlashCommandId =
   | "export"
   | "tools"
   | "goal"
-  | "find";
+  | "find"
+  | "process";
 
 export interface SlashCommandDef {
   id: SlashCommandId;
@@ -74,6 +78,7 @@ export const SLASH_COMMANDS: SlashCommandDef[] = [
   { id: "fork", label: "/fork", description: "从当前会话创建新分支" },
   { id: "goal", label: "/goal", description: "固定或编辑会话目标与 Token 预算" },
   { id: "find", label: "/find", description: "搜索当前会话中的消息与命令" },
+  { id: "process", label: "/process", description: "切换思考与程序操作展示模式（隐藏/折叠/完整）" },
   { id: "diff", label: "/diff", description: "在检查器中打开差异标签页" },
   { id: "inspector", label: "/inspector", description: "展开或收起右侧检查器" },
   { id: "export", label: "/export", description: "导出对话为 Markdown 文件" },
@@ -86,11 +91,13 @@ export interface ComposerDraftInsert {
   nonce: number;
   text: string;
   replace?: boolean;
+  threadId?: string | null;
 }
 
 export interface ComposerExternalFiles {
   nonce: number;
   files: File[];
+  threadId?: string | null;
 }
 
 interface TriggerMatch {
@@ -146,8 +153,11 @@ interface ChatComposerProps {
   onUploadFile?: (file: File) => Promise<{ path: string }>;
   onRemoveStagedFile?: (path: string) => Promise<void> | void;
   draftInsert?: ComposerDraftInsert | null;
+  onConsumeDraftInsert?: (nonce: number) => void;
   externalFiles?: ComposerExternalFiles | null;
+  onConsumeExternalFiles?: (nonce: number) => void;
   openFilePickerNonce?: number;
+  onConsumeOpenFilePicker?: (nonce: number) => void;
   onSend: (parts: UserInput[], displayText: string) => Promise<boolean | void> | boolean | void;
   onQueue?: (parts: UserInput[], displayText: string) => void;
   onRunShellCommand?: (command: string) => Promise<void> | void;
@@ -198,8 +208,11 @@ export function ChatComposer({
   onUploadFile,
   onRemoveStagedFile,
   draftInsert,
+  onConsumeDraftInsert,
   externalFiles,
+  onConsumeExternalFiles,
   openFilePickerNonce,
+  onConsumeOpenFilePicker,
   onSend,
   onQueue,
   onRunShellCommand,
@@ -229,6 +242,45 @@ export function ChatComposer({
   const [searchingFiles, setSearchingFiles] = useState(false);
   const [editingCwd, setEditingCwd] = useState(false);
   const [cwdDraft, setCwdDraft] = useState(cwd);
+  const textRef = useRef(text);
+  textRef.current = text;
+  const cursorPosRef = useRef(cursorPos);
+  cursorPosRef.current = cursorPos;
+
+  const handleVoiceTranscript = useCallback(
+    (chunk: string) => {
+      const cleanChunk = chunk.trim();
+      if (!cleanChunk) return;
+      const current = textRef.current;
+      const pos = Math.max(0, Math.min(cursorPosRef.current, current.length));
+      const before = current.slice(0, pos);
+      const after = current.slice(pos);
+      const needsLeadingSpace =
+        before.length > 0 && /[A-Za-z0-9]$/.test(before) && /^[A-Za-z0-9]/.test(cleanChunk);
+      const needsTrailingSpace =
+        after.length > 0 && /[A-Za-z0-9]$/.test(cleanChunk) && /^[A-Za-z0-9]/.test(after);
+      const inserted = `${needsLeadingSpace ? " " : ""}${cleanChunk}${needsTrailingSpace ? " " : ""}`;
+      const nextValue = `${before}${inserted}${after}`;
+      const nextCursor = before.length + inserted.length;
+      setText(nextValue);
+      writeStoredDraft(lastThreadIdRef.current, nextValue);
+      setCursorPos(nextCursor);
+      requestAnimationFrame(() => {
+        const el = textareaRef.current;
+        if (!el) return;
+        el.focus();
+        el.setSelectionRange(nextCursor, nextCursor);
+        el.style.height = "auto";
+        el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+      });
+    },
+    [textareaRef],
+  );
+
+  const voice = useVoiceInput({
+    onTranscript: handleVoiceTranscript,
+    disabled,
+  });
 
   useEffect(() => {
     setCwdDraft(cwd);
@@ -474,7 +526,9 @@ export function ChatComposer({
 
   useEffect(() => {
     if (!draftInsert || draftInsert.nonce === lastDraftNonceRef.current) return;
+    if (draftInsert.threadId && draftInsert.threadId !== threadId) return;
     lastDraftNonceRef.current = draftInsert.nonce;
+    const targetThreadId = draftInsert.threadId ?? lastThreadIdRef.current;
     setText((prev) => {
       const next = draftInsert.replace
         ? draftInsert.text
@@ -482,9 +536,10 @@ export function ChatComposer({
           ? `${prev}${prev.endsWith("\n") ? "" : "\n"}${draftInsert.text}`
           : draftInsert.text;
       setCursorPos(next.length);
-      writeStoredDraft(lastThreadIdRef.current, next);
+      writeStoredDraft(targetThreadId, next);
       return next;
     });
+    onConsumeDraftInsert?.(draftInsert.nonce);
     requestAnimationFrame(() => {
       const el = textareaRef.current;
       if (!el) return;
@@ -493,19 +548,22 @@ export function ChatComposer({
       el.focus();
       el.setSelectionRange(el.value.length, el.value.length);
     });
-  }, [draftInsert, textareaRef]);
+  }, [draftInsert, threadId, onConsumeDraftInsert, textareaRef]);
 
   useEffect(() => {
     if (!externalFiles || externalFiles.nonce === lastExternalFilesNonceRef.current) return;
+    if (externalFiles.threadId && externalFiles.threadId !== threadId) return;
     lastExternalFilesNonceRef.current = externalFiles.nonce;
+    onConsumeExternalFiles?.(externalFiles.nonce);
     void attachUploadedFiles(externalFiles.files);
-  }, [externalFiles, attachUploadedFiles]);
+  }, [externalFiles, threadId, onConsumeExternalFiles, attachUploadedFiles]);
 
   useEffect(() => {
     if (!openFilePickerNonce || openFilePickerNonce === lastFilePickerNonceRef.current) return;
     lastFilePickerNonceRef.current = openFilePickerNonce;
+    onConsumeOpenFilePicker?.(openFilePickerNonce);
     fileInputRef.current?.click();
-  }, [openFilePickerNonce]);
+  }, [openFilePickerNonce, onConsumeOpenFilePicker]);
 
   const handlePaste = useCallback(
     (e: ClipboardEvent<HTMLTextAreaElement>) => {
@@ -699,6 +757,12 @@ export function ChatComposer({
       return;
     }
 
+    if (e.altKey && e.key.toLowerCase() === "v") {
+      e.preventDefault();
+      voice.toggle();
+      return;
+    }
+
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       handleSubmit();
@@ -719,7 +783,10 @@ export function ChatComposer({
     !disabled &&
     !hasPendingUploads &&
     (isShellMode ? Boolean(shellCommand) : text.trim().length > 0 || attachments.length > 0);
-  const effectiveError = uploadError || sendError;
+  const effectiveError = uploadError || voice.error || sendError;
+  const formattedVoiceTimer = `${String(Math.floor(voice.elapsedSec / 60)).padStart(2, "0")}:${String(
+    voice.elapsedSec % 60,
+  ).padStart(2, "0")}`;
 
   return (
     <div className="shrink-0 border-t border-border-subtle px-4 py-3">
@@ -902,6 +969,35 @@ export function ChatComposer({
               ))}
             </select>
           </label>
+
+          {voice.supported && (
+            <div className="flex items-center gap-1 rounded border border-border-subtle bg-bg-surface px-1.5 py-0.5 text-text-secondary">
+              <Mic className="h-3 w-3 shrink-0 text-text-tertiary" />
+              <button
+                type="button"
+                onClick={voice.toggleLanguage}
+                disabled={voice.recording || voice.transcribing}
+                className="rounded px-1 text-[11px] hover:bg-bg-elevated hover:text-text-primary disabled:opacity-50"
+                title="切换语音识别语言（中文 / English）"
+              >
+                {voice.language === "zh-CN" ? "中文" : "EN"}
+              </button>
+              {voice.browserSupported && voice.localAvailable && (
+                <>
+                  <span className="text-border-default">|</span>
+                  <button
+                    type="button"
+                    onClick={voice.toggleMode}
+                    disabled={voice.recording || voice.transcribing}
+                    className="rounded px-1 text-[11px] hover:bg-bg-elevated hover:text-text-primary disabled:opacity-50"
+                    title="切换浏览器实时识别或本地 Whisper 转写"
+                  >
+                    {voice.mode === "local" ? "本地STT" : "实时"}
+                  </button>
+                </>
+              )}
+            </div>
+          )}
         </div>
 
         <div
@@ -933,6 +1029,64 @@ export function ChatComposer({
             <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center gap-2 rounded-lg bg-bg-surface/90 text-xs font-medium text-accent">
               <Upload className="h-4 w-4" />
               <span>松开以添加文件或图片附件</span>
+            </div>
+          )}
+          {(voice.recording || voice.transcribing || voice.interimText) && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-danger/30 bg-danger/5 px-2.5 py-1.5 text-xs"
+            >
+              <div className="flex min-w-0 items-center gap-2">
+                {voice.transcribing ? (
+                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-accent" />
+                ) : (
+                  <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-danger" />
+                )}
+                <span className="shrink-0 font-medium text-text-primary">
+                  {voice.transcribing
+                    ? "正在本地转写..."
+                    : voice.mode === "local"
+                      ? `本地录音 ${formattedVoiceTimer}`
+                      : `语音录入中 ${formattedVoiceTimer}`}
+                </span>
+                {voice.interimText && (
+                  <span className="truncate italic text-text-secondary">
+                    {voice.interimText}
+                  </span>
+                )}
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={voice.toggleLanguage}
+                  disabled={voice.recording || voice.transcribing}
+                  className="rounded border border-border-subtle bg-bg-elevated px-1.5 py-0.5 text-[10px] text-text-secondary hover:text-text-primary disabled:opacity-50"
+                  title="切换语音识别语言"
+                >
+                  {voice.language === "zh-CN" ? "中文" : "EN"}
+                </button>
+                {voice.browserSupported && voice.localAvailable && (
+                  <button
+                    type="button"
+                    onClick={voice.toggleMode}
+                    disabled={voice.recording || voice.transcribing}
+                    className="rounded border border-border-subtle bg-bg-elevated px-1.5 py-0.5 text-[10px] text-text-secondary hover:text-text-primary disabled:opacity-50"
+                    title="切换语音识别引擎"
+                  >
+                    {voice.mode === "local" ? `本地 ${voice.localBackend || "STT"}` : "浏览器实时"}
+                  </button>
+                )}
+                {voice.recording && (
+                  <button
+                    type="button"
+                    onClick={voice.stop}
+                    className="rounded bg-danger/20 px-2 py-0.5 text-[10px] font-medium text-danger hover:bg-danger/30"
+                  >
+                    完成录音
+                  </button>
+                )}
+              </div>
             </div>
           )}
           {attachments.length > 0 && (
@@ -998,6 +1152,41 @@ export function ChatComposer({
               aria-label="添加文件或图片"
             >
               <Paperclip className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={voice.toggle}
+              disabled={disabled || voice.transcribing}
+              aria-pressed={voice.recording}
+              aria-label={voice.recording ? "停止语音录入" : "语音录入"}
+              title={
+                !voice.supported
+                  ? "当前浏览器不支持语音录入且未检测到本地 Whisper"
+                  : voice.recording
+                    ? "点击停止语音录入（Alt+V）"
+                    : `语音录入（${voice.mode === "local" ? "本地 Whisper" : "浏览器实时"} · ${
+                        voice.language === "zh-CN" ? "中文" : "EN"
+                      } · Alt+V）`
+              }
+              className={cn(
+                "mb-0.5 flex h-7 shrink-0 items-center gap-1 rounded-md border px-2 text-xs transition-colors disabled:opacity-40",
+                voice.recording
+                  ? "border-danger/50 bg-danger/20 text-danger hover:bg-danger/30"
+                  : voice.transcribing
+                    ? "border-accent/40 bg-accent/15 text-accent"
+                    : "border-border-subtle bg-bg-elevated/80 text-text-secondary hover:border-accent/40 hover:text-text-primary",
+              )}
+            >
+              {voice.transcribing ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : voice.recording ? (
+                <MicOff className="h-3.5 w-3.5" />
+              ) : (
+                <Mic className="h-3.5 w-3.5" />
+              )}
+              <span className="hidden sm:inline">
+                {voice.transcribing ? "转写中" : voice.recording ? "停止" : "语音"}
+              </span>
             </button>
 
             <textarea
@@ -1096,6 +1285,7 @@ export function ChatComposer({
             </>
           )}{" "}
           &middot; 右键更多操作 &middot; 支持拖拽/粘贴文件
+          &middot; Alt+V 语音录入
         </p>
       </div>
     </div>

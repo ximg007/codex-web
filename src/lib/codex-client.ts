@@ -401,8 +401,8 @@ export class CodexClient {
   ): Promise<ThreadResumeResponse> {
     return this.request<ThreadResumeResponse>("thread/resume", {
       threadId,
-      excludeTurns: true,
       ...overrides,
+      excludeTurns: overrides?.excludeTurns ?? true,
     });
   }
 

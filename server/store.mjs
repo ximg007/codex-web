@@ -177,7 +177,44 @@ const MIGRATIONS = [
       CREATE INDEX IF NOT EXISTS idx_channel_routes_thread ON channel_routes(thread_id);
     `,
   },
+  {
+    version: 4,
+    name: "p11_turn_checkpoints_schema",
+    sql: `
+      CREATE TABLE IF NOT EXISTS turn_checkpoints (
+        checkpoint_id TEXT PRIMARY KEY,
+        thread_id TEXT NOT NULL,
+        turn_id TEXT,
+        repo_root TEXT NOT NULL,
+        cwd TEXT NOT NULL,
+        tree_sha TEXT NOT NULL,
+        head_sha TEXT,
+        branch TEXT,
+        kind TEXT NOT NULL DEFAULT 'pre_turn' CHECK (kind IN ('pre_turn', 'manual', 'pre_restore')),
+        label TEXT,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_turn_checkpoints_thread ON turn_checkpoints(thread_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_turn_checkpoints_turn ON turn_checkpoints(thread_id, turn_id);
+    `,
+  },
 ];
+
+function mapCheckpointRow(row) {
+  return {
+    checkpointId: row.checkpoint_id,
+    threadId: row.thread_id,
+    turnId: row.turn_id ?? null,
+    repoRoot: row.repo_root,
+    cwd: row.cwd,
+    treeSha: row.tree_sha,
+    headSha: row.head_sha ?? null,
+    branch: row.branch ?? null,
+    kind: row.kind,
+    label: row.label ?? null,
+    createdAt: Number(row.created_at),
+  };
+}
 
 function parseJsonSafe(raw, fallback = null) {
   if (raw === null || raw === undefined) return fallback;
@@ -1194,5 +1231,76 @@ export class GatewayStore {
       )
       .run(sessionKey, channelId, threadId, sessionKey, now, now);
     return this.getChannelRoute(sessionKey);
+  }
+
+  createCheckpoint({
+    checkpointId = `ckpt-${randomUUID()}`,
+    threadId,
+    turnId = null,
+    repoRoot,
+    cwd,
+    treeSha,
+    headSha = null,
+    branch = null,
+    kind = "pre_turn",
+    label = null,
+  }) {
+    const now = Date.now();
+    this.db
+      .prepare(
+        `INSERT INTO turn_checkpoints
+          (checkpoint_id, thread_id, turn_id, repo_root, cwd, tree_sha, head_sha, branch, kind, label, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        checkpointId,
+        threadId,
+        turnId,
+        repoRoot,
+        cwd,
+        treeSha,
+        headSha,
+        branch,
+        kind,
+        label,
+        now,
+      );
+    return this.getCheckpoint(checkpointId);
+  }
+
+  bindCheckpointTurn(checkpointId, turnId) {
+    this.db
+      .prepare("UPDATE turn_checkpoints SET turn_id = ? WHERE checkpoint_id = ?")
+      .run(turnId, checkpointId);
+    return this.getCheckpoint(checkpointId);
+  }
+
+  getCheckpoint(checkpointId) {
+    const row = this.db
+      .prepare("SELECT * FROM turn_checkpoints WHERE checkpoint_id = ?")
+      .get(checkpointId);
+    return row ? mapCheckpointRow(row) : null;
+  }
+
+  listCheckpoints({ threadId = null, limit = 100 } = {}) {
+    const clamped = Math.max(1, Math.min(Number(limit) || 100, 500));
+    const rows = threadId
+      ? this.db
+          .prepare(
+            "SELECT * FROM turn_checkpoints WHERE thread_id = ? ORDER BY created_at DESC LIMIT ?",
+          )
+          .all(threadId, clamped)
+      : this.db
+          .prepare("SELECT * FROM turn_checkpoints ORDER BY created_at DESC LIMIT ?")
+          .all(clamped);
+    return rows.map(mapCheckpointRow);
+  }
+
+  listRecentRuns({ limit = 500 } = {}) {
+    const clamped = Math.max(1, Math.min(Number(limit) || 500, 2000));
+    const rows = this.db
+      .prepare("SELECT * FROM runs ORDER BY started_at DESC LIMIT ?")
+      .all(clamped);
+    return rows.map(mapRunRow);
   }
 }

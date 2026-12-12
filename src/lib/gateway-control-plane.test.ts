@@ -18,13 +18,17 @@ class MockEnginePort implements AgentEnginePort {
   private statusHandlers = new Set<(s: EngineStatusSnapshot) => void>();
   private capabilities: ReturnType<typeof buildCapabilityManifest>;
 
-  constructor({ turnSteer = true } = {}) {
+  constructor({ turnSteer = true, paginatedTurns = false } = {}) {
+    const clientMethods = turnSteer ? ["turn/start", "turn/steer"] : ["turn/start"];
+    if (paginatedTurns) {
+      clientMethods.push("thread/turns/list", "thread/items/list");
+    }
     this.capabilities = buildCapabilityManifest({
       appServerVersion: "0.177.3",
       cliVersion: "0.177.1",
       userAgent: "mock-codex/0.177.3",
       summary: {
-        clientMethods: turnSteer ? ["turn/start", "turn/steer"] : ["turn/start"],
+        clientMethods,
         serverNotifications: ["turn/started", "turn/completed"],
         serverRequests: ["item/commandExecution/requestApproval"],
       },
@@ -64,6 +68,35 @@ class MockEnginePort implements AgentEnginePort {
     }
     if (method === "turn/steer") {
       return { ok: true };
+    }
+    if (method === "thread/resume" || method === "thread/fork") {
+      const threadId = (params as { threadId?: string } | undefined)?.threadId ?? "t-1";
+      return {
+        thread: { id: threadId, turns: [] },
+        turnsBackwardsCursor: "cur-latest",
+      };
+    }
+    if (method === "thread/read") {
+      const threadId = (params as { threadId?: string } | undefined)?.threadId ?? "t-1";
+      return {
+        thread: { id: threadId, turns: [] },
+      };
+    }
+    if (method === "thread/turns/list") {
+      const cursor = (params as { cursor?: string | null } | undefined)?.cursor ?? null;
+      if (cursor === "cur-older") {
+        return {
+          data: [{ id: "turn-1", items: [{ id: "item-1", type: "userMessage" }] }],
+          nextCursor: null,
+        };
+      }
+      return {
+        data: [
+          { id: "turn-3", items: [{ id: "item-3", type: "agentMessage" }] },
+          { id: "turn-2", items: [{ id: "item-2", type: "userMessage" }] },
+        ],
+        nextCursor: "cur-older",
+      };
     }
     return { echoed: method, params };
   }
@@ -106,10 +139,10 @@ afterEach(async () => {
   }
 });
 
-async function startHarness({ turnSteer = true } = {}) {
+async function startHarness({ turnSteer = true, paginatedTurns = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "codex-gw-ctrl-test-"));
   const store = new GatewayStore(join(dir, "gateway.db"));
-  const engine = new MockEnginePort({ turnSteer });
+  const engine = new MockEnginePort({ turnSteer, paginatedTurns });
   const gateway = new CodexGateway({ engine, store });
   await gateway.start();
 
@@ -262,5 +295,63 @@ describe("CodexGateway Control Plane (P6 Chaos & Multi-Tab Invariants)", () => {
     expect(engine.requests[0].method).toBe("turn/start");
     expect((engine.requests[0].params as { threadId: string }).threadId).toBe("t-bg");
     expect(store.listQueuedSubmissions({ threadId: "t-bg" })).toHaveLength(0);
+  });
+
+  it("upgrades legacy full-history thread/resume, thread/fork, and thread/read calls to paginated RPCs", async () => {
+    const { port, engine } = await startHarness({ paginatedTurns: true });
+    const client = await connectWs(`ws://127.0.0.1:${port}/ws`);
+    cleanups.push(() => client.ws.close());
+
+    const sendRpc = (id: number, method: string, params: unknown) => {
+      client.ws.send(JSON.stringify({ jsonrpc: "2.0", id, method, params }));
+      return waitFor(() => client.messages.some((message) => message.id === id)).then(() =>
+        client.messages.find((message) => message.id === id),
+      );
+    };
+
+    const legacyResume = await sendRpc(1, "thread/resume", { threadId: "t-legacy" });
+    expect(legacyResume.result.thread.turns.map((turn: { id: string }) => turn.id)).toEqual([
+      "turn-1",
+      "turn-2",
+      "turn-3",
+    ]);
+    expect(engine.requests[0]).toEqual({
+      method: "thread/resume",
+      params: { threadId: "t-legacy", excludeTurns: true },
+    });
+    expect(engine.requests[1].method).toBe("thread/turns/list");
+    expect(engine.requests[2].method).toBe("thread/turns/list");
+
+    engine.requests.length = 0;
+    const legacyFork = await sendRpc(2, "thread/fork", { threadId: "t-legacy" });
+    expect(legacyFork.result.thread.turns.map((turn: { id: string }) => turn.id)).toEqual([
+      "turn-1",
+      "turn-2",
+      "turn-3",
+    ]);
+    expect(engine.requests[0]).toEqual({
+      method: "thread/fork",
+      params: { threadId: "t-legacy", excludeTurns: true },
+    });
+
+    engine.requests.length = 0;
+    const legacyRead = await sendRpc(3, "thread/read", { threadId: "t-legacy", includeTurns: true });
+    expect(legacyRead.result.thread.turns.map((turn: { id: string }) => turn.id)).toEqual([
+      "turn-1",
+      "turn-2",
+      "turn-3",
+    ]);
+    expect(engine.requests[0]).toEqual({
+      method: "thread/read",
+      params: { threadId: "t-legacy", includeTurns: false },
+    });
+
+    engine.requests.length = 0;
+    await sendRpc(4, "thread/resume", { threadId: "t-modern", excludeTurns: true });
+    await sendRpc(5, "thread/read", { threadId: "t-modern", includeTurns: false });
+    expect(engine.requests).toEqual([
+      { method: "thread/resume", params: { threadId: "t-modern", excludeTurns: true } },
+      { method: "thread/read", params: { threadId: "t-modern", includeTurns: false } },
+    ]);
   });
 });

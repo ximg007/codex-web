@@ -6,6 +6,8 @@ import { McpControlServer } from "./mcp-control-server.mjs";
 import { EpisodeExtractor, EvolutionDistiller } from "./evolution-engine.mjs";
 import { ChannelHub } from "./channel-hub.mjs";
 import { MAX_STT_AUDIO_BYTES, SttService } from "./stt-service.mjs";
+import { CheckpointService } from "./checkpoint-service.mjs";
+import { computeTelemetrySummary } from "./telemetry-service.mjs";
 
 function extractThreadId(params) {
   if (!params || typeof params !== "object") return null;
@@ -43,10 +45,13 @@ export class CodexGateway {
     memoryNotesRoot,
     fetchImpl,
     sttService,
+    checkpointService,
   }) {
     this.engine = engine;
     this.store = store;
     this.sttService = sttService ?? new SttService();
+    this.checkpointService = checkpointService ?? new CheckpointService({ store });
+    this.threadCwds = new Map();
     this.policyEngine = new PolicyEngine({ store });
     this.channelHub = new ChannelHub({
       store,
@@ -425,6 +430,26 @@ export class CodexGateway {
     return { dispatchedImmediately: false, degraded, deduplicated, record };
   }
 
+  rememberThreadCwd(threadId, cwd) {
+    if (typeof threadId === "string" && threadId && typeof cwd === "string" && cwd.trim()) {
+      this.threadCwds.set(threadId, cwd.trim());
+    }
+  }
+
+  async capturePreTurnCheckpointSafe(threadId, cwd) {
+    const effectiveCwd = (typeof cwd === "string" && cwd.trim()) || this.threadCwds.get(threadId) || null;
+    if (!threadId || !effectiveCwd) return null;
+    try {
+      return await this.checkpointService.captureCheckpoint({
+        threadId,
+        cwd: effectiveCwd,
+        kind: "pre_turn",
+      });
+    } catch {
+      return null;
+    }
+  }
+
   async drainQueueForThread(threadId) {
     if (!threadId || this.drainingThreads.has(threadId)) return;
     if (this.store.getActiveRunForThread(threadId)) return;
@@ -437,10 +462,15 @@ export class CodexGateway {
       const run = this.store.createRun({ threadId, status: "running" });
       try {
         const turnParams = { threadId, ...(next.payload || {}) };
+        if (turnParams.cwd) this.rememberThreadCwd(threadId, turnParams.cwd);
+        const preTurnCkpt = await this.capturePreTurnCheckpointSafe(threadId, turnParams.cwd);
         const result = await this.engine.request("turn/start", turnParams);
         const turnId = extractTurnId(result);
         if (turnId) {
           this.store.updateRun(run.runId, { turnId });
+          if (preTurnCkpt) {
+            this.store.bindCheckpointTurn(preTurnCkpt.checkpointId, turnId);
+          }
         }
         this.store.markQueuedSubmission(next.id, "dispatched");
         const event = this.store.appendEvent({
@@ -713,17 +743,34 @@ export class CodexGateway {
 
           // Track interactive runs initiated through /ws
           let trackedRun = null;
+          let preTurnCkpt = null;
           if (method === "turn/start") {
             const threadId = extractThreadId(params);
+            if (threadId && params?.cwd) {
+              this.rememberThreadCwd(threadId, params.cwd);
+            }
+            if (threadId) {
+              preTurnCkpt = await this.capturePreTurnCheckpointSafe(threadId, params?.cwd);
+            }
             if (threadId && !this.store.getActiveRunForThread(threadId)) {
               trackedRun = this.store.createRun({ threadId, status: "running" });
             }
           }
 
           const result = await this.forwardClientRequest(method, params);
+          if (result && typeof result === "object") {
+            const resThreadId = extractThreadId(result) || extractThreadId(params);
+            const resCwd = result.cwd || result.thread?.cwd || params?.cwd;
+            if (resThreadId && resCwd) {
+              this.rememberThreadCwd(resThreadId, resCwd);
+            }
+          }
+          const startedTurnId = extractTurnId(result);
+          if (preTurnCkpt && startedTurnId) {
+            this.store.bindCheckpointTurn(preTurnCkpt.checkpointId, startedTurnId);
+          }
           if (trackedRun) {
-            const turnId = extractTurnId(result);
-            if (turnId) this.store.updateRun(trackedRun.runId, { turnId });
+            if (startedTurnId) this.store.updateRun(trackedRun.runId, { turnId: startedTurnId });
           }
           safeSend(ws, { jsonrpc: "2.0", id: clientId, result });
         } catch (err) {
@@ -889,6 +936,11 @@ export class CodexGateway {
         sendJson(200, this.engine.getCapabilities() ?? { available: false });
         return true;
       }
+      if (req.method === "GET" && pathname === "/api/gateway/telemetry") {
+        const limit = parseInt(parsed.searchParams.get("limit") || "500", 10) || 500;
+        sendJson(200, computeTelemetrySummary(this.store, { limit }));
+        return true;
+      }
       if (req.method === "GET" && pathname === "/api/gateway/stt") {
         sendJson(200, this.sttService.getStatus());
         return true;
@@ -905,6 +957,59 @@ export class CodexGateway {
           language,
         });
         sendJson(200, result);
+        return true;
+      }
+      if (req.method === "GET" && pathname === "/api/gateway/checkpoints") {
+        const threadId = parsed.searchParams.get("threadId") || null;
+        const limit = parseInt(parsed.searchParams.get("limit") || "100", 10) || 100;
+        sendJson(200, {
+          checkpoints: this.store.listCheckpoints({ threadId, limit }),
+        });
+        return true;
+      }
+      if (req.method === "POST" && pathname === "/api/gateway/checkpoints") {
+        const body = await this.readJsonBody(req);
+        const checkpoint = await this.checkpointService.captureCheckpoint({
+          threadId: body.threadId,
+          turnId: body.turnId ?? null,
+          cwd: body.cwd || this.threadCwds.get(body.threadId) || null,
+          kind: body.kind || "manual",
+          label: body.label ?? null,
+        });
+        if (!checkpoint) {
+          sendJson(422, { error: "Workspace is not a Git repository or cwd is missing" });
+          return true;
+        }
+        sendJson(201, { checkpoint });
+        return true;
+      }
+      const ckptPreviewMatch = pathname.match(/^\/api\/gateway\/checkpoints\/([^/]+)\/preview$/);
+      if (req.method === "GET" && ckptPreviewMatch) {
+        const preview = await this.checkpointService.previewCheckpoint(
+          decodeURIComponent(ckptPreviewMatch[1]),
+        );
+        sendJson(200, preview);
+        return true;
+      }
+      const ckptRestoreMatch = pathname.match(/^\/api\/gateway\/checkpoints\/([^/]+)\/restore$/);
+      if (req.method === "POST" && ckptRestoreMatch) {
+        const restored = await this.checkpointService.restoreCheckpoint(
+          decodeURIComponent(ckptRestoreMatch[1]),
+        );
+        const event = this.store.appendEvent({
+          threadId: restored.checkpoint.threadId,
+          source: "gateway",
+          kind: "gateway/checkpointRestored",
+          payload: {
+            checkpointId: restored.checkpoint.checkpointId,
+            backupCheckpointId: restored.backupCheckpoint?.checkpointId ?? null,
+            turnId: restored.checkpoint.turnId,
+            filesRestored: restored.filesRestored,
+            filesDeleted: restored.filesDeleted,
+          },
+        });
+        this.broadcastGatewayEvent(event);
+        sendJson(200, restored);
         return true;
       }
       if (req.method === "GET" && pathname === "/api/gateway/events") {

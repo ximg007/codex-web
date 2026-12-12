@@ -98,13 +98,22 @@ const server = createServer(async (req, res) => {
   try {
     const data = readFileSync(filePath);
     const ext = extname(filePath);
-    res.writeHead(200, { "Content-Type": MIME[ext] || "application/octet-stream" });
+    const headers = { "Content-Type": MIME[ext] || "application/octet-stream" };
+    if (ext === ".html") {
+      headers["Cache-Control"] = "no-cache, no-store, must-revalidate";
+    } else if (req.url?.startsWith("/assets/")) {
+      headers["Cache-Control"] = "public, max-age=31536000, immutable";
+    }
+    res.writeHead(200, headers);
     res.end(data);
   } catch {
     // SPA fallback
     try {
       const index = readFileSync(join(distDir, "index.html"));
-      res.writeHead(200, { "Content-Type": "text/html" });
+      res.writeHead(200, {
+        "Content-Type": "text/html",
+        "Cache-Control": "no-cache, no-store, must-revalidate",
+      });
       res.end(index);
     } catch {
       res.writeHead(404);

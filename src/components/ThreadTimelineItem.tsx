@@ -1,7 +1,18 @@
 import { memo, useCallback, type MouseEvent, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
+import {
+  canEditUserMessage,
+  extractEditableUserMessage,
+} from "@/lib/message-edit";
 import type { StreamingReasoningState } from "@/lib/thread-reducer";
-import type { ThreadItem } from "@/lib/types";
+import type { TurnTiming } from "@/lib/thread-reducer";
+import type { ThreadItem, UserInput } from "@/lib/types";
+import type { CheckpointPreview, TurnCheckpoint } from "@/lib/checkpoints";
+import {
+  resolveItemDurationMs,
+  resolveItemTimestampMs,
+  resolveTurnDurationMs,
+} from "@/lib/timing";
 import {
   MessageItem,
   CommandItem,
@@ -14,19 +25,30 @@ import {
   ContextCompactionItem,
   GenericThreadItem,
 } from "@/components/ChatItems";
+import { CommentaryMilestone } from "@/components/ProcessTraceGroup";
 
 export interface MessageContextMenuOptions {
+  itemKey: string;
   role: "user" | "assistant";
   text: string;
   streaming?: boolean;
   itemTurnId?: string;
+  pinned?: boolean;
 }
 
 interface ThreadTimelineItemProps {
   item: ThreadItem;
   itemKey: string;
   itemTurnId?: string;
+  turnTiming?: TurnTiming;
+  isLastAssistantInTurn?: boolean;
+  turnCheckpoint?: TurnCheckpoint | null;
   isSearchHit: boolean;
+  isEditing?: boolean;
+  isPinned?: boolean;
+  compactCommentary?: boolean;
+  defaultExpandReasoning?: boolean;
+  connectionOpen?: boolean;
   turnActive: boolean;
   readOnlyMode: boolean;
   streamingText?: string;
@@ -34,6 +56,17 @@ interface ThreadTimelineItemProps {
   streamingCommandOutput?: string;
   streamingPlan?: string;
   streamingMcpProgress?: string[];
+  onStartEditMessage?: (itemKey: string) => void;
+  onCancelEditMessage?: () => void;
+  onSubmitEditMessage?: (
+    turnId: string,
+    parts: UserInput[],
+    displayText: string,
+    mode: "resend" | "fork",
+    options?: { restoreCheckpointId?: string },
+  ) => Promise<string | null | void>;
+  onPreviewCheckpoint?: (checkpointId: string) => Promise<CheckpointPreview>;
+  onTogglePinItem?: (itemId: string) => void;
   onRevertBeforeTurn: (turnId: string) => void;
   onFork: (turnId: string) => void;
   onOpenMessageContextMenu: (
@@ -46,7 +79,15 @@ export const ThreadTimelineItem = memo(function ThreadTimelineItem({
   item,
   itemKey,
   itemTurnId,
+  turnTiming,
+  isLastAssistantInTurn = false,
+  turnCheckpoint = null,
   isSearchHit,
+  isEditing = false,
+  isPinned = false,
+  compactCommentary = false,
+  defaultExpandReasoning = false,
+  connectionOpen = true,
   turnActive,
   readOnlyMode,
   streamingText,
@@ -54,6 +95,11 @@ export const ThreadTimelineItem = memo(function ThreadTimelineItem({
   streamingCommandOutput,
   streamingPlan,
   streamingMcpProgress,
+  onStartEditMessage,
+  onCancelEditMessage,
+  onSubmitEditMessage,
+  onPreviewCheckpoint,
+  onTogglePinItem,
   onRevertBeforeTurn,
   onFork,
   onOpenMessageContextMenu,
@@ -66,6 +112,25 @@ export const ThreadTimelineItem = memo(function ThreadTimelineItem({
     if (itemTurnId) onFork(itemTurnId);
   }, [itemTurnId, onFork]);
 
+  const handleStartEdit = useCallback(() => {
+    onStartEditMessage?.(itemKey);
+  }, [itemKey, onStartEditMessage]);
+
+  const handleTogglePin = useCallback(() => {
+    if (item.id && onTogglePinItem) onTogglePinItem(item.id);
+  }, [item.id, onTogglePinItem]);
+  const handleSubmitEdit = useCallback(
+    (
+      parts: UserInput[],
+      displayText: string,
+      mode: "resend" | "fork",
+      options?: { restoreCheckpointId?: string },
+    ) => {
+      if (!itemTurnId || !onSubmitEditMessage) return;
+      return onSubmitEditMessage(itemTurnId, parts, displayText, mode, options);
+    },
+    [itemTurnId, onSubmitEditMessage],
+  );
   const wrapItem = (node: ReactNode) => {
     if (!node) return null;
     return (
@@ -80,47 +145,32 @@ export const ThreadTimelineItem = memo(function ThreadTimelineItem({
 
   switch (item.type) {
     case "userMessage": {
-      const textParts: string[] = [];
-      const attachments: Array<{
-        kind: "mention" | "skill" | "image" | "file";
-        label: string;
-        url?: string;
-        path?: string;
-      }> = [];
-      for (const part of item.content) {
-        if (part.type === "text") {
-          textParts.push(part.text);
-        } else if (part.type === "mention") {
-          const isStagedUpload = part.path.includes("/uploads/");
-          attachments.push({
-            kind: isStagedUpload ? "file" : "mention",
-            label: isStagedUpload ? part.name : `@${part.name}`,
-            path: part.path,
-          });
-        } else if (part.type === "skill") {
-          attachments.push({ kind: "skill", label: `$${part.name}`, path: part.path });
-        } else if (part.type === "image") {
-          attachments.push({
-            kind: "image",
-            label: "图片",
-            url: "url" in part ? part.url : undefined,
-          });
-        } else if (part.type === "localImage") {
-          attachments.push({ kind: "image", label: part.path, path: part.path });
-        }
-      }
-      const joinedText = textParts.join("\n");
+      const { text: joinedText, attachments } = extractEditableUserMessage(item);
+      const editable = canEditUserMessage({ itemTurnId, readOnlyMode, connectionOpen });
+      const timestampMs = resolveItemTimestampMs(item, turnTiming, false);
       return wrapItem(
         <MessageItem
           role="user"
           text={joinedText}
+          timestampMs={timestampMs}
           attachments={attachments}
+          editableAttachments={attachments}
+          turnCheckpoint={turnCheckpoint}
+          isEditing={isEditing}
+          pinned={isPinned}
+          onStartEdit={editable && onStartEditMessage ? handleStartEdit : undefined}
+          onCancelEdit={onCancelEditMessage}
+          onSubmitEdit={editable && onSubmitEditMessage ? handleSubmitEdit : undefined}
+          onPreviewCheckpoint={onPreviewCheckpoint}
+          onTogglePin={item.id && onTogglePinItem ? handleTogglePin : undefined}
           onRevertBefore={itemTurnId && !turnActive && !readOnlyMode ? handleRevert : undefined}
           onContextMenu={(e) =>
             onOpenMessageContextMenu(e, {
+              itemKey,
               role: "user",
               text: joinedText,
               itemTurnId,
+              pinned: isPinned,
             })
           }
         />,
@@ -130,46 +180,92 @@ export const ThreadTimelineItem = memo(function ThreadTimelineItem({
       const isStreaming = streamingText !== undefined;
       const displayText = isStreaming ? streamingText : item.text;
       if (!displayText && !isStreaming) return null;
+      const timestampMs = resolveItemTimestampMs(item, turnTiming, !isStreaming);
+      const startedAtMs = item.startedAtMs ?? turnTiming?.startedAtMs ?? null;
+      const durationMs = !isStreaming
+        ? (isLastAssistantInTurn
+            ? (resolveTurnDurationMs(turnTiming) ?? resolveItemDurationMs(item))
+            : resolveItemDurationMs(item))
+        : null;
+      if (compactCommentary) {
+        return wrapItem(
+          <CommentaryMilestone
+            text={displayText}
+            streaming={isStreaming}
+            timestampMs={timestampMs}
+            onContextMenu={(e) =>
+              onOpenMessageContextMenu(e, {
+                itemKey,
+                role: "assistant",
+                text: displayText,
+                streaming: isStreaming,
+                itemTurnId,
+              })
+            }
+          />,
+        );
+      }
       return wrapItem(
         <MessageItem
           role="assistant"
           text={displayText}
           streaming={isStreaming}
+          pinned={isPinned}
+          timestampMs={timestampMs}
+          startedAtMs={startedAtMs}
+          durationMs={durationMs}
+          onTogglePin={item.id && onTogglePinItem ? handleTogglePin : undefined}
           onForkHere={itemTurnId && !turnActive ? handleFork : undefined}
           onContextMenu={(e) =>
             onOpenMessageContextMenu(e, {
+              itemKey,
               role: "assistant",
               text: displayText,
               streaming: isStreaming,
               itemTurnId,
+              pinned: isPinned,
             })
           }
         />,
       );
     }
     case "reasoning": {
+      const startedAtMs = streamingReasoning?.startedAtMs ?? item.startedAtMs ?? null;
+      const completedAtMs = item.completedAtMs ?? null;
       const durationMs =
-        item.startedAtMs && item.completedAtMs
-          ? Math.max(0, item.completedAtMs - item.startedAtMs)
+        startedAtMs !== null && completedAtMs !== null
+          ? Math.max(0, completedAtMs - startedAtMs)
           : null;
       return wrapItem(
         <ReasoningItem
           summary={streamingReasoning ? streamingReasoning.summary : item.summary}
           content={streamingReasoning ? streamingReasoning.content : item.content}
           streaming={Boolean(streamingReasoning)}
+          defaultExpanded={defaultExpandReasoning}
           durationMs={durationMs}
+          startedAtMs={startedAtMs}
+          completedAtMs={completedAtMs}
         />,
       );
     }
     case "commandExecution":
       return wrapItem(<CommandItem item={item} liveOutput={streamingCommandOutput} />);
     case "fileChange":
-      return wrapItem(<FileChangeItem changes={item.changes} status={item.status} />);
+      return wrapItem(
+        <FileChangeItem
+          changes={item.changes}
+          status={item.status}
+          startedAtMs={item.startedAtMs ?? null}
+          completedAtMs={item.completedAtMs ?? null}
+        />,
+      );
     case "plan":
       return wrapItem(
         <PlanItem
           text={streamingPlan !== undefined ? streamingPlan : item.text}
           streaming={streamingPlan !== undefined}
+          startedAtMs={item.startedAtMs ?? null}
+          completedAtMs={item.completedAtMs ?? null}
         />,
       );
     case "mcpToolCall":
@@ -179,7 +275,9 @@ export const ThreadTimelineItem = memo(function ThreadTimelineItem({
     case "collabAgentToolCall":
       return wrapItem(<CollabAgentItem item={item} />);
     case "contextCompaction":
-      return wrapItem(<ContextCompactionItem />);
+      return wrapItem(
+        <ContextCompactionItem timestampMs={resolveItemTimestampMs(item, turnTiming, false)} />,
+      );
     default:
       return wrapItem(<GenericThreadItem item={item} />);
   }

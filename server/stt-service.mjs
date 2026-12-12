@@ -1,0 +1,306 @@
+import { execFile, execFileSync } from "node:child_process";
+import { accessSync, constants as fsConstants, existsSync, readdirSync, statSync } from "node:fs";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+
+export const MAX_STT_AUDIO_BYTES = 10 * 1024 * 1024;
+const DEFAULT_TIMEOUT_MS = 120_000;
+const WHISPER_MIN_BYTES = {
+  small: 400 * 1024 * 1024,
+  base: 100 * 1024 * 1024,
+  tiny: 50 * 1024 * 1024,
+};
+const CJK_GAP_RE =
+  /([\u3400-\u9fff\uf900-\ufaff\u3000-\u303f\uff00-\uffef])\s+(?=[\u3400-\u9fff\uf900-\ufaff\u3000-\u303f\uff00-\uffef])/g;
+
+function resolveCachedWhisperModel(homeDir = homedir()) {
+  const cacheDir = join(homeDir, ".cache", "whisper");
+  for (const name of ["small", "base", "tiny"]) {
+    const candidate = join(cacheDir, `${name}.pt`);
+    try {
+      if (existsSync(candidate) && statSync(candidate).size >= WHISPER_MIN_BYTES[name]) {
+        return name;
+      }
+    } catch {
+      // ignore stat errors
+    }
+  }
+  return "base";
+}
+
+function normalizeTranscriptText(raw) {
+  if (!raw) return "";
+  return raw.replace(/\s+/g, " ").trim().replace(CJK_GAP_RE, "$1");
+}
+
+const AUDIO_MIME_TO_EXT = {
+  "audio/webm": ".webm",
+  "audio/mp4": ".m4a",
+  "audio/x-m4a": ".m4a",
+  "audio/m4a": ".m4a",
+  "audio/wav": ".wav",
+  "audio/x-wav": ".wav",
+  "audio/wave": ".wav",
+  "audio/ogg": ".ogg",
+  "audio/mpeg": ".mp3",
+  "audio/mp3": ".mp3",
+  "audio/flac": ".flac",
+};
+
+export function audioExtensionForContentType(contentType) {
+  if (!contentType || typeof contentType !== "string") return null;
+  const normalized = contentType.split(";")[0].trim().toLowerCase();
+  return AUDIO_MIME_TO_EXT[normalized] ?? null;
+}
+
+export function normalizeSttLanguage(language) {
+  if (!language || typeof language !== "string") return null;
+  const trimmed = language.trim();
+  if (!trimmed || trimmed.toLowerCase() === "auto") return null;
+  if (!/^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})?$/.test(trimmed)) {
+    return null;
+  }
+  return trimmed.split("-")[0].toLowerCase();
+}
+
+function isExecutableFile(filePath) {
+  try {
+    accessSync(filePath, fsConstants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function getExtraBinarySearchDirs(homeDir = homedir()) {
+  const dirs = [
+    "/opt/homebrew/bin",
+    "/opt/homebrew/sbin",
+    "/usr/local/bin",
+    join(homeDir, ".local", "bin"),
+  ];
+  const pythonRoots = [
+    "/Library/Frameworks/Python.framework/Versions",
+    join(homeDir, "Library", "Python"),
+  ];
+  for (const root of pythonRoots) {
+    if (!existsSync(root)) continue;
+    try {
+      const entries = readdirSync(root).sort().reverse();
+      for (const entry of entries) {
+        const binDir = join(root, entry, "bin");
+        if (existsSync(binDir)) dirs.push(binDir);
+      }
+    } catch {
+      // ignore unreadable dirs
+    }
+  }
+  return dirs;
+}
+
+function defaultWhich(binary) {
+  try {
+    const found = execFileSync("which", [binary], {
+      encoding: "utf8",
+      timeout: 2000,
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    if (found) return found;
+  } catch {
+    // fall through to well-known macOS/Homebrew/Python bin directories (launchd minimal PATH)
+  }
+  for (const dir of getExtraBinarySearchDirs()) {
+    const candidate = join(dir, binary);
+    if (isExecutableFile(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+function buildRuntimeEnv(baseEnv, binaryPath) {
+  const existingPath = baseEnv.PATH || "";
+  const extraDirs = [
+    ...(binaryPath ? [dirname(binaryPath)] : []),
+    "/opt/homebrew/bin",
+    "/usr/local/bin",
+  ];
+  const parts = existingPath.split(":").filter(Boolean);
+  for (const dir of extraDirs) {
+    if (dir && !parts.includes(dir)) {
+      parts.push(dir);
+    }
+  }
+  return { ...baseEnv, PATH: parts.join(":") };
+}
+
+function defaultRunFile(cmd, args, options) {
+  return new Promise((resolve, reject) => {
+    execFile(cmd, args, { ...options, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
+      if (err) {
+        const detail = typeof stderr === "string" && stderr.trim() ? `: ${stderr.trim().slice(0, 240)}` : "";
+        reject(new Error(`${cmd} failed${detail || `: ${err.message}`}`));
+        return;
+      }
+      resolve({ stdout: String(stdout ?? ""), stderr: String(stderr ?? "") });
+    });
+  });
+}
+
+export class SttService {
+  constructor({
+    whichFn = defaultWhich,
+    runFileFn = defaultRunFile,
+    env = process.env,
+    timeoutMs = DEFAULT_TIMEOUT_MS,
+  } = {}) {
+    this.whichFn = whichFn;
+    this.runFileFn = runFileFn;
+    this.env = env;
+    this.timeoutMs = timeoutMs;
+    this.cachedBackend = null;
+  }
+
+  detectBackend() {
+    if (this.cachedBackend) return this.cachedBackend;
+
+    const customCmd = this.env.CODEX_STT_CMD?.trim();
+    if (customCmd) {
+      this.cachedBackend = {
+        available: true,
+        backend: "custom",
+        binary: customCmd,
+        model: this.env.CODEX_STT_MODEL?.trim() || "default",
+      };
+      return this.cachedBackend;
+    }
+
+    const candidates = [
+      { backend: "mlx-whisper", binary: "mlx_whisper", defaultModel: "mlx-community/whisper-small-mlx" },
+      { backend: "whisper-cli", binary: "whisper-cli", defaultModel: this.env.CODEX_STT_MODEL_PATH || "base" },
+      { backend: "whisper", binary: "whisper", defaultModel: resolveCachedWhisperModel() },
+    ];
+
+    for (const candidate of candidates) {
+      const resolved = this.whichFn(candidate.binary);
+      if (resolved) {
+        this.cachedBackend = {
+          available: true,
+          backend: candidate.backend,
+          binary: resolved,
+          model: this.env.CODEX_STT_MODEL?.trim() || candidate.defaultModel,
+        };
+        return this.cachedBackend;
+      }
+    }
+
+    this.cachedBackend = {
+      available: false,
+      backend: null,
+      binary: null,
+      model: null,
+    };
+    return this.cachedBackend;
+  }
+
+  getStatus() {
+    const detected = this.detectBackend();
+    return {
+      available: detected.available,
+      backend: detected.backend,
+      model: detected.model,
+      maxBytes: MAX_STT_AUDIO_BYTES,
+    };
+  }
+
+  async transcribe(audioBuffer, { contentType = "audio/webm", language = null } = {}) {
+    if (!Buffer.isBuffer(audioBuffer) || audioBuffer.length === 0) {
+      const err = new Error("Audio payload is empty");
+      err.statusCode = 400;
+      throw err;
+    }
+    if (audioBuffer.length > MAX_STT_AUDIO_BYTES) {
+      const err = new Error(`Audio payload is too large (max ${MAX_STT_AUDIO_BYTES} bytes)`);
+      err.statusCode = 413;
+      throw err;
+    }
+    const ext = audioExtensionForContentType(contentType);
+    if (!ext) {
+      const err = new Error(`Unsupported audio content type: ${contentType}`);
+      err.statusCode = 415;
+      throw err;
+    }
+
+    const detected = this.detectBackend();
+    if (!detected.available || !detected.binary) {
+      const err = new Error("No local STT backend available (install whisper or set CODEX_STT_CMD)");
+      err.statusCode = 503;
+      throw err;
+    }
+
+    const startedAt = Date.now();
+    const lang = normalizeSttLanguage(language);
+    const workDir = await mkdtemp(join(tmpdir(), "codex-web-stt-"));
+    const audioPath = join(workDir, `audio${ext}`);
+    const runtimeEnv = buildRuntimeEnv(this.env, detected.binary);
+
+    try {
+      await writeFile(audioPath, audioBuffer, { mode: 0o600 });
+      let text = "";
+
+      if (detected.backend === "whisper" || detected.backend === "mlx-whisper") {
+        const args = [
+          audioPath,
+          "--model",
+          detected.model,
+          "--output_format",
+          "txt",
+          "--output_dir",
+          workDir,
+        ];
+        if (detected.backend === "whisper") {
+          args.push("--fp16", "False");
+        }
+        if (lang) {
+          args.push("--language", lang);
+        }
+        if (lang === "zh") {
+          args.push("--initial_prompt", "以下是简体中文普通话的句子。");
+        }
+        await this.runFileFn(detected.binary, args, {
+          timeout: this.timeoutMs,
+          env: runtimeEnv,
+        });
+        const txtPath = join(workDir, "audio.txt");
+        text = normalizeTranscriptText(await readFile(txtPath, "utf8"));
+      } else if (detected.backend === "whisper-cli") {
+        const outPrefix = join(workDir, "audio");
+        const args = ["-f", audioPath, "-otxt", "-of", outPrefix];
+        if (detected.model) args.push("-m", detected.model);
+        if (lang) args.push("-l", lang);
+        await this.runFileFn(detected.binary, args, {
+          timeout: this.timeoutMs,
+          env: runtimeEnv,
+        });
+        text = normalizeTranscriptText(await readFile(`${outPrefix}.txt`, "utf8"));
+      } else {
+        const args = lang ? [audioPath, lang] : [audioPath];
+        const { stdout } = await this.runFileFn(detected.binary, args, {
+          timeout: this.timeoutMs,
+          env: runtimeEnv,
+        });
+        text = normalizeTranscriptText(stdout);
+      }
+
+      return {
+        text,
+        backend: detected.backend,
+        model: detected.model,
+        durationMs: Date.now() - startedAt,
+      };
+    } finally {
+      await rm(workDir, { recursive: true, force: true }).catch(() => {});
+    }
+  }
+}

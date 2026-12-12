@@ -8,10 +8,14 @@ import type { TriggerEngine } from "./trigger-engine.d.mts";
 import type { McpControlServer } from "./mcp-control-server.d.mts";
 import type { EpisodeExtractor, EvolutionDistiller } from "./evolution-engine.d.mts";
 import type { ChannelHub } from "./channel-hub.d.mts";
+import type { SttService } from "./stt-service.d.mts";
+import type { CheckpointService } from "./checkpoint-service.d.mts";
 
 export class CodexGateway {
   engine: AgentEnginePort;
   store: GatewayStore;
+  sttService: SttService;
+  checkpointService: CheckpointService;
   policyEngine: PolicyEngine;
   episodeExtractor: EpisodeExtractor;
   evolutionDistiller: EvolutionDistiller;
@@ -27,6 +31,8 @@ export class CodexGateway {
     skillsRoot?: string;
     memoryNotesRoot?: string;
     fetchImpl?: typeof globalThis.fetch;
+    sttService?: SttService;
+    checkpointService?: CheckpointService;
   });
   start(): Promise<void>;
   stop(): Promise<void>;

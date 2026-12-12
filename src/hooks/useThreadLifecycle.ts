@@ -53,6 +53,7 @@ export function useThreadLifecycle({
   setState,
   generationRef,
   activeThreadIdRef,
+  suppressRevertSyncRef,
   upsertRecentThread,
   onBeforeLoadReset,
   onSyncThreadUrl,
@@ -74,6 +75,7 @@ export function useThreadLifecycle({
   setState: Dispatch<SetStateAction<ThreadViewState>>;
   generationRef: MutableRefObject<number>;
   activeThreadIdRef: MutableRefObject<string | null>;
+  suppressRevertSyncRef?: MutableRefObject<boolean>;
   upsertRecentThread: (thread: Thread) => void;
   onBeforeLoadReset: () => void;
   onSyncThreadUrl?: (threadId: string) => void;
@@ -335,6 +337,53 @@ export function useThreadLifecycle({
           loadedThreadIdRef.current = null;
         }
       }
+      if (method === "thread/reverted") {
+        const revertedId = (params as { threadId?: unknown } | null)?.threadId;
+        if (
+          typeof revertedId === "string" &&
+          revertedId === loadedThreadIdRef.current &&
+          !suppressRevertSyncRef?.current
+        ) {
+          const expectedGen = generationRef.current;
+          client
+            .readThread(revertedId, false)
+            .then(async (readResp) => {
+              if (
+                generationRef.current !== expectedGen ||
+                loadedThreadIdRef.current !== revertedId ||
+                suppressRevertSyncRef?.current
+              ) {
+                return;
+              }
+              const hydrated = await hydrateThreadTurnsPage(client, readResp.thread);
+              if (
+                generationRef.current !== expectedGen ||
+                loadedThreadIdRef.current !== revertedId ||
+                suppressRevertSyncRef?.current
+              ) {
+                return;
+              }
+              setState((prev) =>
+                prev.turnActive
+                  ? prev
+                  : {
+                      ...hydrateThread(prev, expectedGen, {
+                        thread: hydrated.thread,
+                        earlierTurnsCursor: hydrated.earlierTurnsCursor,
+                        model: prev.model,
+                        modelProvider: prev.modelProvider,
+                        reasoningEffort: prev.reasoningEffort,
+                        approvalPolicy: prev.approvalPolicy,
+                        sandbox: prev.sandbox,
+                        cwd: prev.cwd,
+                      }),
+                      goal: prev.goal,
+                    },
+              );
+            })
+            .catch(() => {});
+        }
+      }
       setState((prev) => applyServerNotification(prev, method, params));
     });
     const unsubServerReq = client.onServerRequest((method, id, params) => {
@@ -344,7 +393,7 @@ export function useThreadLifecycle({
       unsubNotif();
       unsubServerReq();
     };
-  }, [client, setState]);
+  }, [client, generationRef, suppressRevertSyncRef, setState]);
 
   useEffect(() => {
     if (connectionState === "closed" || connectionState === "error" || connectionState === "reconnecting") {
