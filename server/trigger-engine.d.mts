@@ -16,6 +16,7 @@ export function verifyWebhookSignature(
 ): boolean;
 
 export class TriggerEngine {
+  engine: AgentEnginePort;
   constructor(opts: {
     engine: AgentEnginePort;
     store: GatewayStore;

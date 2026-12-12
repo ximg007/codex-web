@@ -39,6 +39,42 @@ export interface GatewayCapabilitiesResponse {
   }>;
 }
 
+export type EngineKind = "codex-v2" | "acp-stdio";
+
+export interface GatewayEngineInfo {
+  active: {
+    engineKind: EngineKind;
+    state: string;
+    runtime?: {
+      mode?: string | null;
+      endpoint?: string | null;
+      binaryPath?: string | null;
+      cliVersion?: string | null;
+      appServerVersion?: string | null;
+      versionSkew?: boolean;
+    } | null;
+    lastError?: string | null;
+  };
+  configured: {
+    engineKind: EngineKind;
+    acpCommand: string;
+    acpArgs: string[];
+    acpEngineName: string;
+    source: "default" | "env" | "store";
+  };
+  restartRequired: boolean;
+  hotSwitchSupported: boolean;
+  switched?: boolean;
+}
+
+export interface EngineConfigUpdatePayload {
+  engineKind: EngineKind;
+  acpCommand?: string;
+  acpArgs?: string | string[];
+  acpEngineName?: string;
+  applyNow?: boolean;
+}
+
 export interface GatewayTelemetryResponse {
   generatedAt: number;
   runs: {
@@ -223,6 +259,17 @@ export function fetchGatewayStatus(signal?: AbortSignal) {
 
 export function fetchGatewayCapabilities(signal?: AbortSignal) {
   return requestJson<GatewayCapabilitiesResponse>("/api/gateway/capabilities", { signal });
+}
+
+export function fetchGatewayEngine(signal?: AbortSignal) {
+  return requestJson<GatewayEngineInfo>("/api/gateway/engine", { signal });
+}
+
+export function updateGatewayEngine(payload: EngineConfigUpdatePayload) {
+  return requestJson<GatewayEngineInfo>("/api/gateway/engine", {
+    method: "PUT",
+    body: payload,
+  });
 }
 
 export function fetchGatewayTelemetry(signal?: AbortSignal) {

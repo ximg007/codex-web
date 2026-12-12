@@ -126,6 +126,14 @@ export class AcpStdioAdapter {
       stdio: ["pipe", "pipe", "pipe"],
     });
     this.child = child;
+    let spawnError = null;
+    child.stdin?.on("error", () => {});
+    child.on("error", (err) => {
+      const message = err instanceof Error ? err.message : String(err);
+      spawnError = err instanceof Error ? err : new Error(message);
+      this.rejectAllPending(`ACP engine spawn failed: ${message}`);
+      this.emitStatus("disconnected", message);
+    });
     this.rl = createInterface({ input: child.stdout });
     this.rl.on("line", (line) => this.handleLine(line));
 
@@ -133,6 +141,10 @@ export class AcpStdioAdapter {
       this.rejectAllPending(`ACP engine exited (code=${code ?? "unknown"})`);
       this.emitStatus("disconnected", `Exited with code ${code ?? "unknown"}`);
     });
+
+    if (spawnError) {
+      throw spawnError;
+    }
 
     const init = await this.sendRaw("initialize", {
       protocolVersion: 1,
@@ -143,6 +155,7 @@ export class AcpStdioAdapter {
       userAgent: `${this.engineName}/${init?.agentInfo?.version || "1.0"}`,
     };
     this.capabilities = buildCapabilityManifest({
+      engine: "acp-stdio",
       appServerVersion: String(init?.protocolVersion ?? "acp-1"),
       cliVersion: init?.agentInfo?.version ?? null,
       userAgent: this.initResult.userAgent,

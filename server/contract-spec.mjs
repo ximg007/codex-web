@@ -267,6 +267,7 @@ export function evaluateContract({ binaryPath = "unknown", version = null, summa
 }
 
 export function buildCapabilityManifest({
+  engine = "codex-v2",
   appServerVersion = null,
   cliVersion = null,
   userAgent = null,
@@ -310,7 +311,7 @@ export function buildCapabilityManifest({
   });
 
   return {
-    engine: "codex-v2",
+    engine,
     appServerVersion,
     cliVersion,
     userAgent,

@@ -2,6 +2,7 @@ import type { AgentEnginePort, RunRecord } from "./types.d.mts";
 import type { GatewayStore } from "./store.d.mts";
 
 export class BudgetGuard {
+  engine: AgentEnginePort;
   constructor(opts: {
     engine: AgentEnginePort;
     store: GatewayStore;

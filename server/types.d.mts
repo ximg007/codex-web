@@ -18,7 +18,7 @@ export interface CapabilityDegradation {
 }
 
 export interface CapabilityManifest {
-  engine: "codex-v2";
+  engine: "codex-v2" | "acp-stdio";
   appServerVersion: string | null;
   cliVersion: string | null;
   userAgent: string | null;

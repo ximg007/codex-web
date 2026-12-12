@@ -57,6 +57,10 @@ import type { HooksListResponse } from "@/lib/protocol/generated/v2/HooksListRes
 import type { PluginListParams } from "@/lib/protocol/generated/v2/PluginListParams";
 import type { PluginListResponse } from "@/lib/protocol/generated/v2/PluginListResponse";
 import type { PluginInstalledResponse } from "@/lib/protocol/generated/v2/PluginInstalledResponse";
+import type { GetAccountTokenUsageResponse } from "@/lib/protocol/generated/v2/GetAccountTokenUsageResponse";
+import type { ExperimentalFeatureListParams } from "@/lib/protocol/generated/v2/ExperimentalFeatureListParams";
+import type { ExperimentalFeatureListResponse } from "@/lib/protocol/generated/v2/ExperimentalFeatureListResponse";
+import type { ExperimentalFeatureEnablementSetResponse } from "@/lib/protocol/generated/v2/ExperimentalFeatureEnablementSetResponse";
 
 type NotificationHandler = (method: string, params: unknown) => void;
 type ServerRequestHandler = (method: string, id: RequestId, params: unknown) => void;
@@ -704,6 +708,32 @@ export class CodexClient {
 
   async readAccountRateLimits(): Promise<GetAccountRateLimitsResponse> {
     return this.request<GetAccountRateLimitsResponse>("account/rateLimits/read", {});
+  }
+
+  async readAccountUsage(threadId?: string | null): Promise<GetAccountTokenUsageResponse> {
+    return this.request<GetAccountTokenUsageResponse>(
+      "account/usage/read",
+      threadId ? { threadId } : {},
+    );
+  }
+
+  async listExperimentalFeatures(
+    options: ExperimentalFeatureListParams = {},
+  ): Promise<ExperimentalFeatureListResponse> {
+    return this.request<ExperimentalFeatureListResponse>("experimentalFeature/list", {
+      cursor: options.cursor ?? null,
+      limit: options.limit ?? 100,
+      threadId: options.threadId ?? null,
+    });
+  }
+
+  async setExperimentalFeatureEnablement(
+    enablement: Record<string, boolean>,
+  ): Promise<ExperimentalFeatureEnablementSetResponse> {
+    return this.request<ExperimentalFeatureEnablementSetResponse>(
+      "experimentalFeature/enablement/set",
+      { enablement },
+    );
   }
 
   async readConfig(): Promise<ConfigReadResponse> {

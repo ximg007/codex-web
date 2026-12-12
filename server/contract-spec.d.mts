@@ -32,6 +32,7 @@ export function evaluateContract(input: {
   summary: SchemaSummary;
 }): ContractEvaluationResult;
 export function buildCapabilityManifest(input?: {
+  engine?: "codex-v2" | "acp-stdio";
   appServerVersion?: string | null;
   cliVersion?: string | null;
   userAgent?: string | null;

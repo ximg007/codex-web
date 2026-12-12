@@ -34,6 +34,13 @@ export class CodexGateway {
   constructor(opts: {
     engine: AgentEnginePort;
     store: GatewayStore;
+    engineFactory?: (config: {
+      engineKind: "codex-v2" | "acp-stdio";
+      acpCommand: string;
+      acpArgs: string[];
+      acpEngineName: string;
+    }) => AgentEnginePort;
+    env?: NodeJS.ProcessEnv;
     enableDesktopNotifications?: boolean;
     triggerTickIntervalMs?: number;
     skillsRoot?: string;
@@ -48,6 +55,8 @@ export class CodexGateway {
   start(): Promise<void>;
   stop(): Promise<void>;
   getStatusSummary(): Record<string, unknown>;
+  getEngineInfo(): Record<string, unknown>;
+  updateEngineConfig(input?: Record<string, unknown>): Promise<Record<string, unknown>>;
   executeTrackedClientRequest(method: string, params?: unknown): Promise<unknown>;
   attachWsClient(ws: WebSocket): void;
   attachGwClient(ws: WebSocket, reqUrl?: string): void;

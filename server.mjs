@@ -19,7 +19,7 @@ import {
   resolveSafeStaticPath,
 } from "./server-security.mjs";
 import { GatewayStore } from "./server/store.mjs";
-import { createEngineAdapter } from "./server/engine-factory.mjs";
+import { createEngineAdapter, resolveEngineConfig } from "./server/engine-factory.mjs";
 import { CodexGateway } from "./server/gateway.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -62,12 +62,19 @@ const MIME = {
 };
 
 const store = new GatewayStore();
+const initialEngineConfig = resolveEngineConfig({ store, env: process.env });
 const engine = createEngineAdapter({
+  ...initialEngineConfig,
   fallbackPort: FALLBACK_APP_SERVER_PORT,
 });
 const gateway = new CodexGateway({
   engine,
   store,
+  engineFactory: (cfg) =>
+    createEngineAdapter({
+      ...cfg,
+      fallbackPort: FALLBACK_APP_SERVER_PORT,
+    }),
   enableDesktopNotifications: process.env.CODEX_WEB_DESKTOP_NOTIFICATIONS !== "0",
 });
 

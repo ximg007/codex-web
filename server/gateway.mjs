@@ -12,6 +12,11 @@ import { computeTelemetrySummary } from "./telemetry-service.mjs";
 import { OpsService } from "./ops-service.mjs";
 import { ConfigIntentService } from "./config-intent-service.mjs";
 import { AiMemoryBridge } from "./ai-memory-bridge.mjs";
+import {
+  ENGINE_CONFIG_SETTING_KEY,
+  normalizeEngineConfig,
+  resolveEngineConfig,
+} from "./engine-factory.mjs";
 
 function extractThreadId(params) {
   if (!params || typeof params !== "object") return null;
@@ -43,6 +48,8 @@ export class CodexGateway {
   constructor({
     engine,
     store,
+    engineFactory = null,
+    env = process.env,
     enableDesktopNotifications = false,
     triggerTickIntervalMs = 15_000,
     skillsRoot,
@@ -56,6 +63,8 @@ export class CodexGateway {
   }) {
     this.engine = engine;
     this.store = store;
+    this.engineFactory = typeof engineFactory === "function" ? engineFactory : null;
+    this.env = env;
     this.sttService = sttService ?? new SttService();
     this.checkpointService = checkpointService ?? new CheckpointService({ store });
     this.promptSuggestService = promptSuggestService ?? new PromptSuggestService({ store });
@@ -151,15 +160,123 @@ export class CodexGateway {
   }
 
   async start() {
-    this.unsubs.push(
-      this.engine.onNotification((method, params) => this.handleUpstreamNotification(method, params)),
-      this.engine.onServerRequest((requestId, method, params) =>
-        this.handleUpstreamServerRequest(requestId, method, params),
-      ),
-      this.engine.onStatusChange((status) => this.handleEngineStatusChange(status)),
-    );
+    this.bindEngineListeners(this.engine);
     await this.engine.start();
     this.triggerEngine.start();
+  }
+
+  bindEngineListeners(targetEngine) {
+    for (const unsub of this.unsubs) unsub();
+    this.unsubs = [
+      targetEngine.onNotification((method, params) => this.handleUpstreamNotification(method, params)),
+      targetEngine.onServerRequest((requestId, method, params) =>
+        this.handleUpstreamServerRequest(requestId, method, params),
+      ),
+      targetEngine.onStatusChange((status) => this.handleEngineStatusChange(status)),
+    ];
+  }
+
+  getActiveEngineKind() {
+    const caps = this.engine.getCapabilities?.();
+    if (caps?.engine === "acp-stdio" || caps?.engine === "codex-v2") {
+      return caps.engine;
+    }
+    const status = this.engine.getStatus?.();
+    if (typeof status?.runtime?.endpoint === "string" && status.runtime.endpoint.startsWith("stdio://")) {
+      return "acp-stdio";
+    }
+    return "codex-v2";
+  }
+
+  getEngineInfo() {
+    const engineStatus = this.engine.getStatus();
+    const activeKind = this.getActiveEngineKind();
+    const configured = resolveEngineConfig({ store: this.store, env: this.env });
+    const activeBinary = engineStatus?.runtime?.binaryPath || "";
+    const restartRequired =
+      configured.engineKind !== activeKind ||
+      (configured.engineKind === "acp-stdio" &&
+        Boolean(configured.acpCommand) &&
+        activeBinary !== configured.acpCommand);
+    return {
+      active: {
+        engineKind: activeKind,
+        state: engineStatus.state,
+        runtime: engineStatus.runtime,
+        lastError: engineStatus.lastError,
+      },
+      configured,
+      restartRequired,
+      hotSwitchSupported: this.engineFactory !== null,
+    };
+  }
+
+  async updateEngineConfig(input = {}) {
+    const normalized = normalizeEngineConfig(input);
+    const applyNow = Boolean(input?.applyNow);
+    if (!applyNow) {
+      this.store.setSetting(ENGINE_CONFIG_SETTING_KEY, normalized);
+      return { ...this.getEngineInfo(), switched: false };
+    }
+
+    if (!this.engineFactory) {
+      const err = new Error("Hot engine switch is not enabled on this gateway instance");
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const currentKind = this.getActiveEngineKind();
+    const currentBinary = this.engine.getStatus?.()?.runtime?.binaryPath || "";
+    const alreadyMatching =
+      currentKind === normalized.engineKind &&
+      (normalized.engineKind === "codex-v2" || currentBinary === normalized.acpCommand);
+
+    if (alreadyMatching) {
+      this.store.setSetting(ENGINE_CONFIG_SETTING_KEY, normalized);
+      return { ...this.getEngineInfo(), switched: false };
+    }
+
+    const nextEngine = this.engineFactory(normalized);
+    try {
+      await nextEngine.start();
+    } catch (err) {
+      try {
+        await nextEngine.stop();
+      } catch {
+        // ignore cleanup errors on failed engine
+      }
+      const wrapped = new Error(
+        `Failed to start ${normalized.engineKind} engine: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      wrapped.statusCode = 502;
+      throw wrapped;
+    }
+
+    const previousEngine = this.engine;
+    this.engine = nextEngine;
+    this.budgetGuard.engine = nextEngine;
+    this.triggerEngine.engine = nextEngine;
+    this.bindEngineListeners(nextEngine);
+    this.store.setSetting(ENGINE_CONFIG_SETTING_KEY, normalized);
+
+    try {
+      await previousEngine.stop();
+    } catch {
+      // old engine stop errors should not break newly active engine
+    }
+
+    const event = this.store.appendEvent({
+      source: "gateway",
+      kind: "gateway/engineSwitched",
+      payload: {
+        from: currentKind,
+        to: normalized.engineKind,
+        acpEngineName: normalized.engineKind === "acp-stdio" ? normalized.acpEngineName : null,
+      },
+    });
+    this.broadcastGatewayEvent(event);
+    this.handleEngineStatusChange(nextEngine.getStatus());
+    return { ...this.getEngineInfo(), switched: true };
   }
 
   async stop() {
@@ -1005,6 +1122,16 @@ export class CodexGateway {
       }
       if (req.method === "GET" && pathname === "/api/gateway/capabilities") {
         sendJson(200, this.engine.getCapabilities() ?? { available: false });
+        return true;
+      }
+      if (req.method === "GET" && pathname === "/api/gateway/engine") {
+        sendJson(200, this.getEngineInfo());
+        return true;
+      }
+      if (req.method === "PUT" && pathname === "/api/gateway/engine") {
+        const body = await this.readJsonBody(req);
+        const result = await this.updateEngineConfig(body);
+        sendJson(200, result);
         return true;
       }
       if (req.method === "GET" && pathname === "/api/gateway/telemetry") {
