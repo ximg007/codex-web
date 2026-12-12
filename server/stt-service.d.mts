@@ -2,6 +2,7 @@ export const MAX_STT_AUDIO_BYTES: number;
 
 export function audioExtensionForContentType(contentType: string): string | null;
 export function normalizeSttLanguage(language: string | null | undefined): string | null;
+export function normalizeTranscriptText(raw: string): string;
 
 export interface SttStatus {
   available: boolean;
@@ -25,6 +26,14 @@ export class SttService {
       args: string[],
       options?: Record<string, unknown>,
     ) => Promise<{ stdout: string; stderr: string }>;
+    fetchFn?: typeof fetch | null;
+    detectApiFn?: (() => {
+      available: boolean;
+      backend: string;
+      apiUrl: string;
+      apiKey?: string;
+      model?: string;
+    } | null) | null;
     env?: Record<string, string | undefined>;
     timeoutMs?: number;
   });

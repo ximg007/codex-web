@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type DragEvent } from "react";
-import { buildUploadPaths, readFileAsBase64 } from "@/lib/attachments";
+import { buildUploadPaths, readFileAsBase64, type UploadProgress } from "@/lib/attachments";
 import type { CodexClient } from "@/lib/codex-client";
 
 export interface DraftInsertRequest {
@@ -39,11 +39,20 @@ export function useThreadAttachments({
   }, [threadId]);
 
   const handleUploadFile = useCallback(
-    async (file: File): Promise<{ path: string }> => {
+    async (file: File, onProgress?: (progress: UploadProgress) => void): Promise<{ path: string }> => {
       const { dirPath, filePath } = buildUploadPaths(codexHome, threadId, file.name);
-      const dataBase64 = await readFileAsBase64(file);
+      const dataBase64 = await readFileAsBase64(
+        file,
+        onProgress && ((ratio: number) => onProgress({ phase: "reading", ratio })),
+      );
       await client.createDirectory(dirPath, true);
-      await client.writeFile(filePath, dataBase64);
+      await client.writeFile(
+        filePath,
+        dataBase64,
+        onProgress &&
+          ((ratio: number) =>
+            onProgress(ratio >= 1 ? { phase: "writing", ratio: null } : { phase: "sending", ratio })),
+      );
       return { path: filePath };
     },
     [client, codexHome, threadId],

@@ -436,4 +436,45 @@ describe("MessageItem inline edit & resend", () => {
       ),
     );
   });
+
+  it("preserves unsaved inline edit draft when parent re-renders with new editableAttachments array ref", () => {
+    const makeAttachments = () => [
+      {
+        id: "att-1",
+        kind: "mention" as const,
+        label: "@app.ts",
+        path: "/repo/app.ts",
+        input: { type: "mention" as const, name: "app.ts", path: "/repo/app.ts" },
+      },
+    ];
+    const { rerender } = render(
+      <MessageItem
+        role="user"
+        text="Original prompt"
+        editableAttachments={makeAttachments()}
+        isEditing
+        onCancelEdit={vi.fn()}
+        onSubmitEdit={vi.fn()}
+      />,
+    );
+
+    const textarea = screen.getByLabelText("编辑已发送消息") as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: "Modified prompt in progress" } });
+    expect(textarea.value).toBe("Modified prompt in progress");
+
+    rerender(
+      <MessageItem
+        role="user"
+        text="Original prompt"
+        editableAttachments={makeAttachments()}
+        isEditing
+        onCancelEdit={vi.fn()}
+        onSubmitEdit={vi.fn()}
+      />,
+    );
+
+    expect((screen.getByLabelText("编辑已发送消息") as HTMLTextAreaElement).value).toBe(
+      "Modified prompt in progress",
+    );
+  });
 });

@@ -1,6 +1,15 @@
 import type { UserInput } from "./types";
 
 export const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
+export const PROGRESS_THRESHOLD_BYTES = 2 * 1024 * 1024;
+
+export type UploadPhase = "reading" | "sending" | "writing";
+
+export interface UploadProgress {
+  phase: UploadPhase;
+  /** 0..1；null 表示无法测量（服务端写盘阶段） */
+  ratio: number | null;
+}
 
 export interface StagedAttachment {
   id: string;
@@ -11,6 +20,7 @@ export interface StagedAttachment {
   sizeBytes?: number;
   stagedPath?: string;
   uploading?: boolean;
+  progress?: UploadProgress;
 }
 
 export function formatFileSize(bytes: number): string {
@@ -60,9 +70,23 @@ export function arrayBufferToBase64(buffer: ArrayBuffer): string {
   return btoa(parts.join(""));
 }
 
-export function readFileAsDataUrl(file: File): Promise<string> {
+export function formatUploadProgress(progress: UploadProgress): string {
+  if (progress.phase === "writing" || progress.ratio === null) return "写入中…";
+  const percent = Math.round(Math.max(0, Math.min(1, progress.ratio)) * 100);
+  return `${progress.phase === "reading" ? "读取" : "上传"} ${percent}%`;
+}
+
+function watchReadProgress(reader: FileReader, onProgress?: (ratio: number) => void) {
+  if (!onProgress) return;
+  reader.onprogress = (e) => {
+    if (e.lengthComputable && e.total > 0) onProgress(e.loaded / e.total);
+  };
+}
+
+export function readFileAsDataUrl(file: File, onProgress?: (ratio: number) => void): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
+    watchReadProgress(reader, onProgress);
     reader.onload = () => {
       if (typeof reader.result === "string") resolve(reader.result);
       else reject(new Error(`无法以 Data URL 方式读取文件“${file.name}”`));
@@ -72,11 +96,13 @@ export function readFileAsDataUrl(file: File): Promise<string> {
   });
 }
 
-export function readFileAsBase64(file: File): Promise<string> {
+export function readFileAsBase64(file: File, onProgress?: (ratio: number) => void): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
+    watchReadProgress(reader, onProgress);
     reader.onload = () => {
       if (reader.result instanceof ArrayBuffer) {
+        onProgress?.(1);
         resolve(arrayBufferToBase64(reader.result));
       } else {
         reject(new Error(`无法以二进制方式读取文件“${file.name}”`));

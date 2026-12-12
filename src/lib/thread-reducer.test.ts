@@ -725,4 +725,155 @@ describe("thread-reducer", () => {
       "Low disk space",
     ]);
   });
+
+  it("preserves in-flight reasoning and tool items on reconnect and clears stale streaming entries", () => {
+    let state = hydrateThread(createInitialThreadState(1), 1, {
+      thread: makeThread({
+        id: "thr-reconnect-stream",
+        turns: [
+          {
+            id: "turn-1",
+            clientTurnId: null,
+            rootTurnId: null,
+            itemsView: "full",
+            status: "inProgress",
+            error: null,
+            startedAt: null,
+            completedAt: null,
+            durationMs: null,
+            items: [
+              {
+                type: "userMessage",
+                id: "u1",
+                clientId: null,
+                content: [{ type: "text", text: "Fix bug", text_elements: [] }],
+              },
+            ],
+          },
+        ],
+      }),
+    });
+
+    state = applyServerNotification(state, "item/started", {
+      threadId: "thr-reconnect-stream",
+      turnId: "turn-1",
+      item: { type: "reasoning", id: "r-live", summary: [], content: [] },
+    }, 1000);
+    state = applyServerNotification(state, "item/reasoning/summaryTextDelta", {
+      threadId: "thr-reconnect-stream",
+      itemId: "r-live",
+      summaryIndex: 0,
+      delta: "Checking root cause",
+    }, 1100);
+    state = applyServerNotification(state, "item/started", {
+      threadId: "thr-reconnect-stream",
+      turnId: "turn-1",
+      item: { type: "commandExecution", id: "cmd-done", command: "npm test", status: "inProgress" },
+    }, 1200);
+
+    state = reconcileHydratedThread(
+      state,
+      makeThread({
+        id: "thr-reconnect-stream",
+        turns: [
+          {
+            id: "turn-1",
+            clientTurnId: null,
+            rootTurnId: null,
+            itemsView: "full",
+            status: "inProgress",
+            error: null,
+            startedAt: null,
+            completedAt: null,
+            durationMs: null,
+            items: [
+              {
+                type: "userMessage",
+                id: "u1",
+                clientId: null,
+                content: [{ type: "text", text: "Fix bug", text_elements: [] }],
+              },
+              {
+                type: "commandExecution",
+                id: "cmd-done",
+                pluginId: null,
+                scriptPath: null,
+                command: "npm test",
+                cwd: "/workspace",
+                processId: null,
+                source: "agent",
+                status: "completed",
+                commandActions: [],
+                aggregatedOutput: "ok",
+                exitCode: 0,
+                durationMs: 100,
+              },
+            ],
+          },
+        ],
+      }),
+    );
+
+    expect(state.turnActive).toBe(true);
+    expect(state.items.map((item) => item.id)).toEqual(["u1", "cmd-done", "r-live"]);
+    expect(state.streamingReasoning["r-live"]?.summary).toEqual(["Checking root cause"]);
+    expect(state.streamingCommandOutput["cmd-done"]).toBeUndefined();
+  });
+
+  it("replaces retrying error notices with details, auto-clears on recovery, and stops spinners on fatal error", () => {
+    let state = hydrateThread(createInitialThreadState(1), 1, {
+      thread: makeThread({ id: "thr-retry" }),
+    });
+    state = applyServerNotification(state, "turn/started", {
+      threadId: "thr-retry",
+      turn: { id: "turn-1", status: "inProgress" },
+    }, 1000);
+    state = applyServerNotification(state, "item/started", {
+      threadId: "thr-retry",
+      turnId: "turn-1",
+      item: { type: "reasoning", id: "r1", summary: [], content: [] },
+    }, 1050);
+
+    state = applyServerNotification(state, "error", {
+      threadId: "thr-retry",
+      willRetry: true,
+      error: {
+        message: "Reconnecting... 1/5",
+        additionalDetails: "idle timeout waiting for websocket",
+      },
+    }, 2000);
+    state = applyServerNotification(state, "error", {
+      threadId: "thr-retry",
+      willRetry: true,
+      error: {
+        message: "Reconnecting... 2/5",
+        additionalDetails: "idle timeout waiting for websocket",
+      },
+    }, 3000);
+
+    expect(state.turnActive).toBe(true);
+    expect(state.notices).toHaveLength(1);
+    expect(state.notices[0].severity).toBe("warning");
+    expect(state.notices[0].message).toContain("Reconnecting... 2/5");
+    expect(state.notices[0].message).toContain("idle timeout waiting for websocket");
+
+    state = applyServerNotification(state, "item/reasoning/summaryTextDelta", {
+      threadId: "thr-retry",
+      itemId: "r1",
+      summaryIndex: 0,
+      delta: "Recovered stream",
+    }, 4000);
+    expect(state.notices).toHaveLength(0);
+
+    state = applyServerNotification(state, "error", {
+      threadId: "thr-retry",
+      willRetry: false,
+      error: { message: "Stream aborted permanently" },
+    }, 5000);
+    expect(state.turnActive).toBe(false);
+    expect(state.activeTurnId).toBeNull();
+    expect(state.streamingReasoning).toEqual({});
+    expect(state.notices).toHaveLength(1);
+    expect(state.notices[0].severity).toBe("error");
+  });
 });

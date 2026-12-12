@@ -201,4 +201,62 @@ describe("SttService", () => {
       await gateway.stop();
     }
   });
+
+  it("uses configured transcription API backend and normalizes CJK spacing", async () => {
+    const fetchFn = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        choices: [{ message: { content: "语 音 录 入 ， 很 准 确 ！" } }],
+      }),
+    });
+    const service = new SttService({
+      whichFn: () => null,
+      fetchFn: fetchFn as unknown as typeof fetch,
+      env: {
+        CODEX_STT_API_URL: "http://127.0.0.1:3425/v1/chat/completions",
+        CODEX_STT_API_MODEL: "vertex-ai/gemini-3.5-transcribe",
+      },
+    });
+
+    expect(service.getStatus()).toMatchObject({
+      available: true,
+      backend: "api",
+      model: "vertex-ai/gemini-3.5-transcribe",
+    });
+
+    const result = await service.transcribe(Buffer.from("fake-webm"), {
+      contentType: "audio/webm;codecs=opus",
+      language: "zh-CN",
+    });
+    expect(result.text).toBe("语音录入，很准确！");
+    expect(result.backend).toBe("api");
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+
+  it("falls back to local whisper when API transcription fails", async () => {
+    const fetchFn = vi.fn().mockRejectedValue(new Error("connect ECONNREFUSED"));
+    const runFileFn = vi.fn(async (_cmd: string, args: string[]) => {
+      const outIdx = args.indexOf("--output_dir");
+      await writeFile(join(args[outIdx + 1], "audio.txt"), "降 级 到 本 地 识 别", "utf8");
+      return { stdout: "", stderr: "" };
+    });
+    const service = new SttService({
+      whichFn: (bin: string) => (bin === "whisper" ? "/usr/local/bin/whisper" : null),
+      runFileFn,
+      fetchFn: fetchFn as unknown as typeof fetch,
+      env: {
+        CODEX_STT_API_URL: "http://127.0.0.1:3425/v1/chat/completions",
+        CODEX_STT_MODEL: "base",
+      },
+    });
+
+    const result = await service.transcribe(Buffer.from("fake-webm"), {
+      contentType: "audio/webm",
+      language: "zh-CN",
+    });
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect(runFileFn).toHaveBeenCalledTimes(1);
+    expect(result.text).toBe("降级到本地识别");
+    expect(result.backend).toBe("whisper");
+  });
 });

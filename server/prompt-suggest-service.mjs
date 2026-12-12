@@ -1,0 +1,425 @@
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+const SECRET_PATTERNS = [
+  /\bsk-(?:proj-|live-|test-|ant-)?[A-Za-z0-9_-]{16,}\b/,
+  /\btvly-(?:dev-|prod-)?[A-Za-z0-9_-]{12,}\b/,
+  /\bgh[pousr]_[A-Za-z0-9]{20,}\b/,
+  /\bgithub_pat_[A-Za-z0-9_]{20,}\b/,
+  /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/,
+  /\bAIza[A-Za-z0-9_-]{20,}\b/,
+  /\bAKIA[0-9A-Z]{16}\b/,
+  /\bBearer\s+[A-Za-z0-9._-]{16,}/i,
+  /(?:api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|password|passwd|secret)\s*(?:[:=]|为)\s*["']?[^\s"']{8,}/i,
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/,
+];
+
+const SYNTHETIC_RUN_RE = /^Run\s+[a-f0-9]{6,}\s+on\s+thread\b/i;
+const MIN_PROMPT_LENGTH = 4;
+const MAX_PROMPT_LENGTH = 240;
+const MAX_HISTORY_BYTES = 2 * 1024 * 1024;
+const DEFAULT_AI_COMPLETE_MODEL = "vertex-ai/gemini-3.1-flash-lite";
+const DEFAULT_AI_TIMEOUT_MS = 4500;
+const MAX_AI_CACHE_ENTRIES = 200;
+
+function isProcessAlive(pid) {
+  if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function detectMagpieCompletionEndpoint(env = process.env, homeDir = homedir()) {
+  const explicitUrl = env.CODEX_AUTOCOMPLETE_API_URL?.trim();
+  if (explicitUrl) {
+    return {
+      available: true,
+      backend: "api",
+      apiUrl: explicitUrl,
+      apiKey: env.CODEX_AUTOCOMPLETE_API_KEY?.trim() || "api-key",
+      model: env.CODEX_AUTOCOMPLETE_MODEL?.trim() || DEFAULT_AI_COMPLETE_MODEL,
+    };
+  }
+  const gatewayPath = join(homeDir, ".config", "magpie", "gateway.json");
+  if (!existsSync(gatewayPath)) return null;
+  try {
+    const raw = JSON.parse(readFileSync(gatewayPath, "utf8"));
+    const addr = typeof raw?.addr === "string" ? raw.addr.trim() : "";
+    const pid = typeof raw?.pid === "number" ? raw.pid : 0;
+    if (!addr || !isProcessAlive(pid)) return null;
+    return {
+      available: true,
+      backend: "magpie",
+      apiUrl: `http://${addr}/v1/chat/completions`,
+      apiKey: "magpie",
+      model: env.CODEX_AUTOCOMPLETE_MODEL?.trim() || DEFAULT_AI_COMPLETE_MODEL,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function sanitizeAiCompletionSuffix(prefix, rawOutput) {
+  if (typeof rawOutput !== "string" || !rawOutput.trim()) return "";
+  let cleaned = rawOutput
+    .replace(/^```[\w-]*\s*/g, "")
+    .replace(/```$/g, "")
+    .split(/\r?\n/)[0]
+    .trim()
+    .replace(/^["'“”‘’`]+|["'“”‘’`]+$/g, "")
+    .replace(/^(?:续写|补全|输出|建议)\s*[:：]\s*/i, "");
+
+  if (!cleaned) return "";
+  const trimmedPrefix = String(prefix || "").trim();
+  if (trimmedPrefix && cleaned.toLowerCase().startsWith(trimmedPrefix.toLowerCase())) {
+    cleaned = cleaned.slice(trimmedPrefix.length);
+  } else if (trimmedPrefix) {
+    // Strip partial tail overlap (e.g. prefix ends with "分析一下", output starts with "一下这个")
+    const maxOverlap = Math.min(trimmedPrefix.length, cleaned.length, 16);
+    for (let len = maxOverlap; len >= 2; len -= 1) {
+      const tail = trimmedPrefix.slice(-len).toLowerCase();
+      if (cleaned.slice(0, len).toLowerCase() === tail) {
+        cleaned = cleaned.slice(len);
+        break;
+      }
+    }
+  }
+
+  if (!cleaned.trim()) return "";
+  if (containsSensitiveSecret(`${prefix}${cleaned}`)) return "";
+  if (cleaned.length > 90) {
+    cleaned = cleaned.slice(0, 90);
+  }
+  return cleaned;
+}
+
+export function containsSensitiveSecret(text) {
+  if (typeof text !== "string" || !text) return false;
+  return SECRET_PATTERNS.some((pattern) => pattern.test(text));
+}
+
+export function normalizePromptCandidate(raw) {
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  const lines = trimmed
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines.length === 0 || lines.length > 2) return "";
+  return lines.join(" ").replace(/\s+/g, " ").trim();
+}
+
+export function isEligiblePromptCandidate(raw) {
+  const text = normalizePromptCandidate(raw);
+  if (text.length < MIN_PROMPT_LENGTH || text.length > MAX_PROMPT_LENGTH) return false;
+  if (text.startsWith("/") || text.startsWith("!")) return false;
+  if (SYNTHETIC_RUN_RE.test(text)) return false;
+  if (/^[\[{]/.test(text) && /[\]}]$/.test(text)) return false;
+  if (containsSensitiveSecret(text)) return false;
+  return true;
+}
+
+function resolveDefaultHistoryPath() {
+  const codexHome = process.env.CODEX_HOME;
+  const candidates = [
+    codexHome ? join(codexHome, "history.jsonl") : null,
+    join(homedir(), ".local", "share", "codex", "history.jsonl"),
+    join(homedir(), ".codex", "history.jsonl"),
+  ].filter(Boolean);
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) return candidate;
+  }
+  return candidates[0];
+}
+
+function computeFrecencyScore({ count, lastUsedAt, cwdMatch, nowMs }) {
+  const safeCount = Math.max(1, Number(count) || 1);
+  const freqScore = Math.log2(safeCount + 1) * 18;
+  const ageHours = Math.max(0, (nowMs - (lastUsedAt || 0)) / (1000 * 60 * 60));
+  const recencyScore = 40 / (1 + ageHours / 24);
+  const cwdBoost = cwdMatch ? 35 : 0;
+  return Number((freqScore + recencyScore + cwdBoost).toFixed(2));
+}
+
+export class PromptSuggestService {
+  constructor({
+    store = null,
+    historyPath = null,
+    env = process.env,
+    homeDir = homedir(),
+    fetchImpl = globalThis.fetch,
+    aiTimeoutMs = DEFAULT_AI_TIMEOUT_MS,
+  } = {}) {
+    this.store = store;
+    this.historyPath = historyPath || resolveDefaultHistoryPath();
+    this.env = env;
+    this.homeDir = homeDir;
+    this.fetchImpl = fetchImpl;
+    this.aiTimeoutMs = aiTimeoutMs;
+    this.aiCache = new Map();
+    this.historyCache = {
+      path: null,
+      mtimeMs: -1,
+      size: -1,
+      entries: [],
+    };
+  }
+
+  readHistoryEntries() {
+    const targetPath = this.historyPath;
+    if (!targetPath || !existsSync(targetPath)) return [];
+    let stat;
+    try {
+      stat = statSync(targetPath);
+    } catch {
+      return [];
+    }
+    if (
+      this.historyCache.path === targetPath &&
+      this.historyCache.mtimeMs === stat.mtimeMs &&
+      this.historyCache.size === stat.size
+    ) {
+      return this.historyCache.entries;
+    }
+    let rawContent = "";
+    try {
+      if (stat.size > MAX_HISTORY_BYTES) {
+        const buf = readFileSync(targetPath);
+        rawContent = buf.subarray(buf.length - MAX_HISTORY_BYTES).toString("utf8");
+      } else {
+        rawContent = readFileSync(targetPath, "utf8");
+      }
+    } catch {
+      return [];
+    }
+
+    const entries = [];
+    for (const line of rawContent.split("\n")) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      try {
+        const parsed = JSON.parse(trimmed);
+        const text = normalizePromptCandidate(parsed?.text);
+        if (!isEligiblePromptCandidate(text)) continue;
+        const tsRaw = Number(parsed?.ts);
+        const lastUsedAt = Number.isFinite(tsRaw)
+          ? tsRaw > 1e12
+            ? tsRaw
+            : tsRaw * 1000
+          : 0;
+        entries.push({
+          text,
+          lastUsedAt,
+          cwd: typeof parsed?.cwd === "string" && parsed.cwd ? parsed.cwd : null,
+          source: "history",
+        });
+      } catch {
+        // Skip malformed jsonl line
+      }
+    }
+
+    this.historyCache = {
+      path: targetPath,
+      mtimeMs: stat.mtimeMs,
+      size: stat.size,
+      entries,
+    };
+    return entries;
+  }
+
+  readEpisodeEntries(cwd = null) {
+    if (!this.store || typeof this.store.searchEpisodes !== "function") return [];
+    const results = [];
+    const seenIds = new Set();
+    const collect = (episodes) => {
+      for (const episode of episodes || []) {
+        if (!episode?.episodeId || seenIds.has(episode.episodeId)) continue;
+        seenIds.add(episode.episodeId);
+        const text = normalizePromptCandidate(episode.intentSummary);
+        if (!isEligiblePromptCandidate(text)) continue;
+        results.push({
+          text,
+          lastUsedAt: Number(episode.createdAt) || 0,
+          cwd: episode.cwd || null,
+          source: "episode",
+        });
+      }
+    };
+    try {
+      if (cwd) {
+        collect(this.store.searchEpisodes({ cwd, limit: 80 }));
+      }
+      collect(this.store.searchEpisodes({ limit: 150 }));
+    } catch {
+      // Ignore store read error
+    }
+    return results;
+  }
+
+  getSuggestions({ cwd = null, prefix = "", limit = 120 } = {}) {
+    const startedAt = Date.now();
+    const clampedLimit = Math.max(1, Math.min(Number(limit) || 120, 300));
+    const normalizedPrefix = typeof prefix === "string" ? prefix : "";
+    const prefixLower = normalizedPrefix.toLowerCase();
+
+    const aggregated = new Map();
+    const ingest = (item) => {
+      const key = item.text.toLowerCase();
+      const existing = aggregated.get(key);
+      if (!existing) {
+        aggregated.set(key, {
+          text: item.text,
+          count: 1,
+          lastUsedAt: item.lastUsedAt || 0,
+          cwds: new Set(item.cwd ? [item.cwd] : []),
+          source: item.source,
+        });
+        return;
+      }
+      existing.count += 1;
+      if ((item.lastUsedAt || 0) >= existing.lastUsedAt) {
+        existing.lastUsedAt = item.lastUsedAt || existing.lastUsedAt;
+        existing.text = item.text;
+      }
+      if (item.cwd) {
+        existing.cwds.add(item.cwd);
+      }
+    };
+
+    for (const item of this.readHistoryEntries()) ingest(item);
+    for (const item of this.readEpisodeEntries(cwd)) ingest(item);
+
+    const nowMs = Date.now();
+    const ranked = [];
+    for (const record of aggregated.values()) {
+      let suffix = null;
+      if (normalizedPrefix) {
+        if (record.text.length <= normalizedPrefix.length) continue;
+        if (!record.text.toLowerCase().startsWith(prefixLower)) continue;
+        suffix = record.text.slice(normalizedPrefix.length);
+        if (!suffix) continue;
+      }
+      const cwdMatch = Boolean(cwd && record.cwds.has(cwd));
+      const score = computeFrecencyScore({
+        count: record.count,
+        lastUsedAt: record.lastUsedAt,
+        cwdMatch,
+        nowMs,
+      });
+      ranked.push({
+        text: record.text,
+        ...(suffix !== null ? { suffix } : {}),
+        count: record.count,
+        lastUsedAt: record.lastUsedAt,
+        cwd: cwdMatch ? cwd : Array.from(record.cwds)[0] || null,
+        source: record.source,
+        score,
+      });
+    }
+
+    ranked.sort((left, right) => right.score - left.score || right.lastUsedAt - left.lastUsedAt);
+
+    return {
+      entries: ranked.slice(0, clampedLimit),
+      totalCandidates: ranked.length,
+      cwd: cwd || null,
+      latencyMs: Date.now() - startedAt,
+    };
+  }
+
+  async completePrompt({ prefix = "", cwd = null, contextSummary = "" } = {}) {
+    const startedAt = Date.now();
+    const rawPrefix = typeof prefix === "string" ? prefix : "";
+    const trimmed = rawPrefix.trim();
+    if (trimmed.length < 2 || rawPrefix.length > 240) {
+      return { suffix: "", backend: null, cached: false, latencyMs: 0 };
+    }
+    if (trimmed.startsWith("/") || trimmed.startsWith("!") || containsSensitiveSecret(rawPrefix)) {
+      return { suffix: "", backend: null, cached: false, latencyMs: 0 };
+    }
+
+    const endpoint = detectMagpieCompletionEndpoint(this.env, this.homeDir);
+    if (!endpoint || typeof this.fetchImpl !== "function") {
+      return { suffix: "", backend: null, cached: false, latencyMs: Date.now() - startedAt };
+    }
+
+    const cacheKey = `${cwd || ""}::${rawPrefix.toLowerCase()}::${String(contextSummary || "").slice(0, 80)}`;
+    if (this.aiCache.has(cacheKey)) {
+      const cachedSuffix = this.aiCache.get(cacheKey);
+      return {
+        suffix: cachedSuffix,
+        backend: endpoint.backend,
+        model: endpoint.model,
+        cached: true,
+        latencyMs: Date.now() - startedAt,
+      };
+    }
+
+    const userPromptLines = [];
+    if (cwd) userPromptLines.push(`工作目录: ${cwd}`);
+    if (contextSummary) userPromptLines.push(`最近上下文: ${String(contextSummary).slice(0, 180)}`);
+    userPromptLines.push(`用户输入前缀: ${rawPrefix}`);
+    userPromptLines.push("请直接输出紧接在前缀后面的自然续写:");
+
+    try {
+      const res = await this.fetchImpl(endpoint.apiUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${endpoint.apiKey}`,
+        },
+        body: JSON.stringify({
+          model: endpoint.model,
+          max_tokens: 80,
+          temperature: 0.2,
+          messages: [
+            {
+              role: "system",
+              content:
+                "你是 AI 编程助手输入框的幽灵文字续写引擎。根据用户输入前缀和上下文，只输出紧接在前缀后面的简短单行续写（8-28字）。严禁重复用户输入前缀，严禁加引号、标签或解释。",
+            },
+            {
+              role: "user",
+              content: userPromptLines.join("\n"),
+            },
+          ],
+        }),
+        signal: AbortSignal.timeout(this.aiTimeoutMs),
+      });
+
+      if (!res.ok) {
+        return { suffix: "", backend: endpoint.backend, model: endpoint.model, cached: false, latencyMs: Date.now() - startedAt };
+      }
+      const payload = await res.json();
+      const rawContent = payload?.choices?.[0]?.message?.content;
+      const contentText =
+        typeof rawContent === "string"
+          ? rawContent
+          : Array.isArray(rawContent)
+            ? rawContent.map((part) => (typeof part?.text === "string" ? part.text : "")).join("")
+            : "";
+      const suffix = sanitizeAiCompletionSuffix(rawPrefix, contentText);
+      if (suffix) {
+        if (this.aiCache.size >= MAX_AI_CACHE_ENTRIES) {
+          const oldestKey = this.aiCache.keys().next().value;
+          if (oldestKey !== undefined) this.aiCache.delete(oldestKey);
+        }
+        this.aiCache.set(cacheKey, suffix);
+      }
+      return {
+        suffix,
+        backend: endpoint.backend,
+        model: endpoint.model,
+        cached: false,
+        latencyMs: Date.now() - startedAt,
+      };
+    } catch {
+      return { suffix: "", backend: endpoint.backend, model: endpoint.model, cached: false, latencyMs: Date.now() - startedAt };
+    }
+  }
+}

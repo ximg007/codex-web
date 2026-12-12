@@ -354,4 +354,38 @@ describe("CodexGateway Control Plane (P6 Chaos & Multi-Tab Invariants)", () => {
       { method: "thread/read", params: { threadId: "t-modern", includeTurns: false } },
     ]);
   });
+
+  it("tracks runs initiated via /gw turn/start identically to /ws", async () => {
+    const { port, store } = await startHarness();
+    const gwWs = new WebSocket(`ws://127.0.0.1:${port}/gw`);
+    await new Promise<void>((resolve, reject) => {
+      gwWs.once("open", () => resolve());
+      gwWs.once("error", reject);
+    });
+
+    const rpcResult = await new Promise<{ id: number; result?: unknown }>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("gw turn/start timeout")), 3000);
+      gwWs.on("message", (raw) => {
+        const parsed = JSON.parse(raw.toString());
+        if (parsed.id === 77) {
+          clearTimeout(timer);
+          resolve(parsed);
+        }
+      });
+      gwWs.send(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 77,
+          method: "turn/start",
+          params: { threadId: "t-gw-run", input: [{ type: "text", text: "hi" }] },
+        }),
+      );
+    });
+    gwWs.close();
+    expect(rpcResult.id).toBe(77);
+
+    const activeRun = store.getActiveRunForThread("t-gw-run");
+    expect(activeRun).not.toBeNull();
+    expect(activeRun?.status).toBe("running");
+  });
 });

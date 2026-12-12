@@ -12,7 +12,12 @@ import { readFileSync, existsSync, statSync } from "node:fs";
 import { extname, join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { WebSocketServer } from "ws";
-import { isAllowedLoopbackOrigin, resolveSafeStaticPath } from "./server-security.mjs";
+import {
+  isAllowedLoopbackHost,
+  isAllowedLoopbackOrigin,
+  normalizeRequestPathname,
+  resolveSafeStaticPath,
+} from "./server-security.mjs";
 import { GatewayStore } from "./server/store.mjs";
 import { createEngineAdapter } from "./server/engine-factory.mjs";
 import { CodexGateway } from "./server/gateway.mjs";
@@ -68,16 +73,39 @@ const gateway = new CodexGateway({
 const distDir = join(__dirname, "dist");
 
 const server = createServer(async (req, res) => {
-  // Enforce loopback Origin check on mutating Gateway HTTP API calls
-  if (
-    (req.url?.startsWith("/api/gateway") || req.url?.startsWith("/mcp")) &&
-    req.method &&
-    !["GET", "HEAD", "OPTIONS"].includes(req.method.toUpperCase())
-  ) {
+  if (!isAllowedLoopbackHost(req.headers.host, ALLOWED_PORTS)) {
+    res.writeHead(403, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ error: "Forbidden host" }));
+    return;
+  }
+
+  const pathname = normalizeRequestPathname(req.url);
+  if (!pathname) {
+    res.writeHead(400, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ error: "Invalid request URL" }));
+    return;
+  }
+
+  // Enforce loopback Origin check on normalized mutating Gateway HTTP API & MCP calls
+  const isProtectedControlPath =
+    pathname === "/mcp" ||
+    pathname.startsWith("/mcp/") ||
+    pathname === "/api/gateway" ||
+    pathname.startsWith("/api/gateway/");
+  const methodUpper = (req.method || "GET").toUpperCase();
+  if (isProtectedControlPath && !["GET", "HEAD", "OPTIONS"].includes(methodUpper)) {
     if (!isAllowedLoopbackOrigin(req.headers.origin, ALLOWED_PORTS)) {
       res.writeHead(403, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ error: "Forbidden origin" }));
       return;
+    }
+    if (req.headers.origin && pathname === "/mcp" && methodUpper === "POST") {
+      const contentType = String(req.headers["content-type"] || "").toLowerCase();
+      if (!contentType.startsWith("application/json")) {
+        res.writeHead(415, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "MCP POST requires application/json Content-Type" }));
+        return;
+      }
     }
   }
 
@@ -101,7 +129,7 @@ const server = createServer(async (req, res) => {
     const headers = { "Content-Type": MIME[ext] || "application/octet-stream" };
     if (ext === ".html") {
       headers["Cache-Control"] = "no-cache, no-store, must-revalidate";
-    } else if (req.url?.startsWith("/assets/")) {
+    } else if (pathname.startsWith("/assets/")) {
       headers["Cache-Control"] = "public, max-age=31536000, immutable";
     }
     res.writeHead(200, headers);
@@ -129,12 +157,20 @@ const wsBridgeServer = new WebSocketServer({ noServer: true });
 const gwStreamServer = new WebSocketServer({ noServer: true });
 
 server.on("upgrade", (req, socket, head) => {
-  if (!isAllowedLoopbackOrigin(req.headers.origin, ALLOWED_PORTS)) {
+  if (
+    !isAllowedLoopbackHost(req.headers.host, ALLOWED_PORTS) ||
+    !isAllowedLoopbackOrigin(req.headers.origin, ALLOWED_PORTS)
+  ) {
     socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
     socket.destroy();
     return;
   }
-  const pathname = new URL(req.url || "/", "http://127.0.0.1").pathname;
+  const pathname = normalizeRequestPathname(req.url);
+  if (!pathname) {
+    socket.write("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
+    socket.destroy();
+    return;
+  }
   if (pathname === "/ws") {
     wsBridgeServer.handleUpgrade(req, socket, head, (ws) => {
       gateway.attachWsClient(ws);

@@ -1,6 +1,11 @@
 import { describe, it, expect } from "vitest";
 import { resolve } from "node:path";
-import { isAllowedLoopbackOrigin, resolveSafeStaticPath } from "../../server-security.mjs";
+import {
+  isAllowedLoopbackHost,
+  isAllowedLoopbackOrigin,
+  normalizeRequestPathname,
+  resolveSafeStaticPath,
+} from "../../server-security.mjs";
 
 describe("server-security (CSWSH & path traversal defense)", () => {
   it("allows same-port loopback origins and absent origin, blocks cross-origin pages", () => {
@@ -27,5 +32,22 @@ describe("server-security (CSWSH & path traversal defense)", () => {
     expect(resolveSafeStaticPath(distDir, "/../dist-evil/secret.txt")).toBeNull();
     expect(resolveSafeStaticPath(distDir, "/%2e%2e/secret")).toBeNull();
     expect(resolveSafeStaticPath(distDir, "/bad%00path")).toBeNull();
+  });
+
+  it("normalizes dot-segment paths so /./mcp and /foo/../api/gateway cannot bypass prefix guards", () => {
+    expect(normalizeRequestPathname("/./mcp")).toBe("/mcp");
+    expect(normalizeRequestPathname("/foo/../api/gateway/policy?x=1")).toBe("/api/gateway/policy");
+    expect(normalizeRequestPathname("/./api/gateway/checkpoints/abc/restore")).toBe(
+      "/api/gateway/checkpoints/abc/restore",
+    );
+  });
+
+  it("validates loopback Host headers against DNS rebinding", () => {
+    expect(isAllowedLoopbackHost("127.0.0.1:5180", [5180])).toBe(true);
+    expect(isAllowedLoopbackHost("localhost:5180", [5180])).toBe(true);
+    expect(isAllowedLoopbackHost("[::1]:5180", [5180])).toBe(true);
+    expect(isAllowedLoopbackHost("evil.example:5180", [5180])).toBe(false);
+    expect(isAllowedLoopbackHost("127.0.0.1:9999", [5180])).toBe(false);
+    expect(isAllowedLoopbackHost("evil.example", [5180])).toBe(false);
   });
 });

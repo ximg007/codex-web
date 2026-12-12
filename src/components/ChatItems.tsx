@@ -131,9 +131,11 @@ export const MessageItem = memo(function MessageItem({
   const [previewLoading, setPreviewLoading] = useState(false);
   const [checkpointPreview, setCheckpointPreview] = useState<CheckpointPreview | null>(null);
   const editTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const wasEditingRef = useRef(false);
 
   useEffect(() => {
     if (!isEditing) {
+      wasEditingRef.current = false;
       setEditError(null);
       setSubmittingMode(null);
       setRestoreFilesChecked(false);
@@ -141,6 +143,10 @@ export const MessageItem = memo(function MessageItem({
       setPreviewLoading(false);
       return;
     }
+    if (wasEditingRef.current) {
+      return;
+    }
+    wasEditingRef.current = true;
     setEditDraft(text);
     setKeptAttachments(editableAttachments ?? []);
     setEditError(null);

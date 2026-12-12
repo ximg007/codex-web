@@ -11,6 +11,7 @@ import {
 } from "./contract-spec.mjs";
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+const MAX_FRAME_BYTES = 1 << 20;
 const OPT_OUT_NOTIFICATIONS = [
   "rawResponseItem/completed",
   "rawResponse/completed",
@@ -401,7 +402,20 @@ export class CodexV2Adapter {
         reject(new Error(`Upstream RPC timed out: ${method}`));
       }, timeoutMs);
       this.pending.set(id, { resolve, reject, timeout });
-      this.ws.send(JSON.stringify(frame));
+      // The upstream daemon drops single WebSocket frames larger than ~16 MiB
+      // (close 1006), e.g. fs/writeFile with a big base64 attachment.
+      // Fragmented messages of the same total size are accepted, so split large payloads.
+      const data = Buffer.from(JSON.stringify(frame), "utf8");
+      if (data.length <= MAX_FRAME_BYTES) {
+        this.ws.send(data, { binary: false });
+      } else {
+        for (let i = 0; i < data.length; i += MAX_FRAME_BYTES) {
+          this.ws.send(data.subarray(i, i + MAX_FRAME_BYTES), {
+            binary: false,
+            fin: i + MAX_FRAME_BYTES >= data.length,
+          });
+        }
+      }
     });
   }
 

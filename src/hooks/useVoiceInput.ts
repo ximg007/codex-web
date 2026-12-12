@@ -47,13 +47,17 @@ const VOICE_MODE_STORAGE_KEY = "codex-voice-mode";
 
 const CJK_CHAR_CLASS = "[\\u3400-\\u9fff\\uf900-\\ufaff\\u3000-\\u303f\\uff00-\\uffef]";
 const CJK_GAP_RE = new RegExp(`(${CJK_CHAR_CLASS})\\s+(?=${CJK_CHAR_CLASS})`, "g");
+const CJK_PUNCT_BEFORE_SPACE_RE = /\s+([，。！？；：、）】》”’])/g;
+const CJK_PUNCT_AFTER_SPACE_RE = /([，。！？；：、（【《“‘])\s+/g;
 
 export function normalizeVoiceTranscript(raw: string): string {
   if (!raw) return "";
   return raw
     .replace(/\s+/g, " ")
     .trim()
-    .replace(CJK_GAP_RE, "$1");
+    .replace(CJK_GAP_RE, "$1")
+    .replace(CJK_PUNCT_BEFORE_SPACE_RE, "$1")
+    .replace(CJK_PUNCT_AFTER_SPACE_RE, "$1");
 }
 
 function readStoredVoiceMode(): VoiceEngineMode | null {
@@ -155,6 +159,7 @@ export function useVoiceInput({
   const chunksRef = useRef<Blob[]>([]);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const localAvailableRef = useRef(false);
+  const mountedRef = useRef(true);
   const interimTextRef = useRef("");
 
   const localAvailable = mediaRecorderSupported && localStt.available;
@@ -173,7 +178,12 @@ export function useVoiceInput({
           model: data.model ?? null,
           maxBytes: data.maxBytes,
         });
+        const savedMode = readStoredVoiceMode();
+        const isHighAccuracyApi =
+          data.available && (data.backend === "magpie" || data.backend === "api");
         if (!browserSupported && data.available) {
+          setMode("local");
+        } else if (!savedMode && isHighAccuracyApi) {
           setMode("local");
         } else if (!data.available && browserSupported) {
           setMode("browser");
@@ -208,13 +218,12 @@ export function useVoiceInput({
       try {
         activeRec.stop();
       } catch {
-        // ignore already-stopped recognition
-      }
-      const pendingInterim = normalizeVoiceTranscript(interimTextRef.current);
-      interimTextRef.current = "";
-      setInterimText("");
-      if (pendingInterim) {
-        onTranscriptRef.current(pendingInterim);
+        const pendingInterim = normalizeVoiceTranscript(interimTextRef.current);
+        interimTextRef.current = "";
+        setInterimText("");
+        if (pendingInterim) {
+          onTranscriptRef.current(pendingInterim);
+        }
       }
       setRecording(false);
       return;
@@ -235,7 +244,9 @@ export function useVoiceInput({
   }, [clearTimer, stopMediaTracks]);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       if (timerRef.current) clearInterval(timerRef.current);
       if (recognitionRef.current) {
         try {
@@ -245,12 +256,17 @@ export function useVoiceInput({
         }
         recognitionRef.current = null;
       }
-      if (recorderRef.current && recorderRef.current.state !== "inactive") {
-        try {
-          recorderRef.current.stop();
-        } catch {
-          // ignore
+      if (recorderRef.current) {
+        recorderRef.current.ondataavailable = null;
+        recorderRef.current.onstop = null;
+        if (recorderRef.current.state !== "inactive") {
+          try {
+            recorderRef.current.stop();
+          } catch {
+            // ignore
+          }
         }
+        recorderRef.current = null;
       }
       stopMediaTracks();
     };
@@ -359,6 +375,10 @@ export function useVoiceInput({
         clearTimer();
         stopMediaTracks();
         recorderRef.current = null;
+        if (!mountedRef.current) {
+          chunksRef.current = [];
+          return;
+        }
         setRecording(false);
 
         const audioBlob = new Blob(chunksRef.current, {
@@ -381,6 +401,7 @@ export function useVoiceInput({
             body: audioBlob,
           });
           const data = (await resp.json().catch(() => ({}))) as { text?: string; error?: string };
+          if (!mountedRef.current) return;
           if (!resp.ok) {
             throw new Error(data.error || `本地转写失败（HTTP ${resp.status}）`);
           }
@@ -391,23 +412,26 @@ export function useVoiceInput({
             setError("未识别出有效文字，请靠近麦克风重试");
           }
         } catch (err) {
-          setError(err instanceof Error ? err.message : String(err));
+          if (mountedRef.current) {
+            setError(err instanceof Error ? err.message : String(err));
+          }
         } finally {
-          setTranscribing(false);
+          if (mountedRef.current) {
+            setTranscribing(false);
+          }
         }
       };
 
       recorder.start(250);
       setRecording(true);
       setElapsedSec(0);
+      let elapsed = 0;
       timerRef.current = setInterval(() => {
-        setElapsedSec((prev) => {
-          const next = prev + 1;
-          if (next >= MAX_LOCAL_RECORDING_SECONDS) {
-            recorder.stop();
-          }
-          return next;
-        });
+        elapsed += 1;
+        setElapsedSec(elapsed);
+        if (elapsed >= MAX_LOCAL_RECORDING_SECONDS && recorder.state !== "inactive") {
+          recorder.stop();
+        }
       }, 1000);
     } catch (err) {
       stopMediaTracks();

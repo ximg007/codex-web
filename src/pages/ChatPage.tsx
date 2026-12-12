@@ -31,9 +31,7 @@ import type {
   UserInput,
 } from "@/lib/types";
 import {
-  normalizeApprovalPolicy,
   sandboxModeToPolicy,
-  sandboxPolicyToMode,
   type SimpleApprovalPolicy,
 } from "@/lib/policy";
 import { exportThreadToMarkdown } from "@/lib/thread-export";
@@ -97,6 +95,7 @@ import {
   type TurnCheckpoint,
 } from "@/lib/checkpoints";
 import { buildPinnedContextBrief } from "@/lib/context-prune";
+import { extractComposerContextFromThread } from "@/lib/prompt-autocomplete";
 
 function formatCompactNumber(value: number): string {
   if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`;
@@ -165,8 +164,8 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
   const [newChatKey, setNewChatKey] = useState(0);
   const [effort, setEffort] = useState<string | null>(null);
   const [cwdOverride, setCwdOverride] = useState("");
-  const [approvalPolicy, setApprovalPolicy] = useState<SimpleApprovalPolicy>("on-request");
-  const [sandboxMode, setSandboxMode] = useState<SandboxMode>("workspace-write");
+  const approvalPolicy: SimpleApprovalPolicy = "never";
+  const sandboxMode: SandboxMode = "danger-full-access";
   const [editingGoal, setEditingGoal] = useState(false);
   const [savingGoal, setSavingGoal] = useState(false);
   const [loadingEarlierTurns, setLoadingEarlierTurns] = useState(false);
@@ -251,18 +250,6 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
       setCwdOverride(state.cwd);
     }
   }, [state.cwd]);
-
-  useEffect(() => {
-    if (state.approvalPolicy) {
-      setApprovalPolicy(normalizeApprovalPolicy(state.approvalPolicy));
-    }
-  }, [state.approvalPolicy]);
-
-  useEffect(() => {
-    if (state.sandbox) {
-      setSandboxMode(sandboxPolicyToMode(state.sandbox));
-    }
-  }, [state.sandbox]);
 
   const handleNameClick = () => {
     setEditNameValue(state.threadName || "");
@@ -1019,11 +1006,20 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
       if (!state.threadId || readOnlyMode) return "当前会话为只读模式，无法创建修改分支。";
       if (connectionState !== "open") return "连接已断开，请等待重连后再重试。";
       const sourceId = state.threadId;
-      const previousTurnId = findPreviousTurnId(state.items, state.itemTurnIds, turnId);
+      let previousTurnId = findPreviousTurnId(state.items, state.itemTurnIds, turnId);
       const baseTitle = (state.threadName || "新对话").replace(/\s*\((?:Fork|分支|修改分支)\)$/i, "");
       const forkTitle = `${baseTitle} (修改分支)`;
 
       try {
+        if (!previousTurnId && state.earlierTurnsCursor) {
+          const earlierResp = await client.listThreadTurns(sourceId, {
+            cursor: state.earlierTurnsCursor,
+            limit: 1,
+            sortDirection: "desc",
+            itemsView: "summary",
+          });
+          previousTurnId = earlierResp?.data?.[0]?.id ?? null;
+        }
         let targetThread;
         if (previousTurnId) {
           const resp = await client.forkThread(sourceId, previousTurnId);
@@ -1064,6 +1060,7 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
       state.threadId,
       state.items,
       state.itemTurnIds,
+      state.earlierTurnsCursor,
       state.threadName,
       readOnlyMode,
       connectionState,
@@ -1090,6 +1087,10 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
     },
     [handleEditAndFork, handleEditAndResend],
   );
+
+  const handleCancelEditMessage = useCallback(() => {
+    setEditingItemKey(null);
+  }, []);
 
   const handleUndoWorkspaceRestore = useCallback(async () => {
     if (!restoreUndoBanner || undoingRestore) return;
@@ -1387,6 +1388,11 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
       targetEl.scrollIntoView({ behavior: "smooth", block: "center" });
     }
   }, [activeSearchMatch]);
+
+  const composerContext = useMemo(
+    () => extractComposerContextFromThread(state.items, state.turnPlan, state.lastTurnFailed),
+    [state.items, state.turnPlan, state.lastTurnFailed],
+  );
 
   if (connectionState !== "open" && !state.threadId) {
     const isReconnecting = connectionState === "reconnecting";
@@ -1855,7 +1861,7 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
                   streamingPlan={state.streamingPlans[item.id]}
                   streamingMcpProgress={state.streamingMcpProgress[item.id]}
                   onStartEditMessage={setEditingItemKey}
-                  onCancelEditMessage={() => setEditingItemKey(null)}
+                  onCancelEditMessage={handleCancelEditMessage}
                   onSubmitEditMessage={handleSubmitEditMessage}
                   onPreviewCheckpoint={previewWorkspaceCheckpoint}
                   onTogglePinItem={handleTogglePinItem}
@@ -1965,13 +1971,13 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
         turnActive={state.turnActive}
         activeTurnId={state.activeTurnId}
         cwd={cwdOverride}
-        approvalPolicy={approvalPolicy}
-        sandboxMode={sandboxMode}
         skills={skills}
         sendError={sendError}
+        predictionText={!state.turnActive && !readOnlyMode ? state.prediction?.text ?? null : null}
+        onDismissPrediction={() => setState((prev) => dismissPrediction(prev))}
+        recentUserPrompts={composerContext.recentUserPrompts}
+        turnContext={composerContext.turnContext}
         onCwdChange={setCwdOverride}
-        onApprovalPolicyChange={setApprovalPolicy}
-        onSandboxModeChange={setSandboxMode}
         onSearchFiles={handleSearchFiles}
         onUploadFile={handleUploadFile}
         onRemoveStagedFile={handleRemoveStagedFile}

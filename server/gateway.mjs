@@ -7,6 +7,7 @@ import { EpisodeExtractor, EvolutionDistiller } from "./evolution-engine.mjs";
 import { ChannelHub } from "./channel-hub.mjs";
 import { MAX_STT_AUDIO_BYTES, SttService } from "./stt-service.mjs";
 import { CheckpointService } from "./checkpoint-service.mjs";
+import { PromptSuggestService } from "./prompt-suggest-service.mjs";
 import { computeTelemetrySummary } from "./telemetry-service.mjs";
 
 function extractThreadId(params) {
@@ -46,11 +47,13 @@ export class CodexGateway {
     fetchImpl,
     sttService,
     checkpointService,
+    promptSuggestService,
   }) {
     this.engine = engine;
     this.store = store;
     this.sttService = sttService ?? new SttService();
     this.checkpointService = checkpointService ?? new CheckpointService({ store });
+    this.promptSuggestService = promptSuggestService ?? new PromptSuggestService({ store });
     this.threadCwds = new Map();
     this.policyEngine = new PolicyEngine({ store });
     this.channelHub = new ChannelHub({
@@ -681,6 +684,40 @@ export class CodexGateway {
     return this.engine.request(method, params);
   }
 
+  async executeTrackedClientRequest(method, params) {
+    let trackedRun = null;
+    let preTurnCkpt = null;
+    if (method === "turn/start") {
+      const threadId = extractThreadId(params);
+      if (threadId && params?.cwd) {
+        this.rememberThreadCwd(threadId, params.cwd);
+      }
+      if (threadId) {
+        preTurnCkpt = await this.capturePreTurnCheckpointSafe(threadId, params?.cwd);
+      }
+      if (threadId && !this.store.getActiveRunForThread(threadId)) {
+        trackedRun = this.store.createRun({ threadId, status: "running" });
+      }
+    }
+
+    const result = await this.forwardClientRequest(method, params);
+    if (result && typeof result === "object") {
+      const resThreadId = extractThreadId(result) || extractThreadId(params);
+      const resCwd = result.cwd || result.thread?.cwd || params?.cwd;
+      if (resThreadId && resCwd) {
+        this.rememberThreadCwd(resThreadId, resCwd);
+      }
+    }
+    const startedTurnId = extractTurnId(result);
+    if (preTurnCkpt && startedTurnId) {
+      this.store.bindCheckpointTurn(preTurnCkpt.checkpointId, startedTurnId);
+    }
+    if (trackedRun && startedTurnId) {
+      this.store.updateRun(trackedRun.runId, { turnId: startedTurnId });
+    }
+    return result;
+  }
+
   attachWsClient(ws) {
     const client = { id: `ws-${this.clientSeq++}`, ws };
     this.wsClients.add(client);
@@ -741,37 +778,7 @@ export class CodexGateway {
             }
           }
 
-          // Track interactive runs initiated through /ws
-          let trackedRun = null;
-          let preTurnCkpt = null;
-          if (method === "turn/start") {
-            const threadId = extractThreadId(params);
-            if (threadId && params?.cwd) {
-              this.rememberThreadCwd(threadId, params.cwd);
-            }
-            if (threadId) {
-              preTurnCkpt = await this.capturePreTurnCheckpointSafe(threadId, params?.cwd);
-            }
-            if (threadId && !this.store.getActiveRunForThread(threadId)) {
-              trackedRun = this.store.createRun({ threadId, status: "running" });
-            }
-          }
-
-          const result = await this.forwardClientRequest(method, params);
-          if (result && typeof result === "object") {
-            const resThreadId = extractThreadId(result) || extractThreadId(params);
-            const resCwd = result.cwd || result.thread?.cwd || params?.cwd;
-            if (resThreadId && resCwd) {
-              this.rememberThreadCwd(resThreadId, resCwd);
-            }
-          }
-          const startedTurnId = extractTurnId(result);
-          if (preTurnCkpt && startedTurnId) {
-            this.store.bindCheckpointTurn(preTurnCkpt.checkpointId, startedTurnId);
-          }
-          if (trackedRun) {
-            if (startedTurnId) this.store.updateRun(trackedRun.runId, { turnId: startedTurnId });
-          }
+          const result = await this.executeTrackedClientRequest(method, params);
           safeSend(ws, { jsonrpc: "2.0", id: clientId, result });
         } catch (err) {
           safeSend(ws, {
@@ -828,7 +835,7 @@ export class CodexGateway {
         try {
           const result = msg.method.startsWith("gateway/")
             ? await this.handleGatewayControlMethod(msg.method, msg.params)
-            : await this.forwardClientRequest(msg.method, msg.params);
+            : await this.executeTrackedClientRequest(msg.method, msg.params);
           safeSend(ws, { jsonrpc: "2.0", id: msg.id, result });
         } catch (err) {
           safeSend(ws, {
@@ -943,6 +950,23 @@ export class CodexGateway {
       }
       if (req.method === "GET" && pathname === "/api/gateway/stt") {
         sendJson(200, this.sttService.getStatus());
+        return true;
+      }
+      if (req.method === "GET" && pathname === "/api/gateway/prompt-suggestions") {
+        const cwd = parsed.searchParams.get("cwd") || null;
+        const prefix = parsed.searchParams.get("prefix") || "";
+        const limit = parseInt(parsed.searchParams.get("limit") || "120", 10) || 120;
+        sendJson(200, this.promptSuggestService.getSuggestions({ cwd, prefix, limit }));
+        return true;
+      }
+      if (req.method === "POST" && pathname === "/api/gateway/prompt-complete") {
+        const body = await this.readJsonBody(req);
+        const result = await this.promptSuggestService.completePrompt({
+          prefix: typeof body?.prefix === "string" ? body.prefix : "",
+          cwd: typeof body?.cwd === "string" ? body.cwd : null,
+          contextSummary: typeof body?.contextSummary === "string" ? body.contextSummary : "",
+        });
+        sendJson(200, result);
         return true;
       }
       if (req.method === "POST" && pathname === "/api/gateway/transcribe") {

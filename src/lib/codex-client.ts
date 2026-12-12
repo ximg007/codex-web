@@ -563,8 +563,29 @@ export class CodexClient {
     return this.request("fs/createDirectory", { path, recursive });
   }
 
-  async writeFile(path: string, dataBase64: string): Promise<unknown> {
-    return this.request("fs/writeFile", { path, dataBase64 });
+  async writeFile(
+    path: string,
+    dataBase64: string,
+    onSendProgress?: (ratio: number) => void,
+  ): Promise<unknown> {
+    const pending = this.request("fs/writeFile", { path, dataBase64 });
+    const ws = this.ws;
+    if (!onSendProgress || !ws) return pending;
+    // fs/writeFile 是单次请求、无服务端进度；用 bufferedAmount 近似“已发出”比例
+    const total = ws.bufferedAmount;
+    if (total <= 0) {
+      onSendProgress(1);
+      return pending;
+    }
+    const timer = setInterval(() => {
+      onSendProgress(Math.min(1, Math.max(0, 1 - ws.bufferedAmount / total)));
+      if (ws.bufferedAmount === 0) clearInterval(timer);
+    }, 100);
+    try {
+      return await pending;
+    } finally {
+      clearInterval(timer);
+    }
   }
 
   async removeFile(path: string, recursive = false): Promise<unknown> {

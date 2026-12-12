@@ -20,8 +20,6 @@ import {
   Slash,
   X,
   FolderOpen,
-  Shield,
-  Lock,
   Check,
   Loader2,
   Upload,
@@ -34,20 +32,19 @@ import {
 import { cn } from "@/lib/utils";
 import {
   formatFileSize,
+  formatUploadProgress,
   isImageFile,
+  PROGRESS_THRESHOLD_BYTES,
   readFileAsDataUrl,
   validateAttachmentFile,
   type StagedAttachment,
+  type UploadProgress,
 } from "@/lib/attachments";
-import {
-  APPROVAL_OPTIONS,
-  SANDBOX_OPTIONS,
-  type SimpleApprovalPolicy,
-} from "@/lib/policy";
-import { useVoiceInput } from "@/hooks/useVoiceInput";
+import { normalizeVoiceTranscript, useVoiceInput } from "@/hooks/useVoiceInput";
+import { usePromptAutocomplete } from "@/hooks/usePromptAutocomplete";
+import type { PromptTurnContext } from "@/lib/prompt-autocomplete";
 import type {
   FuzzyFileSearchResult,
-  SandboxMode,
   SkillMetadata,
   UserInput,
 } from "@/lib/types";
@@ -144,13 +141,12 @@ interface ChatComposerProps {
   activeTurnId: string | null;
   cwd: string;
   onCwdChange: (nextCwd: string) => void;
-  approvalPolicy: SimpleApprovalPolicy;
-  onApprovalPolicyChange: (next: SimpleApprovalPolicy) => void;
-  sandboxMode: SandboxMode;
-  onSandboxModeChange: (next: SandboxMode) => void;
   skills: SkillMetadata[];
   onSearchFiles: (query: string) => Promise<FuzzyFileSearchResult[]>;
-  onUploadFile?: (file: File) => Promise<{ path: string }>;
+  onUploadFile?: (
+    file: File,
+    onProgress?: (progress: UploadProgress) => void,
+  ) => Promise<{ path: string }>;
   onRemoveStagedFile?: (path: string) => Promise<void> | void;
   draftInsert?: ComposerDraftInsert | null;
   onConsumeDraftInsert?: (nonce: number) => void;
@@ -164,6 +160,10 @@ interface ChatComposerProps {
   onInterrupt: () => void;
   onSlashCommand: (command: SlashCommandId) => void;
   sendError?: string | null;
+  predictionText?: string | null;
+  onDismissPrediction?: () => void;
+  recentUserPrompts?: string[];
+  turnContext?: PromptTurnContext | null;
 }
 
 const DRAFT_STORAGE_PREFIX = "codex-web-draft:";
@@ -199,10 +199,6 @@ export function ChatComposer({
   activeTurnId,
   cwd,
   onCwdChange,
-  approvalPolicy,
-  onApprovalPolicyChange,
-  sandboxMode,
-  onSandboxModeChange,
   skills,
   onSearchFiles,
   onUploadFile,
@@ -219,10 +215,16 @@ export function ChatComposer({
   onInterrupt,
   onSlashCommand,
   sendError,
+  predictionText = null,
+  onDismissPrediction,
+  recentUserPrompts = [],
+  turnContext = null,
 }: ChatComposerProps) {
   const internalRef = useRef<HTMLTextAreaElement>(null);
   const textareaRef = externalInputRef ?? internalRef;
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const ghostMirrorRef = useRef<HTMLDivElement>(null);
+  const isComposingRef = useRef(false);
   const dragDepthRef = useRef(0);
   const lastDraftNonceRef = useRef(0);
   const lastExternalFilesNonceRef = useRef(0);
@@ -242,6 +244,7 @@ export function ChatComposer({
   const [searchingFiles, setSearchingFiles] = useState(false);
   const [editingCwd, setEditingCwd] = useState(false);
   const [cwdDraft, setCwdDraft] = useState(cwd);
+  const [isComposing, setIsComposing] = useState(false);
   const textRef = useRef(text);
   textRef.current = text;
   const cursorPosRef = useRef(cursorPos);
@@ -249,12 +252,24 @@ export function ChatComposer({
 
   const handleVoiceTranscript = useCallback(
     (chunk: string) => {
-      const cleanChunk = chunk.trim();
+      const cleanChunk = normalizeVoiceTranscript(chunk);
       if (!cleanChunk) return;
       const current = textRef.current;
       const pos = Math.max(0, Math.min(cursorPosRef.current, current.length));
-      const before = current.slice(0, pos);
-      const after = current.slice(pos);
+      const rawBefore = current.slice(0, pos);
+      const rawAfter = current.slice(pos);
+      const startsWithCjk = /^[\u3400-\u9fff\uf900-\ufaff\u3000-\u303f\uff00-\uffef]/.test(
+        cleanChunk,
+      );
+      const endsWithCjk = /[\u3400-\u9fff\uf900-\ufaff\u3000-\u303f\uff00-\uffef]$/.test(
+        cleanChunk,
+      );
+      const before = startsWithCjk
+        ? rawBefore.replace(/([\u3400-\u9fff\uf900-\ufaff\u3000-\u303f\uff00-\uffef])\s+$/, "$1")
+        : rawBefore;
+      const after = endsWithCjk
+        ? rawAfter.replace(/^\s+([\u3400-\u9fff\uf900-\ufaff\u3000-\u303f\uff00-\uffef])/, "$1")
+        : rawAfter;
       const needsLeadingSpace =
         before.length > 0 && /[A-Za-z0-9]$/.test(before) && /^[A-Za-z0-9]/.test(cleanChunk);
       const needsTrailingSpace =
@@ -262,6 +277,8 @@ export function ChatComposer({
       const inserted = `${needsLeadingSpace ? " " : ""}${cleanChunk}${needsTrailingSpace ? " " : ""}`;
       const nextValue = `${before}${inserted}${after}`;
       const nextCursor = before.length + inserted.length;
+      textRef.current = nextValue;
+      cursorPosRef.current = nextCursor;
       setText(nextValue);
       writeStoredDraft(lastThreadIdRef.current, nextValue);
       setCursorPos(nextCursor);
@@ -442,7 +459,11 @@ export function ChatComposer({
 
   const attachUploadedFiles = useCallback(
     async (files: File[]) => {
-      if (disabled || files.length === 0) return;
+      if (files.length === 0) return;
+      if (disabled) {
+        setUploadError("当前会话为只读快照，无法添加附件。请新建对话后再试。");
+        return;
+      }
       setUploadError(null);
 
       for (const file of files) {
@@ -453,10 +474,19 @@ export function ChatComposer({
         }
 
         const tempId = `att-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        const trackProgress = file.size >= PROGRESS_THRESHOLD_BYTES;
+        let lastProgressKey = "";
+        const reportProgress = (progress: UploadProgress) => {
+          const key = `${progress.phase}:${progress.ratio === null ? "-" : Math.round(progress.ratio * 100)}`;
+          if (key === lastProgressKey) return;
+          lastProgressKey = key;
+          setAttachments((prev) =>
+            prev.map((entry) => (entry.id === tempId ? { ...entry, progress } : entry)),
+          );
+        };
 
         if (isImageFile(file)) {
-          try {
-            const dataUrl = await readFileAsDataUrl(file);
+          if (trackProgress) {
             setAttachments((prev) => [
               ...prev,
               {
@@ -464,11 +494,34 @@ export function ChatComposer({
                 kind: "image",
                 label: file.name || "图片",
                 sizeBytes: file.size,
-                previewUrl: dataUrl,
-                input: { type: "image", url: dataUrl },
+                uploading: true,
+                progress: { phase: "reading", ratio: 0 },
+                input: { type: "image", url: "" },
               },
             ]);
+          }
+          try {
+            const dataUrl = await readFileAsDataUrl(
+              file,
+              trackProgress ? (ratio: number) => reportProgress({ phase: "reading", ratio }) : undefined,
+            );
+            if (removedIdsRef.current.delete(tempId)) continue;
+            const ready: ComposerAttachment = {
+              id: tempId,
+              kind: "image",
+              label: file.name || "图片",
+              sizeBytes: file.size,
+              previewUrl: dataUrl,
+              input: { type: "image", url: dataUrl },
+            };
+            setAttachments((prev) =>
+              trackProgress
+                ? prev.map((entry) => (entry.id === tempId ? ready : entry))
+                : [...prev, ready],
+            );
           } catch (err) {
+            removedIdsRef.current.delete(tempId);
+            if (trackProgress) setAttachments((prev) => prev.filter((entry) => entry.id !== tempId));
             setUploadError(err instanceof Error ? err.message : String(err));
           }
           continue;
@@ -487,12 +540,15 @@ export function ChatComposer({
             label: file.name,
             sizeBytes: file.size,
             uploading: true,
+            progress: trackProgress ? { phase: "reading", ratio: 0 } : undefined,
             input: { type: "mention", name: file.name, path: file.name },
           },
         ]);
 
         try {
-          const { path } = await onUploadFile(file);
+          const { path } = trackProgress
+            ? await onUploadFile(file, reportProgress)
+            : await onUploadFile(file);
           if (removedIdsRef.current.has(tempId)) {
             removedIdsRef.current.delete(tempId);
             if (onRemoveStagedFile) {
@@ -506,6 +562,7 @@ export function ChatComposer({
                 ? {
                     ...entry,
                     uploading: false,
+                    progress: undefined,
                     stagedPath: path,
                     input: { type: "mention", name: file.name, path },
                   }
@@ -637,6 +694,77 @@ export function ChatComposer({
   }, [turnActive, attachments.length, onRunShellCommand, text]);
   const isShellMode = !turnActive && attachments.length === 0 && Boolean(onRunShellCommand) && text.trimStart().startsWith("!");
 
+  const hasActiveTriggerPopover = Boolean(trigger && (activePopoverItems.length > 0 || searchingFiles));
+  const autocomplete = usePromptAutocomplete({
+    text,
+    cursorPos,
+    cwd,
+    turnActive,
+    isComposing,
+    hasActiveTrigger: hasActiveTriggerPopover || Boolean(trigger),
+    isShellMode,
+    predictionText,
+    turnContext,
+    recentUserPrompts,
+  });
+
+  const applyComposerText = useCallback(
+    (nextValue: string, nextCursor: number) => {
+      textRef.current = nextValue;
+      cursorPosRef.current = nextCursor;
+      updateText(nextValue);
+      setCursorPos(nextCursor);
+      requestAnimationFrame(() => {
+        const el = textareaRef.current;
+        if (!el) return;
+        el.focus();
+        el.setSelectionRange(nextCursor, nextCursor);
+        el.style.height = "auto";
+        el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+        if (ghostMirrorRef.current) {
+          ghostMirrorRef.current.scrollTop = el.scrollTop;
+        }
+      });
+    },
+    [textareaRef, updateText],
+  );
+
+  // Ensure textarea height accommodates wrapped ghost suffix so multi-line ghost text is never clipped
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    const raf = requestAnimationFrame(() => {
+      el.style.height = "auto";
+      const ghostHeight = ghostMirrorRef.current?.scrollHeight ?? 0;
+      const targetHeight = Math.min(Math.max(el.scrollHeight, ghostHeight, 24), 160);
+      el.style.height = `${targetHeight}px`;
+      if (ghostMirrorRef.current) {
+        ghostMirrorRef.current.scrollTop = el.scrollTop;
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [text, autocomplete.activeCandidate?.suffix, isComposing, textareaRef]);
+
+  const applyAutocompleteFull = useCallback(() => {
+    const accepted = autocomplete.acceptFull();
+    if (!accepted) return false;
+    applyComposerText(accepted.nextText, accepted.nextCursor);
+    if (accepted.source === "prediction") {
+      onDismissPrediction?.();
+    }
+    return true;
+  }, [autocomplete, applyComposerText, onDismissPrediction]);
+
+  const applyAutocompleteChunk = useCallback(() => {
+    const accepted = autocomplete.acceptChunk();
+    if (!accepted) return false;
+    applyComposerText(accepted.nextText, accepted.nextCursor);
+    if (accepted.completedAll && accepted.source === "prediction") {
+      onDismissPrediction?.();
+    }
+    return true;
+  }, [autocomplete, applyComposerText, onDismissPrediction]);
+
   const buildSubmission = useCallback(() => {
     const trimmed = text.trim();
     const parts: UserInput[] = [
@@ -661,9 +789,10 @@ export function ChatComposer({
     if (disabled || hasPendingUploads || !onQueue) return;
     const { trimmed, parts, displayText } = buildSubmission();
     if (!trimmed && attachments.length === 0) return;
+    if (trimmed) autocomplete.notifySent(trimmed);
     clearComposer();
     onQueue(parts, displayText);
-  }, [disabled, hasPendingUploads, onQueue, buildSubmission, attachments.length, clearComposer]);
+  }, [disabled, hasPendingUploads, onQueue, buildSubmission, attachments.length, autocomplete, clearComposer]);
 
   const handleSubmit = useCallback(async () => {
     if (disabled || hasPendingUploads) return;
@@ -688,6 +817,7 @@ export function ChatComposer({
     const submittedText = text;
     const submittedAttachments = attachments;
     const submittedThreadId = lastThreadIdRef.current;
+    if (trimmed) autocomplete.notifySent(trimmed);
     clearComposer();
     const restoreSubmitted = () => {
       if (lastThreadIdRef.current === submittedThreadId) {
@@ -721,9 +851,14 @@ export function ChatComposer({
     shellCommand,
     clearComposer,
     onSend,
+    autocomplete,
   ]);
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.nativeEvent.isComposing || isComposingRef.current || e.keyCode === 229) {
+      return;
+    }
+
     if (trigger && activePopoverItems.length > 0) {
       if (e.key === "ArrowDown") {
         e.preventDefault();
@@ -751,13 +886,68 @@ export function ChatComposer({
       }
     }
 
+    if (autocomplete.activeCandidate && !disabled) {
+      if (e.key === "Tab" && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        applyAutocompleteFull();
+        return;
+      }
+      if (
+        e.key === "ArrowRight" &&
+        !e.shiftKey &&
+        (e.altKey || e.metaKey || e.ctrlKey) &&
+        cursorPos === text.length
+      ) {
+        e.preventDefault();
+        applyAutocompleteChunk();
+        return;
+      }
+      if (
+        e.key === "ArrowRight" &&
+        !e.shiftKey &&
+        !e.altKey &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        text.length === 0
+      ) {
+        e.preventDefault();
+        applyAutocompleteFull();
+        return;
+      }
+      if (e.altKey && (e.key === "]" || e.code === "BracketRight") && autocomplete.candidateCount > 1) {
+        e.preventDefault();
+        autocomplete.cycleNext();
+        return;
+      }
+      if (e.altKey && (e.key === "[" || e.code === "BracketLeft") && autocomplete.candidateCount > 1) {
+        e.preventDefault();
+        autocomplete.cyclePrev();
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        autocomplete.dismiss();
+        return;
+      }
+    }
+
+    if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "z") {
+      const reverted = autocomplete.undoLastAccept(text);
+      if (reverted) {
+        e.preventDefault();
+        applyComposerText(reverted.nextText, reverted.nextCursor);
+        return;
+      }
+    }
+
     if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && turnActive && onQueue) {
       e.preventDefault();
       handleQueue();
       return;
     }
 
-    if (e.altKey && e.key.toLowerCase() === "v") {
+    if (e.altKey && (e.code === "KeyV" || e.key.toLowerCase() === "v")) {
       e.preventDefault();
       voice.toggle();
       return;
@@ -936,40 +1126,6 @@ export function ChatComposer({
             )}
           </div>
 
-          <label className="flex items-center gap-1 rounded border border-border-subtle bg-bg-surface px-2 py-0.5 text-text-secondary">
-            <Shield className="h-3 w-3 shrink-0 text-accent" />
-            <select
-              aria-label="审批策略"
-              value={approvalPolicy}
-              onChange={(e) => onApprovalPolicyChange(e.target.value as SimpleApprovalPolicy)}
-              disabled={turnActive}
-              className="bg-transparent text-[11px] text-text-secondary focus:outline-none disabled:opacity-60"
-            >
-              {APPROVAL_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value} className="bg-bg-surface text-text-primary">
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          </label>
-
-          <label className="flex items-center gap-1 rounded border border-border-subtle bg-bg-surface px-2 py-0.5 text-text-secondary">
-            <Lock className="h-3 w-3 shrink-0 text-info" />
-            <select
-              aria-label="沙箱模式"
-              value={sandboxMode}
-              onChange={(e) => onSandboxModeChange(e.target.value as SandboxMode)}
-              disabled={turnActive}
-              className="bg-transparent text-[11px] text-text-secondary focus:outline-none disabled:opacity-60"
-            >
-              {SANDBOX_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value} className="bg-bg-surface text-text-primary">
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          </label>
-
           {voice.supported && (
             <div className="flex items-center gap-1 rounded border border-border-subtle bg-bg-surface px-1.5 py-0.5 text-text-secondary">
               <Mic className="h-3 w-3 shrink-0 text-text-tertiary" />
@@ -990,14 +1146,35 @@ export function ChatComposer({
                     onClick={voice.toggleMode}
                     disabled={voice.recording || voice.transcribing}
                     className="rounded px-1 text-[11px] hover:bg-bg-elevated hover:text-text-primary disabled:opacity-50"
-                    title="切换浏览器实时识别或本地 Whisper 转写"
+                    title="切换高精度录音转写或浏览器实时识别"
                   >
-                    {voice.mode === "local" ? "本地STT" : "实时"}
+                    {voice.mode === "local"
+                      ? voice.localBackend === "magpie" || voice.localBackend === "api"
+                        ? "高精度STT"
+                        : "本地STT"
+                      : "实时"}
                   </button>
                 </>
               )}
             </div>
           )}
+
+          <button
+            type="button"
+            onClick={autocomplete.toggleEnabled}
+            aria-pressed={autocomplete.enabled}
+            aria-label="Tab 自动补全"
+            title="Tab 整句补全 · Alt+→ 逐词采纳 · Alt+] 切换候选 · Esc 忽略"
+            className={cn(
+              "flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] transition-colors",
+              autocomplete.enabled
+                ? "border-accent/35 bg-accent/10 text-accent hover:bg-accent/15"
+                : "border-border-subtle bg-bg-surface text-text-tertiary hover:text-text-secondary",
+            )}
+          >
+            <Sparkles className="h-3 w-3 shrink-0" />
+            <span>Tab 补全</span>
+          </button>
         </div>
 
         <div
@@ -1045,9 +1222,11 @@ export function ChatComposer({
                 )}
                 <span className="shrink-0 font-medium text-text-primary">
                   {voice.transcribing
-                    ? "正在本地转写..."
+                    ? voice.localBackend === "magpie" || voice.localBackend === "api"
+                      ? "正在高精度转写..."
+                      : "正在本地转写..."
                     : voice.mode === "local"
-                      ? `本地录音 ${formattedVoiceTimer}`
+                      ? `录音中 ${formattedVoiceTimer}`
                       : `语音录入中 ${formattedVoiceTimer}`}
                 </span>
                 {voice.interimText && (
@@ -1074,7 +1253,11 @@ export function ChatComposer({
                     className="rounded border border-border-subtle bg-bg-elevated px-1.5 py-0.5 text-[10px] text-text-secondary hover:text-text-primary disabled:opacity-50"
                     title="切换语音识别引擎"
                   >
-                    {voice.mode === "local" ? `本地 ${voice.localBackend || "STT"}` : "浏览器实时"}
+                    {voice.mode === "local"
+                      ? voice.localBackend === "magpie" || voice.localBackend === "api"
+                        ? "高精度 STT"
+                        : `本地 ${voice.localBackend || "STT"}`
+                      : "浏览器实时"}
                   </button>
                 )}
                 {voice.recording && (
@@ -1095,7 +1278,7 @@ export function ChatComposer({
                 <div
                   key={att.id}
                   title={att.stagedPath || att.label}
-                  className="flex items-center gap-1.5 rounded-md border border-border-subtle bg-bg-elevated px-2 py-1 text-xs text-text-secondary"
+                  className="relative flex items-center gap-1.5 overflow-hidden rounded-md border border-border-subtle bg-bg-elevated px-2 py-1 text-xs text-text-secondary"
                 >
                   {att.uploading ? (
                     <Loader2 className="h-3 w-3 animate-spin text-accent" />
@@ -1117,6 +1300,35 @@ export function ChatComposer({
                     <span className="font-mono text-[10px] text-text-tertiary">
                       {formatFileSize(att.sizeBytes)}
                     </span>
+                  )}
+                  {att.progress && (
+                    <>
+                      <span className="font-mono text-[10px] text-accent">
+                        {formatUploadProgress(att.progress)}
+                      </span>
+                      <div
+                        role="progressbar"
+                        aria-label={`${att.label} 上传进度`}
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={
+                          att.progress.ratio === null ? undefined : Math.round(att.progress.ratio * 100)
+                        }
+                        className="absolute inset-x-0 bottom-0 h-0.5 bg-border-subtle"
+                      >
+                        <div
+                          className={cn(
+                            "h-full bg-accent transition-[width] duration-150",
+                            att.progress.ratio === null && "w-full animate-pulse",
+                          )}
+                          style={
+                            att.progress.ratio === null
+                              ? undefined
+                              : { width: `${Math.round(att.progress.ratio * 100)}%` }
+                          }
+                        />
+                      </div>
+                    </>
                   )}
                   <button
                     type="button"
@@ -1164,7 +1376,13 @@ export function ChatComposer({
                   ? "当前浏览器不支持语音录入且未检测到本地 Whisper"
                   : voice.recording
                     ? "点击停止语音录入（Alt+V）"
-                    : `语音录入（${voice.mode === "local" ? "本地 Whisper" : "浏览器实时"} · ${
+                    : `语音录入（${
+                        voice.mode === "local"
+                          ? voice.localBackend === "magpie" || voice.localBackend === "api"
+                            ? "高精度转写"
+                            : "本地 Whisper"
+                          : "浏览器实时"
+                      } · ${
                         voice.language === "zh-CN" ? "中文" : "EN"
                       } · Alt+V）`
               }
@@ -1189,32 +1407,87 @@ export function ChatComposer({
               </span>
             </button>
 
-            <textarea
-              ref={textareaRef}
-              value={text}
-              onChange={(e) => {
-                updateText(e.target.value);
-                setCursorPos(e.target.selectionStart ?? e.target.value.length);
-              }}
-              onClick={(e) => setCursorPos(e.currentTarget.selectionStart ?? text.length)}
-              onKeyUp={(e) => setCursorPos(e.currentTarget.selectionStart ?? text.length)}
-              onKeyDown={handleKeyDown}
-              onPaste={handlePaste}
-              disabled={disabled}
-              placeholder={
-                turnActive
-                  ? "在执行中途引导 Codex（按 Enter 注入指令）..."
-                  : "向 Codex 提问...（/ 命令、@ 文件、$ 技能，支持拖拽或粘贴文件）"
-              }
-              rows={1}
-              className="min-h-[24px] max-h-40 flex-1 resize-none bg-transparent text-sm text-text-primary placeholder:text-text-tertiary focus:outline-none disabled:opacity-50"
-              style={{ height: "auto" }}
-              onInput={(e) => {
-                const target = e.currentTarget;
-                target.style.height = "auto";
-                target.style.height = Math.min(target.scrollHeight, 160) + "px";
-              }}
-            />
+            <div className="relative min-w-0 flex-1">
+              {autocomplete.activeCandidate && !disabled && !isComposing && (
+                <div
+                  ref={ghostMirrorRef}
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 z-0 overflow-hidden whitespace-pre-wrap break-words text-sm leading-5"
+                >
+                  <span className="invisible">{text}</span>
+                  <span
+                    data-testid="composer-ghost-suffix"
+                    className="text-text-secondary/65"
+                  >
+                    {autocomplete.activeCandidate.suffix}
+                  </span>
+                  <span className="ml-1.5 inline-flex items-center rounded border border-border-default/80 bg-bg-elevated/90 px-1 py-0 align-baseline font-mono text-[10px] leading-4 text-text-secondary">
+                    Tab
+                  </span>
+                </div>
+              )}
+              <textarea
+                ref={textareaRef}
+                value={text}
+                onChange={(e) => {
+                  const nextVal = e.target.value;
+                  const nextPos = e.target.selectionStart ?? nextVal.length;
+                  updateText(nextVal);
+                  setCursorPos(nextPos);
+                }}
+                onClick={(e) => setCursorPos(e.currentTarget.selectionStart ?? text.length)}
+                onKeyUp={(e) => setCursorPos(e.currentTarget.selectionStart ?? text.length)}
+                onSelect={(e) => setCursorPos(e.currentTarget.selectionStart ?? e.currentTarget.value.length)}
+                onScroll={(e) => {
+                  if (ghostMirrorRef.current) {
+                    ghostMirrorRef.current.scrollTop = e.currentTarget.scrollTop;
+                  }
+                }}
+                onCompositionStart={() => {
+                  isComposingRef.current = true;
+                  setIsComposing(true);
+                }}
+                onCompositionEnd={(e) => {
+                  isComposingRef.current = false;
+                  setIsComposing(false);
+                  const target = e.currentTarget;
+                  const nextVal = target.value;
+                  const nextPos = target.selectionStart ?? nextVal.length;
+                  if (nextVal !== textRef.current) {
+                    updateText(nextVal);
+                  }
+                  setCursorPos(nextPos);
+                  requestAnimationFrame(() => {
+                    if (!textareaRef.current) return;
+                    setCursorPos(
+                      textareaRef.current.selectionStart ?? textareaRef.current.value.length,
+                    );
+                  });
+                }}
+                onKeyDown={handleKeyDown}
+                onPaste={handlePaste}
+                disabled={disabled}
+                placeholder={
+                  autocomplete.activeCandidate && text.length === 0 && !isComposing
+                    ? ""
+                    : turnActive
+                      ? "在执行中途引导 Codex（按 Enter 注入指令）..."
+                      : "向 Codex 提问...（/ 命令、@ 文件、$ 技能，支持拖拽或粘贴文件）"
+                }
+                rows={1}
+                className="relative z-10 block min-h-[24px] max-h-40 w-full resize-none bg-transparent text-sm leading-5 text-text-primary placeholder:text-text-tertiary focus:outline-none disabled:opacity-50"
+                style={{ height: "auto" }}
+                onInput={(e) => {
+                  const target = e.currentTarget;
+                  target.style.height = "auto";
+                  const ghostHeight = ghostMirrorRef.current?.scrollHeight ?? 0;
+                  target.style.height = `${Math.min(Math.max(target.scrollHeight, ghostHeight, 24), 160)}px`;
+                  if (ghostMirrorRef.current) {
+                    ghostMirrorRef.current.scrollTop = target.scrollTop;
+                  }
+                }}
+              />
+            </div>
 
             {turnActive ? (
               <div className="flex shrink-0 items-center gap-1.5">
@@ -1268,6 +1541,84 @@ export function ChatComposer({
               </button>
             )}
           </div>
+          {((autocomplete.activeCandidate && !disabled && !isComposing) ||
+            (autocomplete.aiLoading && !disabled && !isComposing)) && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="mt-1.5 flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle/60 pt-1 text-[11px] text-text-tertiary"
+            >
+              {autocomplete.activeCandidate ? (
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <span className="shrink-0 rounded border border-accent/25 bg-accent/10 px-1.5 py-0 text-[10px] font-medium text-accent">
+                    {autocomplete.activeCandidate.sourceLabel}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="采纳补全"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      applyAutocompleteFull();
+                    }}
+                    className="inline-flex shrink-0 items-center gap-1 rounded border border-border-default bg-bg-elevated px-1.5 py-0 font-mono text-[10px] text-text-secondary hover:border-accent/40 hover:text-text-primary transition-colors"
+                  >
+                    <span>Tab</span>
+                    <span className="font-sans">采纳</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="逐词采纳"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      applyAutocompleteChunk();
+                    }}
+                    className="hidden sm:inline-flex shrink-0 items-center gap-1 rounded border border-border-subtle bg-bg-elevated/60 px-1.5 py-0 font-mono text-[10px] text-text-tertiary hover:text-text-primary transition-colors"
+                  >
+                    <span>Alt+→</span>
+                    <span className="font-sans">逐词</span>
+                  </button>
+                  {autocomplete.candidateCount > 1 && (
+                    <button
+                      type="button"
+                      aria-label="切换下一条补全候选"
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        autocomplete.cycleNext();
+                      }}
+                      className="inline-flex shrink-0 items-center gap-1 rounded border border-border-subtle bg-bg-elevated/60 px-1.5 py-0 font-mono text-[10px] text-text-secondary hover:text-text-primary transition-colors"
+                      title="Alt+] / Alt+[ 切换候选"
+                    >
+                      {autocomplete.activeIndex + 1}/{autocomplete.candidateCount}
+                    </button>
+                  )}
+                  {autocomplete.aiLoading && (
+                    <span className="inline-flex items-center gap-1 text-[10px] text-text-tertiary">
+                      <Loader2 className="h-2.5 w-2.5 animate-spin text-accent" />
+                      <span>AI 续写中</span>
+                    </span>
+                  )}
+                </div>
+              ) : (
+                <div className="flex items-center gap-1.5 text-[10px] text-text-tertiary">
+                  <Loader2 className="h-2.5 w-2.5 animate-spin text-accent" />
+                  <span>AI 续写中...</span>
+                </div>
+              )}
+              {autocomplete.activeCandidate && (
+                <button
+                  type="button"
+                  aria-label="忽略当前补全"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    autocomplete.dismiss();
+                  }}
+                  className="shrink-0 font-mono text-[10px] text-text-tertiary hover:text-text-primary"
+                >
+                  Esc 忽略
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
         {effectiveError && (
@@ -1281,7 +1632,7 @@ export function ChatComposer({
             <>Enter 引导执行，⌘/Ctrl+Enter 加入队列</>
           ) : (
             <>
-              Enter 发送，Shift+Enter 换行 &middot; <code className="font-mono">/</code> 命令 &middot; <code className="font-mono">@</code> 文件 &middot; <code className="font-mono">$</code> 技能 &middot; <code className="font-mono">!cmd</code> Shell
+              Enter 发送，Shift+Enter 换行 &middot; <code className="font-mono">Tab</code> 补全 &middot; <code className="font-mono">/</code> 命令 &middot; <code className="font-mono">@</code> 文件 &middot; <code className="font-mono">$</code> 技能 &middot; <code className="font-mono">!cmd</code> Shell
             </>
           )}{" "}
           &middot; 右键更多操作 &middot; 支持拖拽/粘贴文件

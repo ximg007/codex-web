@@ -1,4 +1,4 @@
-import { memo, useCallback, type MouseEvent, type ReactNode } from "react";
+import { memo, useCallback, useMemo, type MouseEvent, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import {
   canEditUserMessage,
@@ -119,6 +119,11 @@ export const ThreadTimelineItem = memo(function ThreadTimelineItem({
   const handleTogglePin = useCallback(() => {
     if (item.id && onTogglePinItem) onTogglePinItem(item.id);
   }, [item.id, onTogglePinItem]);
+
+  const editableUserMessage = useMemo(
+    () => (item.type === "userMessage" ? extractEditableUserMessage(item) : null),
+    [item],
+  );
   const handleSubmitEdit = useCallback(
     (
       parts: UserInput[],
@@ -145,7 +150,8 @@ export const ThreadTimelineItem = memo(function ThreadTimelineItem({
 
   switch (item.type) {
     case "userMessage": {
-      const { text: joinedText, attachments } = extractEditableUserMessage(item);
+      const { text: joinedText, attachments } =
+        editableUserMessage ?? extractEditableUserMessage(item);
       const editable = canEditUserMessage({ itemTurnId, readOnlyMode, connectionOpen });
       const timestampMs = resolveItemTimestampMs(item, turnTiming, false);
       return wrapItem(

@@ -1,0 +1,52 @@
+import type { GatewayStore } from "./store.d.mts";
+
+export interface PromptSuggestEntry {
+  text: string;
+  suffix?: string;
+  count: number;
+  lastUsedAt: number;
+  cwd: string | null;
+  source: "history" | "episode";
+  score: number;
+}
+
+export interface PromptSuggestResponse {
+  entries: PromptSuggestEntry[];
+  totalCandidates: number;
+  cwd: string | null;
+  latencyMs: number;
+}
+
+export interface PromptCompleteResponse {
+  suffix: string;
+  backend: "magpie" | "api" | null;
+  model?: string;
+  cached: boolean;
+  latencyMs: number;
+}
+
+export function containsSensitiveSecret(text: string): boolean;
+export function normalizePromptCandidate(raw: string): string;
+export function isEligiblePromptCandidate(raw: string): boolean;
+export function sanitizeAiCompletionSuffix(prefix: string, rawOutput: string): string;
+
+export class PromptSuggestService {
+  constructor(opts?: {
+    store?: GatewayStore | null;
+    historyPath?: string | null;
+    env?: Record<string, string | undefined>;
+    homeDir?: string;
+    fetchImpl?: typeof globalThis.fetch;
+    aiTimeoutMs?: number;
+  });
+  getSuggestions(opts?: {
+    cwd?: string | null;
+    prefix?: string;
+    limit?: number;
+  }): PromptSuggestResponse;
+  completePrompt(opts?: {
+    prefix?: string;
+    cwd?: string | null;
+    contextSummary?: string;
+  }): Promise<PromptCompleteResponse>;
+}

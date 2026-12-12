@@ -10,12 +10,14 @@ import type { EpisodeExtractor, EvolutionDistiller } from "./evolution-engine.d.
 import type { ChannelHub } from "./channel-hub.d.mts";
 import type { SttService } from "./stt-service.d.mts";
 import type { CheckpointService } from "./checkpoint-service.d.mts";
+import type { PromptSuggestService } from "./prompt-suggest-service.d.mts";
 
 export class CodexGateway {
   engine: AgentEnginePort;
   store: GatewayStore;
   sttService: SttService;
   checkpointService: CheckpointService;
+  promptSuggestService: PromptSuggestService;
   policyEngine: PolicyEngine;
   episodeExtractor: EpisodeExtractor;
   evolutionDistiller: EvolutionDistiller;
@@ -33,6 +35,7 @@ export class CodexGateway {
     fetchImpl?: typeof globalThis.fetch;
     sttService?: SttService;
     checkpointService?: CheckpointService;
+    promptSuggestService?: PromptSuggestService;
   });
   start(): Promise<void>;
   stop(): Promise<void>;

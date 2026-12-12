@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, it, expect } from "vitest";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
@@ -184,6 +184,32 @@ describe("CheckpointService (real Git repository)", () => {
       expect(readFileSync(join(repoDir, "app.txt"), "utf8")).toBe("v1\n");
     } finally {
       await gateway.stop();
+      rmSync(repoDir, { recursive: true, force: true });
+    }
+  });
+
+  it("removes renamed target files instead of leaving orphan duplicates on restore", async () => {
+    const repoDir = createTempGitRepo();
+    try {
+      const store = new GatewayStore(":memory:");
+      const service = new CheckpointService({ store });
+      const ckpt = await service.captureCheckpoint({
+        threadId: "t-rename",
+        turnId: "turn-1",
+        cwd: repoDir,
+      });
+      expect(ckpt).not.toBeNull();
+
+      renameSync(join(repoDir, "keep.txt"), join(repoDir, "renamed-keep.txt"));
+      expect(existsSync(join(repoDir, "keep.txt"))).toBe(false);
+      expect(existsSync(join(repoDir, "renamed-keep.txt"))).toBe(true);
+
+      const restored = await service.restoreCheckpoint(ckpt!.checkpointId);
+      expect(restored.filesDeleted).toBe(1);
+      expect(existsSync(join(repoDir, "keep.txt"))).toBe(true);
+      expect(existsSync(join(repoDir, "renamed-keep.txt"))).toBe(false);
+      expect(readFileSync(join(repoDir, "keep.txt"), "utf8")).toBe("original\n");
+    } finally {
       rmSync(repoDir, { recursive: true, force: true });
     }
   });

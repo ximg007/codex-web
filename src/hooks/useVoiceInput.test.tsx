@@ -51,6 +51,9 @@ describe("useVoiceInput", () => {
     expect(normalizeVoiceTranscript("现 在 这 个 功 能 很 不 好 用")).toBe("现在这个功能很不好用");
     expect(normalizeVoiceTranscript("本 地 stt 是 什 么 意 思")).toBe("本地 stt 是什么意思");
     expect(normalizeVoiceTranscript("hello   world  from  codex")).toBe("hello world from codex");
+    expect(normalizeVoiceTranscript("语 音 录 入 ， 测 试 Codex API 。")).toBe(
+      "语音录入，测试 Codex API。",
+    );
   });
 
   it("flushes unfinalized interim transcript when stopping browser recognition", () => {
@@ -172,5 +175,124 @@ describe("useVoiceInput", () => {
     expect(result.current.mode).toBe("local");
     expect(result.current.error).toContain("本地 Whisper");
     expect(result.current.recording).toBe(false);
+  });
+
+  it("defaults to high-accuracy server STT when magpie backend is available and user has no stored preference", async () => {
+    originalWindow.webkitSpeechRecognition = MockSpeechRecognition;
+    Object.defineProperty(globalThis, "MediaRecorder", {
+      value: vi.fn(),
+      configurable: true,
+    });
+    Object.defineProperty(navigator, "mediaDevices", {
+      value: { getUserMedia: vi.fn() },
+      configurable: true,
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          available: true,
+          backend: "magpie",
+          model: "vertex-ai/gemini-3.5-transcribe",
+        }),
+      }),
+    );
+
+    const { result } = renderHook(() =>
+      useVoiceInput({ onTranscript: vi.fn(), probeLocalStt: true }),
+    );
+
+    await waitFor(() => expect(result.current.mode).toBe("local"));
+    expect(result.current.localBackend).toBe("magpie");
+  });
+
+  it("does not double-commit final transcript when stop triggers a final onresult before onend", () => {
+    class FinalizingMockSpeechRecognition extends MockSpeechRecognition {
+      stop = vi.fn(() => {
+        this.onresult?.({
+          resultIndex: 0,
+          results: {
+            length: 1,
+            0: { isFinal: true, 0: { transcript: "今 天 的 会 话" } },
+          },
+        });
+        this.onend?.();
+      });
+    }
+    originalWindow.webkitSpeechRecognition = FinalizingMockSpeechRecognition;
+    const onTranscript = vi.fn();
+
+    const { result } = renderHook(() =>
+      useVoiceInput({ onTranscript, probeLocalStt: false }),
+    );
+
+    act(() => {
+      result.current.toggle();
+    });
+    const instance = MockSpeechRecognition.instances[0];
+
+    act(() => {
+      instance.onresult?.({
+        resultIndex: 0,
+        results: {
+          length: 1,
+          0: { isFinal: false, 0: { transcript: "今 天 的 会 话" } },
+        },
+      });
+    });
+
+    act(() => {
+      result.current.stop();
+    });
+
+    expect(onTranscript).toHaveBeenCalledTimes(1);
+    expect(onTranscript).toHaveBeenCalledWith("今天的会话");
+  });
+
+  it("does not upload audio when unmounted mid-recording in local mode", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ available: true, backend: "whisper", model: "small" }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const stopTrack = vi.fn();
+    const mockStream = { getTracks: () => [{ stop: stopTrack }] } as unknown as MediaStream;
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: { getUserMedia: vi.fn().mockResolvedValue(mockStream) },
+    });
+
+    class UnmountMockRecorder {
+      static isTypeSupported = () => true;
+      state = "inactive";
+      mimeType = "audio/webm";
+      ondataavailable: ((ev: BlobEvent) => void) | null = null;
+      onstop: (() => void) | null = null;
+      start() {
+        this.state = "recording";
+        this.ondataavailable?.({ data: new Blob(["abc"], { type: "audio/webm" }) } as BlobEvent);
+      }
+      stop() {
+        this.state = "inactive";
+        this.onstop?.();
+      }
+    }
+    vi.stubGlobal("MediaRecorder", UnmountMockRecorder);
+
+    const { result, unmount } = renderHook(() =>
+      useVoiceInput({ onTranscript: vi.fn(), probeLocalStt: true }),
+    );
+
+    await waitFor(() => expect(result.current.localAvailable).toBe(true));
+    await act(async () => {
+      result.current.toggle();
+    });
+    expect(result.current.recording).toBe(true);
+
+    unmount();
+    expect(stopTrack).toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

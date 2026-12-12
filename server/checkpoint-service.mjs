@@ -233,7 +233,7 @@ export class CheckpointService {
 
     // Files added after checkpoint (present in currentTreeSha, absent in checkpoint.treeSha)
     const addedAfterRaw = await runGit(
-      ["diff", "--name-status", "-z", checkpoint.treeSha, currentTreeSha],
+      ["diff", "--no-renames", "--name-status", "-z", checkpoint.treeSha, currentTreeSha],
       { cwd: repo.repoRoot },
     );
     const addedAfter = parseNullDelimitedNameStatus(addedAfterRaw).filter((entry) => entry.status === "A");
@@ -248,7 +248,7 @@ export class CheckpointService {
     }
 
     const restoreListRaw = await runGit(
-      ["diff", "--name-status", "-z", currentTreeSha, checkpoint.treeSha],
+      ["diff", "--no-renames", "--name-status", "-z", currentTreeSha, checkpoint.treeSha],
       { cwd: repo.repoRoot },
     );
     const filesToRestore = parseNullDelimitedNameStatus(restoreListRaw).filter(
