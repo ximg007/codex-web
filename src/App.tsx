@@ -16,14 +16,13 @@ import { CodexProvider, useCodex } from "@/contexts/CodexContext";
 import { cn } from "@/lib/utils";
 import type { ConnectionState } from "@/lib/codex-client";
 import {
-  THEMES,
   applyTheme,
   getStoredTheme,
-  nextTheme,
   type ThemeId,
 } from "@/lib/theme";
 import ErrorBoundary from "@/components/ErrorBoundary";
 import { SidebarSessions } from "@/components/SidebarSessions";
+import ThemeSwitcher from "@/components/ThemeSwitcher";
 import ChatPage from "@/pages/ChatPage";
 
 const SessionsPage = lazy(() => import("@/pages/SessionsPage"));
@@ -73,66 +72,6 @@ function NavTooltip({ label, children, collapsed }: { label: string; children: R
           {label}
         </div>
       </div>
-    </div>
-  );
-}
-
-function ThemeSwitcher({
-  theme,
-  onChange,
-  collapsed,
-}: {
-  theme: ThemeId;
-  onChange: (next: ThemeId) => void;
-  collapsed: boolean;
-}) {
-  const currentOption = THEMES.find((item) => item.id === theme) ?? THEMES[0];
-
-  if (collapsed) {
-    return (
-      <button
-        type="button"
-        onClick={() => onChange(nextTheme(theme))}
-        className="mx-auto flex h-5 w-5 items-center justify-center rounded-full opacity-70 hover:opacity-100 transition-opacity"
-        aria-label={`切换主题（当前：${currentOption.label}）`}
-        title={`切换主题（当前：${currentOption.label}）`}
-      >
-        <span
-          className="h-2.5 w-2.5 rounded-full border border-border-default"
-          style={{
-            background: `linear-gradient(135deg, ${currentOption.swatchBg} 50%, ${currentOption.swatchAccent} 50%)`,
-          }}
-        />
-      </button>
-    );
-  }
-
-  return (
-    <div
-      className="flex items-center gap-1.5 opacity-60 hover:opacity-100 transition-opacity"
-      role="group"
-      aria-label="切换主题"
-    >
-      {THEMES.map((item) => {
-        const active = item.id === theme;
-        return (
-          <button
-            key={item.id}
-            type="button"
-            onClick={() => onChange(item.id)}
-            className={cn(
-              "h-2.5 w-2.5 rounded-full border border-border-default transition-transform hover:scale-110",
-              active && "scale-110 ring-1 ring-text-secondary ring-offset-1 ring-offset-bg-surface",
-            )}
-            style={{
-              background: `linear-gradient(135deg, ${item.swatchBg} 50%, ${item.swatchAccent} 50%)`,
-            }}
-            aria-label={`主题：${item.label}`}
-            aria-pressed={active}
-            title={item.label}
-          />
-        );
-      })}
     </div>
   );
 }
@@ -312,8 +251,8 @@ function Sidebar() {
 
       {/* Footer */}
       <div className={cn(
-        "shrink-0 border-t border-border-subtle py-2.5 text-[10px] text-text-tertiary",
-        collapsed ? "flex flex-col items-center gap-1.5" : "flex items-center justify-between px-4",
+        "shrink-0 border-t border-border-subtle py-2 text-[10px] text-text-tertiary",
+        collapsed ? "flex flex-col items-center gap-1.5 px-2" : "flex items-center justify-between gap-2 px-3",
       )}>
         {collapsed ? (
           <>
@@ -322,8 +261,8 @@ function Sidebar() {
           </>
         ) : (
           <>
-            <span>Codex Web v0.1.0</span>
             <ThemeSwitcher theme={theme} onChange={setTheme} collapsed={false} />
+            <span className="shrink-0">v0.1.0</span>
           </>
         )}
       </div>

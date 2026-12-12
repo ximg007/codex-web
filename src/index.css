@@ -84,6 +84,88 @@
   --color-info: #4a6fa5;
 }
 
+/* ── Chinese Aesthetic High-Contrast Themes (国风雅韵) ─────────────── */
+
+:root[data-theme="celadon-jade"] {
+  color-scheme: light;
+  --color-bg-base: #f4f0e8;
+  --color-bg-surface: #e8f0ec;
+  --color-bg-elevated: #fcfbf7;
+  --color-bg-overlay: #16242c55;
+  --color-border-default: #adc7bc;
+  --color-border-subtle: #d3e1da;
+  --color-text-primary: #16242c;
+  --color-text-secondary: #344a54;
+  --color-text-tertiary: #526870;
+  --color-accent: #1e7863;
+  --color-accent-dim: #1e78631a;
+  --color-accent-glow: #89b8a855;
+  --color-warning: #965f00;
+  --color-danger: #b91c34;
+  --color-success: #1c7452;
+  --color-info: #1e40af;
+}
+
+:root[data-theme="azurite-mist"] {
+  color-scheme: light;
+  --color-bg-base: #f4f7fa;
+  --color-bg-surface: #e6eef6;
+  --color-bg-elevated: #ffffff;
+  --color-bg-overlay: #12203355;
+  --color-border-default: #b0c4db;
+  --color-border-subtle: #d4e0ee;
+  --color-text-primary: #122033;
+  --color-text-secondary: #334a66;
+  --color-text-tertiary: #4f6782;
+  --color-accent: #1e40af;
+  --color-accent-dim: #1e40af16;
+  --color-accent-glow: #1e40af33;
+  --color-warning: #985c00;
+  --color-danger: #c41e3a;
+  --color-success: #1b7558;
+  --color-info: #1d4ed8;
+}
+
+:root[data-theme="cinnabar-blossom"] {
+  color-scheme: light;
+  --color-bg-base: #faf6f2;
+  --color-bg-surface: #f3e8e5;
+  --color-bg-elevated: #ffffff;
+  --color-bg-overlay: #22161855;
+  --color-border-default: #d7bab6;
+  --color-border-subtle: #ead9d6;
+  --color-text-primary: #221618;
+  --color-text-secondary: #573e3a;
+  --color-text-tertiary: #735955;
+  --color-accent: #c41e3a;
+  --color-accent-dim: #c41e3a16;
+  --color-accent-glow: #d8a6a666;
+  --color-warning: #965906;
+  --color-danger: #b41730;
+  --color-success: #1e7355;
+  --color-info: #1e40af;
+}
+
+:root[data-theme="pine-ink-celadon"] {
+  color-scheme: dark;
+  --color-bg-base: #12181e;
+  --color-bg-surface: #1a232c;
+  --color-bg-elevated: #232f3b;
+  --color-bg-overlay: #0c1015cc;
+  --color-border-default: #394b5c;
+  --color-border-subtle: #263340;
+  --color-text-primary: #f4f0e8;
+  --color-text-secondary: #bcc8cf;
+  --color-text-tertiary: #8ba0ad;
+  --color-accent: #89c9b4;
+  --color-accent-dim: #89c9b420;
+  --color-accent-glow: #89c9b440;
+  --color-warning: #d4af37;
+  --color-danger: #f06a78;
+  --color-success: #6fd0a3;
+  --color-info: #7cb7f2;
+}
+
 * {
   border-color: var(--color-border-default);
 }
@@ -238,27 +320,31 @@ body {
   color: var(--color-warning);
 }
 
-:root[data-theme="warm-paper"] .hljs-keyword,
-:root[data-theme="warm-paper"] .hljs-selector-tag,
-:root[data-theme="warm-paper"] .hljs-literal,
-:root[data-theme="warm-paper"] .hljs-section,
-:root[data-theme="warm-paper"] .hljs-link {
+:root:is(
+  [data-theme="warm-paper"],
+  [data-theme="celadon-jade"],
+  [data-theme="azurite-mist"],
+  [data-theme="cinnabar-blossom"]
+) :is(.hljs-keyword, .hljs-selector-tag, .hljs-literal, .hljs-section, .hljs-link) {
   color: #7c3aed;
 }
 
-:root[data-theme="warm-paper"] .hljs-string,
-:root[data-theme="warm-paper"] .hljs-attr,
-:root[data-theme="warm-paper"] .hljs-symbol,
-:root[data-theme="warm-paper"] .hljs-attribute,
-:root[data-theme="warm-paper"] .hljs-addition {
-  color: #256f49;
+:root:is(
+  [data-theme="warm-paper"],
+  [data-theme="celadon-jade"],
+  [data-theme="azurite-mist"],
+  [data-theme="cinnabar-blossom"]
+) :is(.hljs-string, .hljs-attr, .hljs-symbol, .hljs-attribute, .hljs-addition) {
+  color: #1c6b48;
 }
 
-:root[data-theme="warm-paper"] .hljs-number,
-:root[data-theme="warm-paper"] .hljs-meta,
-:root[data-theme="warm-paper"] .hljs-built_in,
-:root[data-theme="warm-paper"] .hljs-builtin-name {
-  color: #a65214;
+:root:is(
+  [data-theme="warm-paper"],
+  [data-theme="celadon-jade"],
+  [data-theme="azurite-mist"],
+  [data-theme="cinnabar-blossom"]
+) :is(.hljs-number, .hljs-meta, .hljs-built_in, .hljs-builtin-name) {
+  color: #9a4b0f;
 }
 
 /* ── Scrollbar for code blocks ────────────────────────────────────── */

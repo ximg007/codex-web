@@ -2,9 +2,11 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import {
   DEFAULT_THEME,
   THEMES,
+  THEME_GROUPS,
   THEME_STORAGE_KEY,
   applyTheme,
   getStoredTheme,
+  getThemeOption,
   isThemeId,
   nextTheme,
 } from "./theme";
@@ -37,37 +39,57 @@ describe("theme", () => {
   beforeEach(() => {
     vi.stubGlobal("localStorage", createMemoryStorage());
     delete document.documentElement.dataset.theme;
+    delete document.documentElement.dataset.themeMode;
   });
 
-  it("exposes the 4 configured themes with warm-charcoal as default", () => {
+  it("exposes the 4 Chinese aesthetic themes and 4 classic themes with warm-charcoal as default", () => {
     expect(THEMES.map((item) => item.id)).toEqual([
+      "celadon-jade",
+      "azurite-mist",
+      "cinnabar-blossom",
+      "pine-ink-celadon",
       "warm-charcoal",
       "obsidian-teal",
       "amber-espresso",
       "warm-paper",
     ]);
+    expect(THEME_GROUPS.map((group) => group.id)).toEqual(["chinese", "classic"]);
+    expect(THEMES.filter((item) => item.group === "chinese")).toHaveLength(4);
     expect(DEFAULT_THEME).toBe("warm-charcoal");
     expect(getStoredTheme()).toBe("warm-charcoal");
   });
 
   it("validates theme ids and falls back on invalid storage values", () => {
+    expect(isThemeId("celadon-jade")).toBe(true);
+    expect(isThemeId("azurite-mist")).toBe(true);
+    expect(isThemeId("cinnabar-blossom")).toBe(true);
+    expect(isThemeId("pine-ink-celadon")).toBe(true);
     expect(isThemeId("warm-paper")).toBe(true);
     expect(isThemeId("unknown-theme")).toBe(false);
     localStorage.setItem(THEME_STORAGE_KEY, "invalid-value");
     expect(getStoredTheme()).toBe(DEFAULT_THEME);
   });
 
-  it("applies dataset attribute and persists selection", () => {
-    applyTheme("warm-paper");
-    expect(document.documentElement.dataset.theme).toBe("warm-paper");
-    expect(localStorage.getItem(THEME_STORAGE_KEY)).toBe("warm-paper");
-    expect(getStoredTheme()).toBe("warm-paper");
+  it("applies dataset theme, themeMode, and persists selection", () => {
+    applyTheme("celadon-jade");
+    expect(document.documentElement.dataset.theme).toBe("celadon-jade");
+    expect(document.documentElement.dataset.themeMode).toBe("light");
+    expect(localStorage.getItem(THEME_STORAGE_KEY)).toBe("celadon-jade");
+    expect(getStoredTheme()).toBe("celadon-jade");
+    expect(getThemeOption("pine-ink-celadon").mode).toBe("dark");
+
+    applyTheme("pine-ink-celadon");
+    expect(document.documentElement.dataset.themeMode).toBe("dark");
   });
 
-  it("cycles cleanly through all 4 themes", () => {
+  it("cycles cleanly through all 8 themes", () => {
+    expect(nextTheme("celadon-jade")).toBe("azurite-mist");
+    expect(nextTheme("azurite-mist")).toBe("cinnabar-blossom");
+    expect(nextTheme("cinnabar-blossom")).toBe("pine-ink-celadon");
+    expect(nextTheme("pine-ink-celadon")).toBe("warm-charcoal");
     expect(nextTheme("warm-charcoal")).toBe("obsidian-teal");
     expect(nextTheme("obsidian-teal")).toBe("amber-espresso");
     expect(nextTheme("amber-espresso")).toBe("warm-paper");
-    expect(nextTheme("warm-paper")).toBe("warm-charcoal");
+    expect(nextTheme("warm-paper")).toBe("celadon-jade");
   });
 });
