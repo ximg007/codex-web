@@ -6,10 +6,14 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
+    "typecheck": "tsc -b && tsc -p tsconfig.test.json --noEmit",
+    "typecheck:app": "tsc -b",
+    "typecheck:test": "tsc -p tsconfig.test.json --noEmit",
     "preview": "vite preview",
     "start": "node server.mjs",
     "gateway": "node server.mjs",
     "test": "vitest run",
+    "check": "npm run typecheck && npm test",
     "verify:contract": "node server/verify-contract.mjs",
     "protocol:sync": "codex app-server generate-ts --out src/lib/protocol/generated"
   },
