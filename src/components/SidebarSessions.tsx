@@ -17,7 +17,11 @@ import {
   ChevronRight,
   X,
 } from "lucide-react";
-import { useCodex } from "@/contexts/CodexContext";
+import {
+  useCodexActions,
+  useCodexActiveThread,
+  useCodexThreads,
+} from "@/contexts/CodexContext";
 import { cn } from "@/lib/utils";
 import {
   buildThreadForkTrees,
@@ -75,11 +79,6 @@ function getThreadTitle(thread: Thread): string {
 export function SidebarSessions({ collapsed }: { collapsed: boolean }) {
   const {
     client,
-    recentThreads,
-    threadSections = [],
-    unreadThreadIds,
-    threadsLoading,
-    activeThreadId,
     markThreadRead,
     upsertRecentThread,
     touchRecentThread,
@@ -87,7 +86,14 @@ export function SidebarSessions({ collapsed }: { collapsed: boolean }) {
     createThreadSection,
     deleteThreadSection,
     moveThreadToSection,
-  } = useCodex();
+  } = useCodexActions();
+  const {
+    recentThreads,
+    threadSections = [],
+    unreadThreadIds,
+    threadsLoading,
+  } = useCodexThreads();
+  const { activeThreadId } = useCodexActiveThread();
   const navigate = useNavigate();
   const { pathname, search } = useLocation();
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);

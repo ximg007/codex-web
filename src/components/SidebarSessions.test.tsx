@@ -69,8 +69,8 @@ const SAMPLE_THREADS = [
   },
 ] as unknown as Thread[];
 
-vi.mock("@/contexts/CodexContext", () => ({
-  useCodex: () => ({
+vi.mock("@/contexts/CodexContext", () => {
+  const getValue = () => ({
     client: mockClient,
     recentThreads: SAMPLE_THREADS,
     threadSections: SAMPLE_SECTIONS,
@@ -84,8 +84,14 @@ vi.mock("@/contexts/CodexContext", () => ({
     createThreadSection: mockCreateThreadSection,
     deleteThreadSection: mockDeleteThreadSection,
     moveThreadToSection: mockMoveThreadToSection,
-  }),
-}));
+  });
+  return {
+    useCodex: getValue,
+    useCodexActions: getValue,
+    useCodexThreads: getValue,
+    useCodexActiveThread: getValue,
+  };
+});
 
 describe("SidebarSessions context menu", () => {
   beforeEach(() => {

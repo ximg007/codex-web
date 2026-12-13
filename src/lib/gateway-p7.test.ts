@@ -242,6 +242,87 @@ describe("P7 Control Plane (PolicyEngine + BudgetGuard + TriggerEngine + Local M
     expect(run2?.exitReason).toBe("wall_clock_exceeded");
   });
 
+  it("tracks per-run token deltas instead of lifetime thread cumulative totals and records nested turn/completed status", async () => {
+    const { gateway, engine, store } = await startP7Harness();
+    gateway.opsService.setDefaultBudget({
+      enabled: true,
+      maxTotalTokens: 150_000,
+      maxTurns: 20,
+      maxWallClockMs: 600_000,
+    });
+
+    const threadId = "thread-multi-turn-budget";
+    // Simulate a thread with pre-existing cumulative history (e.g. after gateway restart or prior turns)
+    await gateway.executeTrackedClientRequest("turn/start", {
+      threadId,
+      input: [{ type: "text", text: "继续任务", text_elements: [] }],
+    });
+
+    // Step 1 uses 58,214 tokens, bringing thread cumulative total to 217,940 (> 150,000)
+    engine.emitNotification("thread/tokenUsage/updated", {
+      threadId,
+      turnId: "turn-4",
+      tokenUsage: {
+        total: { totalTokens: 217_940 },
+        last: { totalTokens: 58_214 },
+      },
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(
+      engine.requests.some(
+        (r) => r.method === "turn/interrupt" && (r.params as { threadId: string }).threadId === threadId,
+      ),
+    ).toBe(false);
+
+    // Step 2 uses another 50,000 tokens -> run delta = 108,214 (still <= 150,000)
+    engine.emitNotification("thread/tokenUsage/updated", {
+      threadId,
+      turnId: "turn-4",
+      tokenUsage: {
+        total: { totalTokens: 267_940 },
+        last: { totalTokens: 50_000 },
+      },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(
+      engine.requests.some(
+        (r) => r.method === "turn/interrupt" && (r.params as { threadId: string }).threadId === threadId,
+      ),
+    ).toBe(false);
+
+    // Step 3 uses another 60,000 tokens -> run delta = 168,214 (> 150,000) -> NOW trips
+    engine.emitNotification("thread/tokenUsage/updated", {
+      threadId,
+      turnId: "turn-4",
+      tokenUsage: {
+        total: { totalTokens: 327_940 },
+        last: { totalTokens: 60_000 },
+      },
+    });
+    await waitFor(() =>
+      engine.requests.some(
+        (r) => r.method === "turn/interrupt" && (r.params as { threadId: string }).threadId === threadId,
+      ),
+    );
+    const runsAfterBreach = store.listRuns({ threadId, limit: 5 });
+    expect(runsAfterBreach[0]?.status).toBe("budget_exceeded");
+
+    // A subsequent manual interrupt reported via nested params.turn.status is recorded as interrupted
+    const threadId2 = "thread-manual-interrupt";
+    await gateway.executeTrackedClientRequest("turn/start", {
+      threadId: threadId2,
+      input: [{ type: "text", text: "Manual stop test", text_elements: [] }],
+    });
+    engine.emitNotification("turn/completed", {
+      threadId: threadId2,
+      turn: { id: "turn-m1", status: "interrupted" },
+    });
+    const manualRuns = store.listRuns({ threadId: threadId2, limit: 5 });
+    expect(manualRuns[0]?.status).toBe("interrupted");
+    expect(manualRuns[0]?.exitReason).toBe("interrupted");
+  });
+
   it("executes due Cron triggers headlessly (0 browsers open) and verifies HMAC-SHA256 webhooks", async () => {
     const { gateway, engine, store, port } = await startP7Harness();
 

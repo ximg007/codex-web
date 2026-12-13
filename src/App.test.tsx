@@ -3,9 +3,8 @@ import { render, screen, fireEvent, waitFor, within } from "@testing-library/rea
 import { MemoryRouter } from "react-router-dom";
 import App from "./App";
 
-vi.mock("@/contexts/CodexContext", () => ({
-  CodexProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-  useCodex: () => ({
+vi.mock("@/contexts/CodexContext", () => {
+  const value = {
     client: {},
     connectionState: "open",
     serverInfo: { platformFamily: "unix", platformOs: "macos" },
@@ -23,8 +22,17 @@ vi.mock("@/contexts/CodexContext", () => ({
     createThreadSection: vi.fn(),
     deleteThreadSection: vi.fn(),
     moveThreadToSection: vi.fn(),
-  }),
-}));
+  };
+  return {
+    CodexProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+    useCodex: () => value,
+    useCodexActions: () => value,
+    useCodexRuntime: () => value,
+    useCodexRateLimits: () => value,
+    useCodexThreads: () => value,
+    useCodexActiveThread: () => value,
+  };
+});
 
 vi.mock("@/pages/ChatPage", () => ({
   default: () => <div data-testid="chat-page">Chat Page</div>,

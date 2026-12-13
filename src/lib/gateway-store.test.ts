@@ -159,4 +159,34 @@ describe("GatewayStore (SQLite WAL Control Plane persistence)", () => {
       store.close();
     }
   });
+
+  it("enables incremental auto_vacuum, caches prepared statements, and installs v6 query indexes", () => {
+    const { store } = createTempStore();
+    try {
+      const internalDb = (store as unknown as {
+        db: { prepare: (sql: string) => { get: () => Record<string, unknown>; all: () => Array<Record<string, unknown>> } };
+        stmtCache: Map<string, unknown>;
+      });
+      const autoVacuumRow = internalDb.db.prepare("PRAGMA auto_vacuum").get();
+      expect(Number(autoVacuumRow.auto_vacuum)).toBe(2);
+
+      const indexRows = internalDb.db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'index'")
+        .all();
+      const indexNames = new Set(indexRows.map((row) => String(row.name)));
+      expect(indexNames.has("idx_events_kind_seq")).toBe(true);
+      expect(indexNames.has("idx_runs_started_at")).toBe(true);
+      expect(indexNames.has("idx_runs_thread_status_started")).toBe(true);
+      expect(indexNames.has("idx_approvals_status_created")).toBe(true);
+      expect(indexNames.has("idx_approvals_status_thread_created")).toBe(true);
+
+      store.appendEvent({ threadId: "t1", kind: "turn/completed", payload: { ok: true } });
+      const cacheSizeAfterFirst = internalDb.stmtCache.size;
+      store.appendEvent({ threadId: "t1", kind: "turn/completed", payload: { ok: true } });
+      expect(internalDb.stmtCache.size).toBe(cacheSizeAfterFirst);
+      expect(store.listEventsLatest({ kind: "turn/completed", limit: 10 })).toHaveLength(2);
+    } finally {
+      store.close();
+    }
+  });
 });

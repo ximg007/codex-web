@@ -12,7 +12,11 @@ import {
   PlugZap,
   Search,
 } from "lucide-react";
-import { useCodex } from "@/contexts/CodexContext";
+import {
+  useCodexActions,
+  useCodexRateLimits,
+  useCodexRuntime,
+} from "@/contexts/CodexContext";
 import {
   fetchGatewayEngine,
   updateGatewayEngine,
@@ -60,7 +64,9 @@ function formatDurationSec(value: number | bigint | null | undefined): string {
 }
 
 export default function ConfigPage() {
-  const { client, initialized, serverInfo, models, rateLimits, refreshConfig, refreshModels } = useCodex();
+  const { client, refreshConfig, refreshModels } = useCodexActions();
+  const { initialized, serverInfo, models } = useCodexRuntime();
+  const { rateLimits } = useCodexRateLimits();
   const [configData, setConfigData] = useState<unknown>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);

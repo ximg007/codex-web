@@ -307,6 +307,21 @@ describe("CodexClient", () => {
       await expect(modelsPromise).resolves.toEqual({ data: [], nextCursor: null });
     });
 
+    it("sends the service tier on turn/start when Fast mode is selected", async () => {
+      const client = new CodexClient("ws://test:1234/ws");
+      const connectPromise = client.connect();
+      mockWs!._open();
+      completeHandshake();
+      await connectPromise;
+
+      const turnPromise = client.startTurn("thread-abc", "hello", { serviceTier: "priority" });
+      const sentRequests = mockWs!.send.mock.calls.map((call) => JSON.parse(call[0]));
+      const turnReq = sentRequests.find((entry) => entry.method === "turn/start");
+      expect(turnReq?.params.serviceTier).toBe("priority");
+      mockWs!._message(JSON.stringify({ jsonrpc: "2.0", id: turnReq.id, result: { turn: { id: "turn-1" } } }));
+      await expect(turnPromise).resolves.toMatchObject({ turn: { id: "turn-1" } });
+    });
+
     it("resets initialized flag when WebSocket closes unexpectedly", async () => {
       const client = new CodexClient("ws://test:1234/ws");
       const initStates: boolean[] = [];

@@ -14,7 +14,11 @@ import {
   Blocks,
   X,
 } from "lucide-react";
-import { useCodex } from "@/contexts/CodexContext";
+import {
+  useCodexActions,
+  useCodexRateLimits,
+  useCodexRuntime,
+} from "@/contexts/CodexContext";
 import { cn } from "@/lib/utils";
 import type { McpServerConnectionStatus, McpServerStatus, RateLimitWindow } from "@/lib/types";
 import type { HookEventName } from "@/lib/protocol/generated/v2/HookEventName";
@@ -238,16 +242,18 @@ interface FlattenedPluginItem {
 export default function ToolsPage() {
   const {
     client,
-    initialized,
-    skills,
-    mcpServers,
-    rateLimits,
     refreshSkills,
     refreshMcpServers,
     refreshRateLimits,
     toggleSkill,
     reloadMcpServers,
-  } = useCodex();
+  } = useCodexActions();
+  const {
+    initialized,
+    skills,
+    mcpServers,
+  } = useCodexRuntime();
+  const { rateLimits } = useCodexRateLimits();
 
   const [refreshing, setRefreshing] = useState(false);
   const [reloadingMcp, setReloadingMcp] = useState(false);

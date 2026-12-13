@@ -25,6 +25,8 @@ describe("models registry", () => {
     expect(supportsReasoning("gpt-4o")).toBe(false);
     // kimi-k2.7-code is a known custom model that supports reasoning
     expect(supportsReasoning("kimi-k2.7-code")).toBe(true);
+    // experiential/gpt-6.3-astra:free is registered as a reasoning-capable free model
+    expect(supportsReasoning("experiential/gpt-6.3-astra:free")).toBe(true);
     // Unknown models default to conservative false
     expect(supportsReasoning("totally-unknown-model")).toBe(false);
   });
@@ -37,6 +39,7 @@ describe("models registry", () => {
 
   it("returns provider label", () => {
     expect(getProviderLabel("openai")).toBe("OpenAI");
+    expect(getProviderLabel("experiential")).toBe("Experiential (Free)");
     expect(getProviderLabel("custom")).toBe("自定义");
     expect(getProviderLabel("unknown")).toBe("unknown");
   });

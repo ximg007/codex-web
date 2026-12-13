@@ -216,6 +216,17 @@ const MIGRATIONS = [
       CREATE INDEX IF NOT EXISTS idx_events_source_seq ON events(source, seq DESC);
     `,
   },
+  {
+    version: 6,
+    name: "p19_query_perf_indexes",
+    sql: `
+      CREATE INDEX IF NOT EXISTS idx_events_kind_seq ON events(kind, seq DESC);
+      CREATE INDEX IF NOT EXISTS idx_runs_started_at ON runs(started_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_runs_thread_status_started ON runs(thread_id, status, started_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_approvals_status_created ON pending_approvals(status, created_at ASC);
+      CREATE INDEX IF NOT EXISTS idx_approvals_status_thread_created ON pending_approvals(status, thread_id, created_at ASC);
+    `,
+  },
 ];
 
 function mapCheckpointRow(row) {
@@ -455,6 +466,7 @@ export class GatewayStore {
     this.dbPath = dbPath;
     this.maxEvents = Math.max(100, Number(maxEvents) || DEFAULT_MAX_EVENTS);
     this.appendsSincePrune = 0;
+    this.stmtCache = new Map();
     if (dbPath !== ":memory:") {
       mkdirSync(dirname(dbPath), { recursive: true });
     }
@@ -464,7 +476,38 @@ export class GatewayStore {
     this.db.exec("PRAGMA foreign_keys = ON;");
     this.db.exec("PRAGMA busy_timeout = 5000;");
     this.runMigrations();
+    this.ensureIncrementalAutoVacuum();
     this.pruneEventsKeepLatest(this.maxEvents);
+  }
+
+  prepareCached(sql) {
+    let stmt = this.stmtCache.get(sql);
+    if (!stmt) {
+      stmt = this.db.prepare(sql);
+      if (this.stmtCache.size >= 128) {
+        const oldestKey = this.stmtCache.keys().next().value;
+        if (oldestKey !== undefined) {
+          this.stmtCache.delete(oldestKey);
+        }
+      }
+      this.stmtCache.set(sql, stmt);
+    }
+    return stmt;
+  }
+
+  ensureIncrementalAutoVacuum() {
+    if (this.dbPath === ":memory:") return;
+    try {
+      const row = this.db.prepare("PRAGMA auto_vacuum").get();
+      const currentMode = Number(row?.auto_vacuum ?? 0);
+      if (currentMode !== 2) {
+        this.db.exec("PRAGMA auto_vacuum = INCREMENTAL;");
+        this.db.exec("VACUUM;");
+        this.db.exec("PRAGMA journal_mode = WAL;");
+      }
+    } catch {
+      // Ignore busy/locked vacuum on startup; next clean restart will apply it.
+    }
   }
 
   runMigrations() {
@@ -495,25 +538,29 @@ export class GatewayStore {
   }
 
   close() {
+    this.stmtCache.clear();
     this.db.close();
   }
 
   getJournalMode() {
-    const row = this.db.prepare("PRAGMA journal_mode").get();
+    const row = this.prepareCached("PRAGMA journal_mode").get();
     return row ? String(row.journal_mode) : "unknown";
   }
 
   getStats() {
-    const latestSeqRow = this.db.prepare("SELECT COALESCE(MAX(seq), 0) AS latest FROM events").get();
-    const eventsCountRow = this.db.prepare("SELECT COUNT(*) AS count FROM events").get();
-    const activeRunsRow = this.db
-      .prepare("SELECT COUNT(*) AS count FROM runs WHERE status IN ('queued', 'running')")
+    const latestSeqRow = this.prepareCached("SELECT COALESCE(MAX(seq), 0) AS latest FROM events").get();
+    const eventsCountRow = this.prepareCached("SELECT COUNT(*) AS count FROM events").get();
+    const activeRunsRow = this.prepareCached(
+      "SELECT COUNT(*) AS count FROM runs WHERE status IN ('queued', 'running')",
+    )
       .get();
-    const pendingQueueRow = this.db
-      .prepare("SELECT COUNT(*) AS count FROM queued_submissions WHERE status = 'pending'")
+    const pendingQueueRow = this.prepareCached(
+      "SELECT COUNT(*) AS count FROM queued_submissions WHERE status = 'pending'",
+    )
       .get();
-    const pendingApprovalsRow = this.db
-      .prepare("SELECT COUNT(*) AS count FROM pending_approvals WHERE status = 'pending'")
+    const pendingApprovalsRow = this.prepareCached(
+      "SELECT COUNT(*) AS count FROM pending_approvals WHERE status = 'pending'",
+    )
       .get();
     return {
       dbPath: this.dbPath,
@@ -528,7 +575,7 @@ export class GatewayStore {
 
   appendEvent({ threadId = null, runId = null, source = "upstream", kind, payload = null, createdAt = Date.now() }) {
     const storedPayload = compactEventPayloadForStorage(kind, payload);
-    const stmt = this.db.prepare(`
+    const stmt = this.prepareCached(`
       INSERT INTO events (thread_id, run_id, source, kind, payload_json, created_at)
       VALUES (?, ?, ?, ?, ?, ?)
     `);
@@ -557,15 +604,14 @@ export class GatewayStore {
   }
 
   getLatestSeq() {
-    const row = this.db.prepare("SELECT COALESCE(MAX(seq), 0) AS latest FROM events").get();
+    const row = this.prepareCached("SELECT COALESCE(MAX(seq), 0) AS latest FROM events").get();
     return Number(row?.latest ?? 0);
   }
 
   listEventsAfter({ afterSeq = 0, threadId = null, limit = 500 } = {}) {
     const clampedLimit = Math.max(1, Math.min(Number(limit) || 500, 2000));
     if (threadId) {
-      const rows = this.db
-        .prepare(
+      const rows = this.prepareCached(
           `SELECT seq, thread_id, run_id, source, kind, payload_json, created_at
            FROM events
            WHERE seq > ? AND (thread_id = ? OR thread_id IS NULL)
@@ -575,8 +621,7 @@ export class GatewayStore {
         .all(Number(afterSeq) || 0, threadId, clampedLimit);
       return rows.map(mapEventRow);
     }
-    const rows = this.db
-      .prepare(
+    const rows = this.prepareCached(
         `SELECT seq, thread_id, run_id, source, kind, payload_json, created_at
          FROM events
          WHERE seq > ?
@@ -589,8 +634,7 @@ export class GatewayStore {
 
   listEventsByRun(runId, limit = 2000) {
     const clampedLimit = Math.max(1, Math.min(Number(limit) || 2000, 5000));
-    const rows = this.db
-      .prepare(
+    const rows = this.prepareCached(
         `SELECT seq, thread_id, run_id, source, kind, payload_json, created_at
          FROM events
          WHERE run_id = ?
@@ -603,14 +647,16 @@ export class GatewayStore {
 
   pruneEventsKeepLatest(maxRows = 50_000) {
     const keep = Math.max(100, Number(maxRows) || 50_000);
-    const cutoffRow = this.db
-      .prepare("SELECT seq FROM events ORDER BY seq DESC LIMIT 1 OFFSET ?")
+    const cutoffRow = this.prepareCached(
+      "SELECT seq FROM events ORDER BY seq DESC LIMIT 1 OFFSET ?",
+    )
       .get(keep - 1);
     if (!cutoffRow) return 0;
-    const res = this.db.prepare("DELETE FROM events WHERE seq < ?").run(Number(cutoffRow.seq));
+    const res = this.prepareCached("DELETE FROM events WHERE seq < ?").run(Number(cutoffRow.seq));
     const removed = Number(res.changes ?? 0);
     if (removed > 0 && this.dbPath !== ":memory:") {
       try {
+        this.db.exec("PRAGMA incremental_vacuum(200);");
         this.db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
       } catch {
         // ignore busy checkpoint
@@ -621,8 +667,7 @@ export class GatewayStore {
 
   createRun({ threadId, turnId = null, triggerId = null, status = "running", budget = null, startedAt = Date.now() }) {
     const runId = randomUUID();
-    this.db
-      .prepare(
+    this.prepareCached(
         `INSERT INTO runs (run_id, thread_id, turn_id, trigger_id, status, budget_json, usage_json, started_at)
          VALUES (?, ?, ?, ?, ?, ?, NULL, ?)`,
       )
@@ -631,13 +676,12 @@ export class GatewayStore {
   }
 
   getRun(runId) {
-    const row = this.db.prepare("SELECT * FROM runs WHERE run_id = ?").get(runId);
+    const row = this.prepareCached("SELECT * FROM runs WHERE run_id = ?").get(runId);
     return row ? mapRunRow(row) : null;
   }
 
   getActiveRunForThread(threadId) {
-    const row = this.db
-      .prepare(
+    const row = this.prepareCached(
         `SELECT * FROM runs
          WHERE thread_id = ? AND status IN ('queued', 'running')
          ORDER BY started_at DESC
@@ -655,8 +699,7 @@ export class GatewayStore {
     const nextUsage = patch.usage !== undefined ? patch.usage : current.usage;
     const nextEndedAt = patch.endedAt !== undefined ? patch.endedAt : current.endedAt;
     const nextExitReason = patch.exitReason !== undefined ? patch.exitReason : current.exitReason;
-    this.db
-      .prepare(
+    this.prepareCached(
         `UPDATE runs
          SET turn_id = ?, status = ?, usage_json = ?, ended_at = ?, exit_reason = ?
          WHERE run_id = ?`,
@@ -674,27 +717,28 @@ export class GatewayStore {
 
   enqueueSubmission({ threadId, idempotencyKey, payload, mode = "queue" }) {
     const key = idempotencyKey || randomUUID();
-    const existing = this.db
-      .prepare("SELECT * FROM queued_submissions WHERE idempotency_key = ?")
+    const existing = this.prepareCached(
+      "SELECT * FROM queued_submissions WHERE idempotency_key = ?",
+    )
       .get(key);
     if (existing) {
       return { record: mapQueueRow(existing), deduplicated: true };
     }
     const now = Date.now();
     const id = randomUUID();
-    const maxPosRow = this.db
-      .prepare("SELECT COALESCE(MAX(position), -1) AS max_pos FROM queued_submissions WHERE thread_id = ?")
+    const maxPosRow = this.prepareCached(
+      "SELECT COALESCE(MAX(position), -1) AS max_pos FROM queued_submissions WHERE thread_id = ?",
+    )
       .get(threadId);
     const nextPos = Number(maxPosRow?.max_pos ?? -1) + 1;
     const normalizedMode = mode === "steer" ? "steer" : "queue";
-    this.db
-      .prepare(
+    this.prepareCached(
         `INSERT INTO queued_submissions
           (id, thread_id, idempotency_key, payload_json, mode, position, status, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
       )
       .run(id, threadId, key, JSON.stringify(payload ?? {}), normalizedMode, nextPos, now, now);
-    const created = this.db.prepare("SELECT * FROM queued_submissions WHERE id = ?").get(id);
+    const created = this.prepareCached("SELECT * FROM queued_submissions WHERE id = ?").get(id);
     return { record: mapQueueRow(created), deduplicated: false };
   }
 
@@ -709,8 +753,9 @@ export class GatewayStore {
       clauses.push("status IN ('pending', 'dispatching')");
     }
     const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
-    const rows = this.db
-      .prepare(`SELECT * FROM queued_submissions ${where} ORDER BY position ASC, created_at ASC`)
+    const rows = this.prepareCached(
+      `SELECT * FROM queued_submissions ${where} ORDER BY position ASC, created_at ASC`,
+    )
       .all(...args);
     return rows.map(mapQueueRow);
   }
@@ -718,8 +763,7 @@ export class GatewayStore {
   claimNextQueuedSubmission(threadId) {
     this.db.exec("BEGIN IMMEDIATE");
     try {
-      const row = this.db
-        .prepare(
+      const row = this.prepareCached(
           `SELECT * FROM queued_submissions
            WHERE thread_id = ? AND status = 'pending'
            ORDER BY position ASC, created_at ASC
@@ -731,10 +775,11 @@ export class GatewayStore {
         return null;
       }
       const now = Date.now();
-      this.db
-        .prepare("UPDATE queued_submissions SET status = 'dispatching', updated_at = ? WHERE id = ?")
+      this.prepareCached(
+        "UPDATE queued_submissions SET status = 'dispatching', updated_at = ? WHERE id = ?",
+      )
         .run(now, row.id);
-      const updated = this.db.prepare("SELECT * FROM queued_submissions WHERE id = ?").get(row.id);
+      const updated = this.prepareCached("SELECT * FROM queued_submissions WHERE id = ?").get(row.id);
       this.db.exec("COMMIT");
       return mapQueueRow(updated);
     } catch (err) {
@@ -745,18 +790,16 @@ export class GatewayStore {
 
   markQueuedSubmission(id, status, errorMessage = null) {
     const now = Date.now();
-    this.db
-      .prepare(
+    this.prepareCached(
         "UPDATE queued_submissions SET status = ?, error_message = ?, updated_at = ? WHERE id = ?",
       )
       .run(status, errorMessage, now, id);
-    const row = this.db.prepare("SELECT * FROM queued_submissions WHERE id = ?").get(id);
+    const row = this.prepareCached("SELECT * FROM queued_submissions WHERE id = ?").get(id);
     return row ? mapQueueRow(row) : null;
   }
 
   removeQueuedSubmission(id) {
-    const res = this.db
-      .prepare(
+    const res = this.prepareCached(
         "UPDATE queued_submissions SET status = 'cancelled', updated_at = ? WHERE id = ? AND status = 'pending'",
       )
       .run(Date.now(), id);
@@ -774,8 +817,7 @@ export class GatewayStore {
   }) {
     const requestId = String(rawRequestId);
     const now = Date.now();
-    this.db
-      .prepare(
+    this.prepareCached(
         `INSERT OR REPLACE INTO pending_approvals
           (request_id, raw_request_id_json, thread_id, run_id, method, params_json, policy_decision, status, resolution_json, resolved_by, created_at, resolved_at, expires_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', NULL, NULL, ?, NULL, ?)`,
@@ -795,38 +837,39 @@ export class GatewayStore {
   }
 
   getApproval(requestId) {
-    const row = this.db
-      .prepare("SELECT * FROM pending_approvals WHERE request_id = ?")
+    const row = this.prepareCached("SELECT * FROM pending_approvals WHERE request_id = ?")
       .get(String(requestId));
     return row ? mapApprovalRow(row) : null;
   }
 
   listPendingApprovals({ threadId = null } = {}) {
     if (threadId) {
-      const rows = this.db
-        .prepare(
+      const rows = this.prepareCached(
           "SELECT * FROM pending_approvals WHERE status = 'pending' AND thread_id = ? ORDER BY created_at ASC",
         )
         .all(threadId);
       return rows.map(mapApprovalRow);
     }
-    const rows = this.db
-      .prepare("SELECT * FROM pending_approvals WHERE status = 'pending' ORDER BY created_at ASC")
+    const rows = this.prepareCached(
+      "SELECT * FROM pending_approvals WHERE status = 'pending' ORDER BY created_at ASC",
+    )
       .all();
     return rows.map(mapApprovalRow);
   }
 
   listApprovalsByRun(runId) {
-    const rows = this.db
-      .prepare("SELECT * FROM pending_approvals WHERE run_id = ? ORDER BY created_at ASC")
+    const rows = this.prepareCached(
+      "SELECT * FROM pending_approvals WHERE run_id = ? ORDER BY created_at ASC",
+    )
       .all(runId);
     return rows.map(mapApprovalRow);
   }
 
   listRecentApprovals({ limit = 200 } = {}) {
     const clamped = Math.max(1, Math.min(Number(limit) || 200, 1000));
-    const rows = this.db
-      .prepare("SELECT * FROM pending_approvals ORDER BY created_at DESC LIMIT ?")
+    const rows = this.prepareCached(
+      "SELECT * FROM pending_approvals ORDER BY created_at DESC LIMIT ?",
+    )
       .all(clamped);
     return rows.map(mapApprovalRow);
   }
@@ -1316,8 +1359,7 @@ export class GatewayStore {
 
   listRecentRuns({ limit = 500 } = {}) {
     const clamped = Math.max(1, Math.min(Number(limit) || 500, 2000));
-    const rows = this.db
-      .prepare("SELECT * FROM runs ORDER BY started_at DESC LIMIT ?")
+    const rows = this.prepareCached("SELECT * FROM runs ORDER BY started_at DESC LIMIT ?")
       .all(clamped);
     return rows.map(mapRunRow);
   }
@@ -1339,8 +1381,7 @@ export class GatewayStore {
       values.push(status);
     }
     const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
-    const rows = this.db
-      .prepare(`SELECT * FROM runs ${where} ORDER BY started_at DESC LIMIT ?`)
+    const rows = this.prepareCached(`SELECT * FROM runs ${where} ORDER BY started_at DESC LIMIT ?`)
       .all(...values, clamped);
     return rows.map(mapRunRow);
   }
@@ -1362,8 +1403,7 @@ export class GatewayStore {
       values.push(kind);
     }
     const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
-    const rows = this.db
-      .prepare(`SELECT * FROM events ${where} ORDER BY seq DESC LIMIT ?`)
+    const rows = this.prepareCached(`SELECT * FROM events ${where} ORDER BY seq DESC LIMIT ?`)
       .all(...values, clamped);
     return rows.map(mapEventRow);
   }
@@ -1372,8 +1412,7 @@ export class GatewayStore {
     if (typeof threadId !== "string" || !threadId || typeof cwd !== "string" || !cwd.trim()) {
       return;
     }
-    this.db
-      .prepare(
+    this.prepareCached(
         `INSERT INTO thread_context (thread_id, cwd, updated_at)
          VALUES (?, ?, ?)
          ON CONFLICT(thread_id) DO UPDATE SET
@@ -1385,16 +1424,16 @@ export class GatewayStore {
 
   getThreadCwd(threadId) {
     if (typeof threadId !== "string" || !threadId) return null;
-    const row = this.db
-      .prepare("SELECT cwd FROM thread_context WHERE thread_id = ?")
+    const row = this.prepareCached("SELECT cwd FROM thread_context WHERE thread_id = ?")
       .get(threadId);
     return row ? String(row.cwd) : null;
   }
 
   loadThreadCwds(limit = 5000) {
     const clamped = Math.max(1, Math.min(Number(limit) || 5000, 20000));
-    const rows = this.db
-      .prepare("SELECT thread_id, cwd FROM thread_context ORDER BY updated_at DESC LIMIT ?")
+    const rows = this.prepareCached(
+      "SELECT thread_id, cwd FROM thread_context ORDER BY updated_at DESC LIMIT ?",
+    )
       .all(clamped);
     const map = new Map();
     for (const row of rows) {
@@ -1405,8 +1444,7 @@ export class GatewayStore {
 
   getSetting(key, fallback = null) {
     if (typeof key !== "string" || !key) return fallback;
-    const row = this.db
-      .prepare("SELECT value_json FROM gateway_settings WHERE key = ?")
+    const row = this.prepareCached("SELECT value_json FROM gateway_settings WHERE key = ?")
       .get(key);
     if (!row) return fallback;
     try {
@@ -1420,8 +1458,7 @@ export class GatewayStore {
     if (typeof key !== "string" || !key) {
       throw new Error("Setting key must be a non-empty string");
     }
-    this.db
-      .prepare(
+    this.prepareCached(
         `INSERT INTO gateway_settings (key, value_json, updated_at)
          VALUES (?, ?, ?)
          ON CONFLICT(key) DO UPDATE SET

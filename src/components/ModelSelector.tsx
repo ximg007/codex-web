@@ -1,7 +1,8 @@
 import { useMemo, useState } from "react";
-import { Brain, Check, ChevronDown, Cpu, Search } from "lucide-react";
+import { Brain, Check, ChevronDown, Cpu, Search, Zap } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { getKnownModels, customModelInfo, supportsReasoning, getProviderLabel } from "@/lib/models";
+import { fastServiceTier, isFastTierId, LOGICAL_FAST_TIER } from "@/lib/service-tier";
 import type { Model } from "@/lib/types";
 import type { ThreadModel } from "@/hooks/useThreadModel";
 
@@ -11,6 +12,8 @@ interface ModelSelectorProps {
   serverModels?: Model[];
   effort?: string | null;
   onEffortChange?: (effort: string | null) => void;
+  serviceTier?: string | null;
+  onServiceTierChange?: (serviceTier: string | null) => void;
   disabled?: boolean;
 }
 
@@ -35,6 +38,8 @@ export default function ModelSelector({
   serverModels = [],
   effort = null,
   onEffortChange,
+  serviceTier = null,
+  onServiceTierChange,
   disabled,
 }: ModelSelectorProps) {
   const [open, setOpen] = useState(false);
@@ -74,6 +79,9 @@ export default function ModelSelector({
     }
     return [];
   }, [activeServerModel]);
+
+  const fastTier = useMemo(() => fastServiceTier(activeServerModel), [activeServerModel]);
+  const fastEnabled = isFastTierId(serviceTier);
 
   const handleSelect = (modelId: string, provider: string) => {
     onChange({ model: modelId, modelProvider: provider });
@@ -227,11 +235,16 @@ export default function ModelSelector({
                           </div>
                         )}
                       </div>
-                      {entry.isDefault && (
-                        <span className="shrink-0 rounded bg-accent/10 px-1 py-0.5 text-[10px] text-accent">
-                          默认
-                        </span>
-                      )}
+                      <span className="flex shrink-0 items-center gap-1">
+                        {fastServiceTier(entry) && (
+                          <span className="rounded bg-accent/10 px-1 py-0.5 text-[10px] text-accent">Fast</span>
+                        )}
+                        {entry.isDefault && (
+                          <span className="shrink-0 rounded bg-accent/10 px-1 py-0.5 text-[10px] text-accent">
+                            默认
+                          </span>
+                        )}
+                      </span>
                     </button>
                   ))}
                   {filteredServerModels.length === 0 && (
@@ -299,6 +312,27 @@ export default function ModelSelector({
         </>
       )}
       </div>
+
+      {fastTier && onServiceTierChange && (
+        <button
+          type="button"
+          aria-pressed={fastEnabled}
+          aria-label={fastEnabled ? "Fast 模式已开启" : "Fast 模式已关闭"}
+          title={fastTier.description || "Fast 模式"}
+          disabled={disabled}
+          onClick={() => onServiceTierChange(fastEnabled ? null : LOGICAL_FAST_TIER)}
+          className={cn(
+            "flex items-center gap-1 rounded-md border px-2 py-1 text-xs transition-colors",
+            fastEnabled
+              ? "border-accent/50 bg-accent/15 text-accent"
+              : "border-border-subtle bg-bg-surface text-text-secondary hover:border-border-default hover:text-text-primary",
+            disabled && "cursor-not-allowed opacity-50",
+          )}
+        >
+          <Zap className="h-3 w-3" />
+          <span>Fast</span>
+        </button>
+      )}
 
       {effortOptions.length > 0 && onEffortChange && (
         <div className="relative">

@@ -17,6 +17,7 @@ export function verifyWebhookSignature(
 
 export class TriggerEngine {
   engine: AgentEnginePort;
+  fsWatchers: Map<string, { close: () => void }>;
   constructor(opts: {
     engine: AgentEnginePort;
     store: GatewayStore;

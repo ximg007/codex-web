@@ -49,12 +49,21 @@ const KNOWN_MODELS: ModelInfo[] = [
   { id: "deepseek-v4-flash", label: "DeepSeek V4 Flash", provider: "custom", supportsReasoning: true },
   { id: "minimax-m3", label: "MiniMax M3", provider: "custom", supportsReasoning: true },
   { id: "ark-code-latest", label: "Ark Code Latest", provider: "custom", supportsReasoning: true },
+  // Experiential (Free tier, strict quota guarded)
+  {
+    id: "experiential/gpt-6.3-astra:free",
+    label: "GPT-6.3 Astra (Free)",
+    provider: "experiential",
+    supportsReasoning: true,
+    description: "Experiential 免费版（严格限额）",
+  },
 ];
 
 const PROVIDERS: ProviderInfo[] = [
   { id: "openai", label: "OpenAI", models: KNOWN_MODELS.filter((m) => m.provider === "openai") },
   { id: "anthropic", label: "Anthropic", models: KNOWN_MODELS.filter((m) => m.provider === "anthropic") },
   { id: "google", label: "Google", models: KNOWN_MODELS.filter((m) => m.provider === "google") },
+  { id: "experiential", label: "Experiential (Free)", models: KNOWN_MODELS.filter((m) => m.provider === "experiential") },
   { id: "custom", label: "自定义", models: [] },
 ];
 

@@ -1,3 +1,5 @@
+import { isPolicyResolution } from "./control-contracts.mjs";
+
 function readUsageBucket(usage) {
   if (!usage || typeof usage !== "object") return null;
   const candidate =
@@ -82,7 +84,7 @@ export function computeTelemetrySummary(store, { limit = 500 } = {}) {
   const methodCounts = new Map();
   for (const ap of approvals) {
     if (isDeclinedApproval(ap)) declinedCount += 1;
-    if (ap.resolvedBy === "policy" || ap.resolvedBy === "policy-engine") policyResolvedCount += 1;
+    if (isPolicyResolution(ap.resolvedBy)) policyResolvedCount += 1;
     if (ap.method) {
       methodCounts.set(ap.method, (methodCounts.get(ap.method) ?? 0) + 1);
     }

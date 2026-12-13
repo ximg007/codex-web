@@ -29,6 +29,7 @@ import {
   extractPinnableMessageText,
 } from "@/lib/context-prune";
 import type { ThreadViewState } from "@/lib/thread-reducer";
+import { formatServiceTierLabel } from "@/lib/service-tier";
 import type {
   ConversationSummary,
   GitDiffToRemoteResponse,
@@ -536,6 +537,10 @@ export function InspectorDrawer({
                   <dd className="font-mono text-text-primary">
                     {effort ? (EFFORT_LABELS[effort] ?? effort) : "自动"}
                   </dd>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <dt className="text-text-tertiary">速度</dt>
+                  <dd className="font-mono text-text-primary">{formatServiceTierLabel(state.serviceTier)}</dd>
                 </div>
                 <div className="flex justify-between gap-2">
                   <dt className="text-text-tertiary">审批策略</dt>

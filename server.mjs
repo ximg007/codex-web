@@ -8,9 +8,10 @@
  * Usage: node server.mjs [--port 5180] [--app-server-port 18099]
  */
 import { createServer } from "node:http";
-import { readFileSync, existsSync, statSync } from "node:fs";
+import { readFile, stat } from "node:fs/promises";
 import { extname, join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { gzipSync } from "node:zlib";
 import { WebSocketServer } from "ws";
 import {
   isAllowedLoopbackHost,
@@ -60,6 +61,77 @@ const MIME = {
   ".ico": "image/x-icon",
   ".woff2": "font/woff2",
 };
+
+const COMPRESSIBLE_EXTS = new Set([
+  ".html",
+  ".js",
+  ".mjs",
+  ".css",
+  ".json",
+  ".svg",
+  ".md",
+  ".txt",
+]);
+const GZIP_MIN_BYTES = 1024;
+const MAX_STATIC_CACHE_ENTRIES = 128;
+const staticCache = new Map();
+
+async function loadStaticAsset(filePath, immutable) {
+  const cached = staticCache.get(filePath);
+  if (cached && immutable) {
+    return cached;
+  }
+
+  const info = await stat(filePath);
+  if (info.isDirectory()) {
+    return null;
+  }
+  if (cached && cached.mtimeMs === info.mtimeMs && cached.size === info.size) {
+    return cached;
+  }
+
+  const raw = await readFile(filePath);
+  const ext = extname(filePath);
+  const gzip =
+    COMPRESSIBLE_EXTS.has(ext) && raw.byteLength >= GZIP_MIN_BYTES
+      ? gzipSync(raw, { level: 6 })
+      : null;
+  const entry = { raw, gzip, ext, mtimeMs: info.mtimeMs, size: info.size };
+
+  if (staticCache.size >= MAX_STATIC_CACHE_ENTRIES && !staticCache.has(filePath)) {
+    const oldestKey = staticCache.keys().next().value;
+    if (oldestKey !== undefined) staticCache.delete(oldestKey);
+  }
+  staticCache.set(filePath, entry);
+  return entry;
+}
+
+function sendStaticAsset(req, res, entry, pathname) {
+  const acceptEncoding = String(req.headers["accept-encoding"] || "");
+  const useGzip = Boolean(entry.gzip && /\bgzip\b/i.test(acceptEncoding));
+  const body = useGzip ? entry.gzip : entry.raw;
+  const headers = {
+    "Content-Type": MIME[entry.ext] || "application/octet-stream",
+    "Content-Length": String(body.byteLength),
+  };
+  if (entry.ext === ".html") {
+    headers["Cache-Control"] = "no-cache, no-store, must-revalidate";
+  } else if (pathname.startsWith("/assets/")) {
+    headers["Cache-Control"] = "public, max-age=31536000, immutable";
+  }
+  if (entry.gzip) {
+    headers["Vary"] = "Accept-Encoding";
+  }
+  if (useGzip) {
+    headers["Content-Encoding"] = "gzip";
+  }
+  res.writeHead(200, headers);
+  if ((req.method || "GET").toUpperCase() === "HEAD") {
+    res.end();
+    return;
+  }
+  res.end(body);
+}
 
 const store = new GatewayStore();
 const initialEngineConfig = resolveEngineConfig({ store, env: process.env });
@@ -128,35 +200,29 @@ const server = createServer(async (req, res) => {
     return;
   }
 
-  if (!existsSync(filePath) || statSync(filePath).isDirectory()) {
-    filePath = join(distDir, "index.html");
+  const indexPath = join(distDir, "index.html");
+  const isImmutableAsset = pathname.startsWith("/assets/");
+  try {
+    const entry = await loadStaticAsset(filePath, isImmutableAsset);
+    if (entry) {
+      sendStaticAsset(req, res, entry, pathname);
+      return;
+    }
+  } catch {
+    // Fall through to SPA index.html
   }
 
   try {
-    const data = readFileSync(filePath);
-    const ext = extname(filePath);
-    const headers = { "Content-Type": MIME[ext] || "application/octet-stream" };
-    if (ext === ".html") {
-      headers["Cache-Control"] = "no-cache, no-store, must-revalidate";
-    } else if (pathname.startsWith("/assets/")) {
-      headers["Cache-Control"] = "public, max-age=31536000, immutable";
+    const indexEntry = await loadStaticAsset(indexPath, false);
+    if (indexEntry) {
+      sendStaticAsset(req, res, indexEntry, "/index.html");
+      return;
     }
-    res.writeHead(200, headers);
-    res.end(data);
   } catch {
-    // SPA fallback
-    try {
-      const index = readFileSync(join(distDir, "index.html"));
-      res.writeHead(200, {
-        "Content-Type": "text/html; charset=utf-8",
-        "Cache-Control": "no-cache, no-store, must-revalidate",
-      });
-      res.end(index);
-    } catch {
-      res.writeHead(404);
-      res.end("Not found. Run `npm run build` first.");
-    }
+    // dist/index.html missing
   }
+  res.writeHead(404);
+  res.end("Not found. Run `npm run build` first.");
 });
 
 // Two WebSocket surfaces sharing a single upgrade router with strict CSWSH defense:

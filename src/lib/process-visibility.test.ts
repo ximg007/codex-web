@@ -9,6 +9,7 @@ import {
   nextProcessVisibilityMode,
   PROCESS_VISIBILITY_STORAGE_KEY,
   resolveProcessGroupDisplay,
+  reuseStableTimelineSegments,
   saveProcessVisibility,
   type ProcessGroupTimelineSegment,
 } from "./process-visibility";
@@ -337,5 +338,47 @@ describe("buildTimelineSegments and resolveProcessGroupDisplay", () => {
       display: "expanded",
       forcedReason: null,
     });
+  });
+
+  it("preserves historical ProcessGroup segment object identity across streaming deltas", () => {
+    const items = [
+      makeUserMessage("u1", "第一轮"),
+      makeReasoning("r1", ["完成第一轮思考"]),
+      makeAgentMessage("a1", "第一轮回答"),
+      makeUserMessage("u2", "第二轮"),
+      makeAgentMessage("a2", ""),
+    ];
+
+    const first = buildTimelineSegments(items, {
+      mode: "compact",
+      itemTurnIds: { u1: "t1", r1: "t1", a1: "t1", u2: "t2", a2: "t2" },
+      turnActive: true,
+      activeTurnId: "t2",
+      streaming: {
+        streamingMessages: { a2: "正在输出" },
+        streamingReasoning: {},
+        streamingCommandOutput: {},
+        streamingPlans: {},
+        streamingMcpProgress: {},
+      },
+    });
+
+    const secondRaw = buildTimelineSegments(items, {
+      mode: "compact",
+      itemTurnIds: { u1: "t1", r1: "t1", a1: "t1", u2: "t2", a2: "t2" },
+      turnActive: true,
+      activeTurnId: "t2",
+      streaming: {
+        streamingMessages: { a2: "正在输出更多内容..." },
+        streamingReasoning: {},
+        streamingCommandOutput: {},
+        streamingPlans: {},
+        streamingMcpProgress: {},
+      },
+    });
+
+    const stabilized = reuseStableTimelineSegments(first, secondRaw);
+    expect(stabilized).toBe(first);
+    expect(stabilized[1]).toBe(first[1]);
   });
 });

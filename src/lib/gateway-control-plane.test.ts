@@ -238,13 +238,15 @@ describe("CodexGateway Control Plane (P6 Chaos & Multi-Tab Invariants)", () => {
     expect(engine.responses[0].result).toEqual({ decision: "accept" });
   });
 
-  it("persists all streaming events with 0 browsers connected and replays 0-loss via /gw?afterSeq=", async () => {
-    const { engine, port } = await startHarness();
+  it("persists lifecycle events with 0 browsers connected, replays 0-loss via /gw?afterSeq=, and skips persisting ephemeral text deltas", async () => {
+    const { engine, store, port } = await startHarness();
     const tab = await connectWs(`ws://127.0.0.1:${port}/ws`);
 
     engine.emitNotification("turn/started", { threadId: "t1", turn: { id: "u1" } });
     engine.emitNotification("item/agentMessage/delta", { threadId: "t1", delta: "hello " });
     await waitFor(() => tab.messages.length >= 2);
+    expect(tab.messages[1].method).toBe("item/agentMessage/delta");
+    expect(tab.messages[1].params?.delta).toBe("hello ");
 
     // Chaos: close ALL browser tabs mid-turn!
     tab.ws.close();
@@ -252,10 +254,15 @@ describe("CodexGateway Control Plane (P6 Chaos & Multi-Tab Invariants)", () => {
 
     // Events continue arriving while 0 clients are connected
     engine.emitNotification("item/agentMessage/delta", { threadId: "t1", delta: "world" });
+    engine.emitNotification("item/reasoning/summaryTextDelta", { threadId: "t1", delta: "thinking" });
+    engine.emitNotification("item/completed", {
+      threadId: "t1",
+      item: { id: "m1", type: "agentMessage", text: "hello world" },
+    });
     engine.emitNotification("turn/completed", { threadId: "t1", turn: { id: "u1" }, status: "completed" });
 
-    // Reconnect on /gw with afterSeq=2 -> must receive seq 3, 4, and P8's automatic episodeRecorded event
-    const reconnected = await connectWs(`ws://127.0.0.1:${port}/gw?afterSeq=2&threadId=t1`);
+    // Reconnect on /gw with afterSeq=1 -> must receive item/completed, turn/completed, and episodeRecorded (no ephemeral deltas in SQLite)
+    const reconnected = await connectWs(`ws://127.0.0.1:${port}/gw?afterSeq=1&threadId=t1`);
     cleanups.push(() => reconnected.ws.close());
     await waitFor(() => reconnected.messages.filter((m) => m.type === "event").length >= 3);
 
@@ -265,10 +272,13 @@ describe("CodexGateway Control Plane (P6 Chaos & Multi-Tab Invariants)", () => {
       .filter((m) => m.type === "event" && m.replayed)
       .map((m) => m.event.kind);
     expect(replayedKinds).toEqual([
-      "item/agentMessage/delta",
+      "item/completed",
       "turn/completed",
       "gateway/episodeRecorded",
     ]);
+    const persistedKinds = store.listEventsAfter({ afterSeq: 0, threadId: "t1" }).map((e) => e.kind);
+    expect(persistedKinds).not.toContain("item/agentMessage/delta");
+    expect(persistedKinds).not.toContain("item/reasoning/summaryTextDelta");
   });
 
   it("drains durable queued_submissions on turn/completed with 0 clients connected and degrades steer when unavailable", async () => {

@@ -73,10 +73,12 @@ describe("thread-reducer", () => {
       thread: makeThread({ id: "fresh-thread", name: "Fresh" }),
       model: "gpt-5.4",
       reasoningEffort: "high",
+      serviceTier: "priority",
     });
     expect(afterFresh.threadId).toBe("fresh-thread");
     expect(afterFresh.model).toBe("gpt-5.4");
     expect(afterFresh.reasoningEffort).toBe("high");
+    expect(afterFresh.serviceTier).toBe("priority");
   });
 
   it("reconciles optimistic user message when server echoes userMessage with same clientId", () => {
@@ -875,5 +877,31 @@ describe("thread-reducer", () => {
     expect(state.streamingReasoning).toEqual({});
     expect(state.notices).toHaveLength(1);
     expect(state.notices[0].severity).toBe("error");
+  });
+
+  it("surfaces gateway/budgetExceeded notices and keeps turnActive when hydrating an active thread", () => {
+    let state = hydrateThread(beginThreadLoad(createInitialThreadState()), 1, {
+      thread: makeThread({
+        id: "thr-active",
+        status: { type: "active", activeFlags: [] },
+        turns: [],
+      }),
+    });
+    expect(state.turnActive).toBe(true);
+
+    state = applyServerNotification(
+      state,
+      "gateway/budgetExceeded",
+      {
+        threadId: "thr-active",
+        reason: "token_budget_exceeded",
+        detail: { totalTokens: 168_214, maxTotalTokens: 150_000 },
+      },
+      6000,
+    );
+    expect(state.notices).toHaveLength(1);
+    expect(state.notices[0].severity).toBe("warning");
+    expect(state.notices[0].message).toContain("168,214 / 150,000");
+    expect(state.notices[0].message).toContain("观测与守卫");
   });
 });

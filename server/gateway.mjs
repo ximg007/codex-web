@@ -1,6 +1,11 @@
 import { WebSocket } from "ws";
 import { PolicyEngine } from "./policy-engine.mjs";
 import { BudgetGuard } from "./budget-guard.mjs";
+import {
+  EXPERIENTIAL_FREE_MODEL_CATALOG_ENTRY,
+  EXPERIENTIAL_FREE_MODEL_ID,
+  ModelQuotaGuard,
+} from "./model-quota-guard.mjs";
 import { TriggerEngine, verifyWebhookSignature } from "./trigger-engine.mjs";
 import { McpControlServer } from "./mcp-control-server.mjs";
 import { EpisodeExtractor, EvolutionDistiller } from "./evolution-engine.mjs";
@@ -17,6 +22,12 @@ import {
   normalizeEngineConfig,
   resolveEngineConfig,
 } from "./engine-factory.mjs";
+import {
+  applyFastTierToParams,
+  createFastModeCatalog,
+  defaultFastModeCatalogPath,
+  shouldMapFastMethod,
+} from "./fast-mode-map.mjs";
 
 function extractThreadId(params) {
   if (!params || typeof params !== "object") return null;
@@ -60,17 +71,28 @@ export class CodexGateway {
     promptSuggestService,
     configIntentService,
     aiMemoryBridge,
+    modelQuotaGuard,
+    usageLogPath,
   }) {
     this.engine = engine;
     this.store = store;
     this.engineFactory = typeof engineFactory === "function" ? engineFactory : null;
     this.env = env;
+    this.fastModes = createFastModeCatalog(defaultFastModeCatalogPath(env));
     this.sttService = sttService ?? new SttService();
     this.checkpointService = checkpointService ?? new CheckpointService({ store });
     this.promptSuggestService = promptSuggestService ?? new PromptSuggestService({ store });
     this.configIntentService = configIntentService ?? new ConfigIntentService({ ...(fetchImpl ? { fetchImpl } : {}) });
     this.aiMemoryBridge = aiMemoryBridge ?? new AiMemoryBridge({ ...(fetchImpl ? { fetchImpl } : {}) });
     this.threadCwds = typeof store.loadThreadCwds === "function" ? store.loadThreadCwds() : new Map();
+    this.threadModels = new Map();
+    this.defaultConfiguredModel = null;
+    this.modelQuotaGuard =
+      modelQuotaGuard ??
+      new ModelQuotaGuard({
+        store,
+        ...(usageLogPath ? { usageLogPath } : {}),
+      });
     this.policyEngine = new PolicyEngine({ store });
     this.channelHub = new ChannelHub({
       store,
@@ -132,6 +154,7 @@ export class CodexGateway {
       store,
       budgetGuard: this.budgetGuard,
       tickIntervalMs: triggerTickIntervalMs,
+      admitTurn: (input) => this.admitTurn(input),
       onEvent: (ev) => {
         const event = this.store.appendEvent({
           threadId: ev.threadId,
@@ -279,6 +302,103 @@ export class CodexGateway {
     return { ...this.getEngineInfo(), switched: true };
   }
 
+  rememberThreadModel(threadId, model) {
+    if (!threadId || typeof model !== "string") return;
+    const trimmed = model.trim();
+    if (!trimmed) return;
+    this.threadModels.set(threadId, trimmed);
+  }
+
+  resolveEffectiveModel(threadId, explicitModel = null) {
+    if (typeof explicitModel === "string" && explicitModel.trim()) {
+      return explicitModel.trim();
+    }
+    if (threadId && this.threadModels.has(threadId)) {
+      return this.threadModels.get(threadId);
+    }
+    return this.defaultConfiguredModel;
+  }
+
+  applyLogicalFastTier(method, params) {
+    if (!shouldMapFastMethod(method)) return params;
+    if (!params || typeof params !== "object" || params.serviceTier !== "fast") return params;
+    const modelId = this.resolveEffectiveModel(extractThreadId(params), params?.model);
+    const mapped = applyFastTierToParams(params, this.fastModes.getIndex(), modelId);
+    return mapped;
+  }
+
+  emitModelQuotaBreach({ threadId = null, runId = null, status, phase }) {
+    const breach = {
+      runId,
+      threadId,
+      reason: "model_free_quota_exceeded",
+      detail: {
+        phase,
+        modelId: status.modelId,
+        usage: status.usage,
+        limits: status.rule?.limits ?? null,
+        breaches: status.breaches,
+        message: status.reason,
+      },
+    };
+    const event = this.store.appendEvent({
+      threadId,
+      runId,
+      source: "gateway",
+      kind: "gateway/budgetExceeded",
+      payload: breach,
+    });
+    this.broadcastGatewayEvent(event);
+    this.broadcastWsNotification("gateway/budgetExceeded", breach);
+    return breach;
+  }
+
+  enforceModelQuotaBeforeTurn(threadId, explicitModel = null) {
+    const effectiveModel = this.resolveEffectiveModel(threadId, explicitModel);
+    if (!effectiveModel) return;
+    const check = this.modelQuotaGuard.checkBeforeTurn(effectiveModel);
+    if (check.allowed) return;
+
+    this.emitModelQuotaBreach({
+      threadId,
+      runId: null,
+      status: check.status,
+      phase: "pre_turn",
+    });
+    const err = new Error(check.reason || `Model quota exceeded for ${effectiveModel}`);
+    err.code = -32001;
+    err.statusCode = 429;
+    err.data = {
+      reason: "model_free_quota_exceeded",
+      quota: check.status,
+    };
+    throw err;
+  }
+
+  async tripModelQuotaMidTurn(activeRun, status) {
+    if (!activeRun || activeRun.status === "budget_exceeded") return;
+    this.budgetGuard.disarmRun(activeRun.runId);
+    this.store.updateRun(activeRun.runId, {
+      status: "budget_exceeded",
+      endedAt: Date.now(),
+      exitReason: "model_free_quota_exceeded",
+    });
+    try {
+      await this.engine.request("turn/interrupt", {
+        threadId: activeRun.threadId,
+        ...(activeRun.turnId ? { turnId: activeRun.turnId } : {}),
+      });
+    } catch {
+      // Best-effort interrupt if turn already exited
+    }
+    this.emitModelQuotaBreach({
+      threadId: activeRun.threadId,
+      runId: activeRun.runId,
+      status,
+      phase: "mid_turn",
+    });
+  }
+
   async stop() {
     this.triggerEngine.stop();
     this.budgetGuard.stop();
@@ -340,6 +460,14 @@ export class CodexGateway {
   }
 
   handleUpstreamNotification(method, params) {
+    if (EPHEMERAL_NOISE_NOTIFICATIONS.has(method)) {
+      const rpcFrame = { jsonrpc: "2.0", method, params };
+      for (const client of this.wsClients) {
+        safeSend(client.ws, rpcFrame);
+      }
+      return;
+    }
+
     const threadId = extractThreadId(params);
     const turnId = extractTurnId(params);
     const notifCwd = params?.cwd || params?.thread?.cwd || null;
@@ -355,9 +483,20 @@ export class CodexGateway {
         activeRun = this.store.updateRun(activeRun.runId, { turnId, status: "running" });
       }
       this.budgetGuard.observeTurnStarted(activeRun);
-    } else if (method === "thread/tokenUsage/updated" && activeRun && params && typeof params === "object") {
-      this.store.updateRun(activeRun.runId, { usage: params });
-      this.budgetGuard.observeTokenUsage(activeRun, params);
+    } else if (method === "thread/tokenUsage/updated" && params && typeof params === "object") {
+      if (activeRun) {
+        this.store.updateRun(activeRun.runId, { usage: params });
+        this.budgetGuard.observeTokenUsage(activeRun, params);
+        const effectiveModel = this.resolveEffectiveModel(activeRun.threadId, null);
+        if (effectiveModel) {
+          const quotaCheck = this.modelQuotaGuard.checkMidTurn(effectiveModel, params);
+          if (!quotaCheck.allowed) {
+            void this.tripModelQuotaMidTurn(activeRun, quotaCheck.status);
+          }
+        }
+      } else if (threadId) {
+        this.budgetGuard.recordThreadTokenUsage(threadId, params);
+      }
     } else if (method === "serverRequest/resolved" && params && typeof params === "object") {
       const resolvedId = params.requestId ?? params.id;
       if (resolvedId !== undefined && resolvedId !== null) {
@@ -368,8 +507,12 @@ export class CodexGateway {
         this.budgetGuard.disarmRun(activeRun.runId);
         if (activeRun.status !== "budget_exceeded") {
         const statusValue =
-          params && typeof params === "object" && typeof params.status === "string"
-            ? params.status
+          params && typeof params === "object"
+            ? typeof params.turn?.status === "string"
+              ? params.turn.status
+              : typeof params.status === "string"
+                ? params.status
+                : "completed"
             : "completed";
         const mappedStatus =
           statusValue === "interrupted"
@@ -393,19 +536,15 @@ export class CodexGateway {
       safeSend(client.ws, rpcFrame);
     }
 
-    // Skip persisting high-frequency ephemeral stdout/hook noise to SQLite WAL
-    // (live /ws clients still receive full real-time output verbatim; completed items & turns are persisted).
-    if (!EPHEMERAL_NOISE_NOTIFICATIONS.has(method)) {
-      const event = this.store.appendEvent({
-        threadId,
-        runId: activeRun?.runId ?? null,
-        source: "upstream",
-        kind: method,
-        payload: params ?? null,
-      });
-      // Fan out to all /gw clients (structured event with monotonic seq)
-      this.broadcastGatewayEvent(event);
-    }
+    const event = this.store.appendEvent({
+      threadId,
+      runId: activeRun?.runId ?? null,
+      source: "upstream",
+      kind: method,
+      payload: params ?? null,
+    });
+    // Fan out to all /gw clients (structured event with monotonic seq)
+    this.broadcastGatewayEvent(event);
 
     // Auto-drain durable server-side queue when a turn finishes (even with 0 browsers open!)
     if (method === "turn/completed" && threadId) {
@@ -611,6 +750,57 @@ export class CodexGateway {
     }
   }
 
+  async prepareTurn({
+    threadId,
+    triggerId = null,
+    model = null,
+    cwd = null,
+    budget = null,
+    captureCheckpoint = false,
+    ifActive = "create",
+  }) {
+    this.enforceModelQuotaBeforeTurn(threadId, model);
+    let run = null;
+    if (threadId) {
+      const active = this.store.getActiveRunForThread(threadId);
+      if (!(active && ifActive === "reuse")) {
+        run = this.store.createRun({
+          threadId,
+          triggerId,
+          status: "running",
+          ...(budget ? { budget } : {}),
+        });
+        if (budget) this.budgetGuard.armRun(run);
+      }
+    }
+    const checkpoint = captureCheckpoint
+      ? await this.capturePreTurnCheckpointSafe(threadId, cwd)
+      : null;
+    return { run, checkpoint };
+  }
+
+  commitTurn({ run = null, checkpoint = null, turnId = null } = {}) {
+    if (run?.runId && turnId) {
+      this.store.updateRun(run.runId, { turnId });
+    }
+    if (checkpoint?.checkpointId && turnId) {
+      this.store.bindCheckpointTurn(checkpoint.checkpointId, turnId);
+    }
+  }
+
+  async admitTurn(input = {}) {
+    const prepared = await this.prepareTurn(input);
+    const turnParams = input.turnParams && typeof input.turnParams === "object" ? input.turnParams : {};
+    const threadId = turnParams.threadId || input.threadId;
+    if (turnParams.cwd) this.rememberThreadCwd(threadId, turnParams.cwd);
+    if (typeof turnParams.model === "string") this.rememberThreadModel(threadId, turnParams.model);
+    const mapped = this.applyLogicalFastTier("turn/start", turnParams);
+    const result = await this.engine.request("turn/start", mapped);
+    const turnId = extractTurnId(result);
+    this.commitTurn({ run: prepared.run, checkpoint: prepared.checkpoint, turnId });
+    return { ...prepared, result, turnId };
+  }
+
   async drainQueueForThread(threadId) {
     if (!threadId || this.drainingThreads.has(threadId)) return;
     if (this.store.getActiveRunForThread(threadId)) return;
@@ -620,31 +810,42 @@ export class CodexGateway {
       const next = this.store.claimNextQueuedSubmission(threadId);
       if (!next) return;
 
-      const activeBudget = this.opsService.getActiveBudgetForRun();
-      const run = this.store.createRun({
-        threadId,
-        status: "running",
-        ...(activeBudget ? { budget: activeBudget } : {}),
-      });
-      if (activeBudget) {
-        this.budgetGuard.armRun(run);
-      }
+      const queuedPayload = next.payload || {};
+      let prepared;
       try {
-        const turnParams = { threadId, ...(next.payload || {}) };
+        prepared = await this.prepareTurn({
+          threadId,
+          model: queuedPayload.model ?? null,
+          cwd: queuedPayload.cwd,
+          budget: this.opsService.getActiveBudgetForRun(),
+          captureCheckpoint: true,
+          ifActive: "create",
+        });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        this.store.markQueuedSubmission(next.id, "failed", message);
+        const event = this.store.appendEvent({
+          threadId,
+          source: "gateway",
+          kind: "gateway/queueFailed",
+          payload: { id: next.id, threadId, error: message },
+        });
+        this.broadcastGatewayEvent(event);
+        return;
+      }
+      const run = prepared.run;
+      try {
+        const turnParams = { threadId, ...queuedPayload };
+        const mappedTurnParams = this.applyLogicalFastTier("turn/start", turnParams);
         if (turnParams.cwd) this.rememberThreadCwd(threadId, turnParams.cwd);
-        const preTurnCkpt = await this.capturePreTurnCheckpointSafe(threadId, turnParams.cwd);
-        const result = await this.engine.request("turn/start", turnParams);
+        if (turnParams.model) this.rememberThreadModel(threadId, turnParams.model);
+        const result = await this.engine.request("turn/start", mappedTurnParams);
         const turnId = extractTurnId(result);
-        if (turnId) {
-          this.store.updateRun(run.runId, { turnId });
-          if (preTurnCkpt) {
-            this.store.bindCheckpointTurn(preTurnCkpt.checkpointId, turnId);
-          }
-        }
+        this.commitTurn({ run, checkpoint: prepared.checkpoint, turnId });
         this.store.markQueuedSubmission(next.id, "dispatched");
         const event = this.store.appendEvent({
           threadId,
-          runId: run.runId,
+          runId: run?.runId ?? null,
           source: "gateway",
           kind: "gateway/queueDispatched",
           payload: { id: next.id, threadId, turnId },
@@ -653,15 +854,17 @@ export class CodexGateway {
         this.broadcastWsNotification("gateway/queueDispatched", { id: next.id, threadId, turnId });
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        this.store.updateRun(run.runId, {
-          status: "failed",
-          endedAt: Date.now(),
-          exitReason: message,
-        });
+        if (run?.runId) {
+          this.store.updateRun(run.runId, {
+            status: "failed",
+            endedAt: Date.now(),
+            exitReason: message,
+          });
+        }
         this.store.markQueuedSubmission(next.id, "failed", message);
         const event = this.store.appendEvent({
           threadId,
-          runId: run.runId,
+          runId: run?.runId ?? null,
           source: "gateway",
           kind: "gateway/queueFailed",
           payload: { id: next.id, threadId, error: message },
@@ -815,6 +1018,35 @@ export class CodexGateway {
   }
 
   async forwardClientRequest(method, params) {
+    if (method === "config/read") {
+      const result = await this.engine.request(method, params);
+      const configuredModel = result?.config?.model;
+      if (typeof configuredModel === "string" && configuredModel.trim()) {
+        this.defaultConfiguredModel = configuredModel.trim();
+      }
+      return result;
+    }
+
+    if (method === "model/list") {
+      const result = await this.engine.request(method, params);
+      if (result && typeof result === "object" && Array.isArray(result.data)) {
+        const hasExperientialFree = result.data.some(
+          (entry) =>
+            entry &&
+            typeof entry === "object" &&
+            (entry.model === EXPERIENTIAL_FREE_MODEL_ID || entry.id === EXPERIENTIAL_FREE_MODEL_ID),
+        );
+        if (!hasExperientialFree) {
+          const injected = {
+            ...EXPERIENTIAL_FREE_MODEL_CATALOG_ENTRY,
+            isDefault: this.defaultConfiguredModel === EXPERIENTIAL_FREE_MODEL_ID,
+          };
+          return { ...result, data: [injected, ...result.data] };
+        }
+      }
+      return result;
+    }
+
     if (!this.supportsPaginatedTurns() || !params || typeof params !== "object") {
       return this.engine.request(method, params);
     }
@@ -851,35 +1083,45 @@ export class CodexGateway {
   }
 
   async executeTrackedClientRequest(method, params) {
+    params = this.applyLogicalFastTier(method, params);
     let trackedRun = null;
     let preTurnCkpt = null;
+    if (method === "thread/start" || method === "thread/resume" || method === "thread/fork") {
+      const reqThreadId = extractThreadId(params);
+      if (reqThreadId && typeof params?.model === "string") {
+        this.rememberThreadModel(reqThreadId, params.model);
+      }
+    }
     if (method === "turn/start") {
       const threadId = extractThreadId(params);
       if (threadId && params?.cwd) {
         this.rememberThreadCwd(threadId, params.cwd);
       }
-      if (threadId) {
-        preTurnCkpt = await this.capturePreTurnCheckpointSafe(threadId, params?.cwd);
+      if (threadId && typeof params?.model === "string") {
+        this.rememberThreadModel(threadId, params.model);
       }
-      if (threadId && !this.store.getActiveRunForThread(threadId)) {
-        const activeBudget = this.opsService.getActiveBudgetForRun();
-        trackedRun = this.store.createRun({
-          threadId,
-          status: "running",
-          ...(activeBudget ? { budget: activeBudget } : {}),
-        });
-        if (activeBudget) {
-          this.budgetGuard.armRun(trackedRun);
-        }
-      }
+      const prepared = await this.prepareTurn({
+        threadId,
+        model: typeof params?.model === "string" ? params.model : null,
+        cwd: params?.cwd,
+        budget: this.opsService.getActiveBudgetForRun(),
+        captureCheckpoint: true,
+        ifActive: "reuse",
+      });
+      trackedRun = prepared.run;
+      preTurnCkpt = prepared.checkpoint;
     }
 
     const result = await this.forwardClientRequest(method, params);
     if (result && typeof result === "object") {
       const resThreadId = extractThreadId(result) || extractThreadId(params);
       const resCwd = result.cwd || result.thread?.cwd || params?.cwd;
+      const resModel = result.model || result.thread?.model || params?.model;
       if (resThreadId && resCwd) {
         this.rememberThreadCwd(resThreadId, resCwd);
+      }
+      if (resThreadId && typeof resModel === "string") {
+        this.rememberThreadModel(resThreadId, resModel);
       }
       if (Array.isArray(result.data)) {
         for (const item of result.data) {
@@ -889,13 +1131,11 @@ export class CodexGateway {
         }
       }
     }
-    const startedTurnId = extractTurnId(result);
-    if (preTurnCkpt && startedTurnId) {
-      this.store.bindCheckpointTurn(preTurnCkpt.checkpointId, startedTurnId);
-    }
-    if (trackedRun && startedTurnId) {
-      this.store.updateRun(trackedRun.runId, { turnId: startedTurnId });
-    }
+    this.commitTurn({
+      run: trackedRun,
+      checkpoint: preTurnCkpt,
+      turnId: extractTurnId(result),
+    });
     return result;
   }
 
@@ -1261,6 +1501,15 @@ export class CodexGateway {
         sendJson(200, { budget: this.opsService.setDefaultBudget(body) });
         return true;
       }
+      if (req.method === "GET" && pathname === "/api/gateway/model-quotas") {
+        sendJson(200, { quotas: this.modelQuotaGuard.listQuotaStatuses() });
+        return true;
+      }
+      if (req.method === "PUT" && pathname === "/api/gateway/model-quotas") {
+        const body = await this.readJsonBody(req);
+        sendJson(200, { quota: this.modelQuotaGuard.upsertRule(body) });
+        return true;
+      }
       if (req.method === "GET" && pathname === "/api/gateway/queue") {
         const threadId = parsed.searchParams.get("threadId") || null;
         const includeDone = parsed.searchParams.get("includeDone") === "1";
@@ -1597,10 +1846,20 @@ export class CodexGateway {
   }
 }
 const EPHEMERAL_NOISE_NOTIFICATIONS = new Set([
+  "item/agentMessage/delta",
+  "item/reasoning/summaryTextDelta",
+  "item/reasoning/textDelta",
+  "item/reasoning/summaryPartAdded",
+  "item/plan/delta",
+  "item/mcpToolCall/progress",
   "item/commandExecution/outputDelta",
   "command/exec/outputDelta",
   "process/outputDelta",
   "item/fileChange/outputDelta",
+  "thread/sample/textDelta",
+  "thread/realtime/transcript/delta",
+  "thread/realtime/item/transcript/delta",
+  "thread/realtime/outputAudio/delta",
   "hook/started",
   "hook/completed",
   "mcpServer/startupStatus/updated",

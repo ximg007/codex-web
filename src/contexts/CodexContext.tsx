@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -27,25 +28,10 @@ import type {
   ThreadStatus,
 } from "@/lib/types";
 
-interface CodexContextValue {
+export interface CodexActionsContextValue {
   client: CodexClient;
-  connectionState: ConnectionState;
-  initialized: boolean;
-  serverInfo: InitializeResponse | null;
-  config: Record<string, unknown> | null;
-  rawConfigResponse: ConfigReadResponse | null;
-  models: Model[];
-  skills: SkillMetadata[];
-  mcpServers: McpServerStatus[];
-  rateLimits: GetAccountRateLimitsResponse | null;
-  recentThreads: Thread[];
-  threadSections: ThreadSection[];
-  unreadThreadIds: Set<string>;
-  reconnectEpoch: number;
-  activeThreadId: string | null;
   setActiveThreadId: (threadId: string | null) => void;
   markThreadRead: (threadId: string) => void;
-  threadsLoading: boolean;
   refreshConfig: () => Promise<void>;
   refreshModels: () => Promise<void>;
   refreshSkills: (cwds?: string[], forceReload?: boolean) => Promise<void>;
@@ -65,7 +51,44 @@ interface CodexContextValue {
   ) => void;
 }
 
-const CodexContext = createContext<CodexContextValue | null>(null);
+export interface CodexRuntimeContextValue {
+  connectionState: ConnectionState;
+  initialized: boolean;
+  reconnectEpoch: number;
+  serverInfo: InitializeResponse | null;
+  config: Record<string, unknown> | null;
+  rawConfigResponse: ConfigReadResponse | null;
+  models: Model[];
+  skills: SkillMetadata[];
+  mcpServers: McpServerStatus[];
+}
+
+export interface CodexRateLimitsContextValue {
+  rateLimits: GetAccountRateLimitsResponse | null;
+}
+
+export interface CodexThreadsContextValue {
+  recentThreads: Thread[];
+  threadSections: ThreadSection[];
+  unreadThreadIds: Set<string>;
+  threadsLoading: boolean;
+}
+
+export interface CodexActiveThreadContextValue {
+  activeThreadId: string | null;
+}
+
+export type CodexContextValue = CodexActionsContextValue &
+  CodexRuntimeContextValue &
+  CodexRateLimitsContextValue &
+  CodexThreadsContextValue &
+  CodexActiveThreadContextValue;
+
+const CodexActionsContext = createContext<CodexActionsContextValue | null>(null);
+const CodexRuntimeContext = createContext<CodexRuntimeContextValue | null>(null);
+const CodexRateLimitsContext = createContext<CodexRateLimitsContextValue | null>(null);
+const CodexThreadsContext = createContext<CodexThreadsContextValue | null>(null);
+const CodexActiveThreadContext = createContext<CodexActiveThreadContextValue | null>(null);
 const ACTIVE_THREAD_STORAGE_KEY = "codex-web-active-thread-id";
 
 function readStoredActiveThreadId(): string | null {
@@ -580,52 +603,153 @@ export function CodexProvider({ children }: { children: ReactNode }) {
     };
   }, [client]);
 
+  const actionsValue = useMemo<CodexActionsContextValue>(
+    () => ({
+      client,
+      setActiveThreadId,
+      markThreadRead,
+      refreshConfig,
+      refreshModels,
+      refreshSkills,
+      refreshMcpServers,
+      refreshRateLimits,
+      toggleSkill,
+      reloadMcpServers,
+      refreshRecentThreads,
+      refreshThreadSections,
+      createThreadSection,
+      deleteThreadSection,
+      moveThreadToSection,
+      upsertRecentThread,
+      touchRecentThread,
+    }),
+    [
+      client,
+      setActiveThreadId,
+      markThreadRead,
+      refreshConfig,
+      refreshModels,
+      refreshSkills,
+      refreshMcpServers,
+      refreshRateLimits,
+      toggleSkill,
+      reloadMcpServers,
+      refreshRecentThreads,
+      refreshThreadSections,
+      createThreadSection,
+      deleteThreadSection,
+      moveThreadToSection,
+      upsertRecentThread,
+      touchRecentThread,
+    ],
+  );
+
+  const runtimeValue = useMemo<CodexRuntimeContextValue>(
+    () => ({
+      connectionState,
+      initialized,
+      reconnectEpoch,
+      serverInfo,
+      config,
+      rawConfigResponse,
+      models,
+      skills,
+      mcpServers,
+    }),
+    [
+      connectionState,
+      initialized,
+      reconnectEpoch,
+      serverInfo,
+      config,
+      rawConfigResponse,
+      models,
+      skills,
+      mcpServers,
+    ],
+  );
+
+  const rateLimitsValue = useMemo<CodexRateLimitsContextValue>(
+    () => ({ rateLimits }),
+    [rateLimits],
+  );
+
+  const threadsValue = useMemo<CodexThreadsContextValue>(
+    () => ({
+      recentThreads,
+      threadSections,
+      unreadThreadIds,
+      threadsLoading,
+    }),
+    [recentThreads, threadSections, unreadThreadIds, threadsLoading],
+  );
+
+  const activeThreadValue = useMemo<CodexActiveThreadContextValue>(
+    () => ({ activeThreadId }),
+    [activeThreadId],
+  );
+
   return (
-    <CodexContext.Provider
-      value={{
-        client,
-        connectionState,
-        initialized,
-        serverInfo,
-        config,
-        rawConfigResponse,
-        models,
-        skills,
-        mcpServers,
-        rateLimits,
-        recentThreads,
-        threadSections,
-        unreadThreadIds,
-        reconnectEpoch,
-        activeThreadId,
-        setActiveThreadId,
-        markThreadRead,
-        threadsLoading,
-        refreshConfig,
-        refreshModels,
-        refreshSkills,
-        refreshMcpServers,
-        refreshRateLimits,
-        toggleSkill,
-        reloadMcpServers,
-        refreshRecentThreads,
-        refreshThreadSections,
-        createThreadSection,
-        deleteThreadSection,
-        moveThreadToSection,
-        upsertRecentThread,
-        touchRecentThread,
-      }}
-    >
-      {children}
-    </CodexContext.Provider>
+    <CodexActionsContext.Provider value={actionsValue}>
+      <CodexRuntimeContext.Provider value={runtimeValue}>
+        <CodexRateLimitsContext.Provider value={rateLimitsValue}>
+          <CodexThreadsContext.Provider value={threadsValue}>
+            <CodexActiveThreadContext.Provider value={activeThreadValue}>
+              {children}
+            </CodexActiveThreadContext.Provider>
+          </CodexThreadsContext.Provider>
+        </CodexRateLimitsContext.Provider>
+      </CodexRuntimeContext.Provider>
+    </CodexActionsContext.Provider>
   );
 }
 
-export function useCodex(): CodexContextValue {
-  const ctx = useContext(CodexContext);
-  if (!ctx) throw new Error("useCodex must be used within CodexProvider");
+export function useCodexActions(): CodexActionsContextValue {
+  const ctx = useContext(CodexActionsContext);
+  if (!ctx) throw new Error("useCodexActions must be used within CodexProvider");
   return ctx;
+}
+
+export function useCodexRuntime(): CodexRuntimeContextValue {
+  const ctx = useContext(CodexRuntimeContext);
+  if (!ctx) throw new Error("useCodexRuntime must be used within CodexProvider");
+  return ctx;
+}
+
+export function useCodexRateLimits(): CodexRateLimitsContextValue {
+  const ctx = useContext(CodexRateLimitsContext);
+  if (!ctx) throw new Error("useCodexRateLimits must be used within CodexProvider");
+  return ctx;
+}
+
+export function useCodexThreads(): CodexThreadsContextValue {
+  const ctx = useContext(CodexThreadsContext);
+  if (!ctx) throw new Error("useCodexThreads must be used within CodexProvider");
+  return ctx;
+}
+
+export function useCodexActiveThread(): CodexActiveThreadContextValue {
+  const ctx = useContext(CodexActiveThreadContext);
+  if (!ctx) throw new Error("useCodexActiveThread must be used within CodexProvider");
+  return ctx;
+}
+
+export function useCodex(): CodexContextValue {
+  const actions = useCodexActions();
+  const runtime = useCodexRuntime();
+  const rateLimits = useCodexRateLimits();
+  const threads = useCodexThreads();
+  const activeThread = useCodexActiveThread();
+  return useMemo(
+    () => ({
+      ...actions,
+      ...runtime,
+      ...rateLimits,
+      ...threads,
+      ...activeThread,
+    }),
+    [actions, runtime, rateLimits, threads, activeThread],
+  );
 }
 
 // Re-export for convenience

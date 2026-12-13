@@ -22,7 +22,11 @@ import {
   Search,
   History,
 } from "lucide-react";
-import { useCodex } from "@/contexts/CodexContext";
+import {
+  useCodexActions,
+  useCodexActiveThread,
+  useCodexRuntime,
+} from "@/contexts/CodexContext";
 import { cn, formatTime } from "@/lib/utils";
 import type {
   PendingServerRequest,
@@ -36,6 +40,13 @@ import {
   type SimpleApprovalPolicy,
 } from "@/lib/policy";
 import { exportThreadToMarkdown } from "@/lib/thread-export";
+import {
+  fastServiceTier,
+  isFastTierId,
+  LOGICAL_FAST_TIER,
+  readStoredFastMode,
+  writeStoredFastMode,
+} from "@/lib/service-tier";
 import { sanitizeSafeFilename, triggerUtf8Download } from "@/lib/text-encoding";
 import { searchThreadItems } from "@/lib/thread-search";
 import {
@@ -64,14 +75,23 @@ import type { ReviewTarget } from "@/lib/protocol/generated/v2/ReviewTarget";
 import { ActiveWorkStrip, LiveElapsed } from "@/components/ChatTiming";
 import { ProcessTraceGroup } from "@/components/ProcessTraceGroup";
 import { ProcessVisibilityControl } from "@/components/ProcessVisibilityControl";
+import {
+  VirtualizedTimelineList,
+  type VirtualTimelineRow,
+  type VirtualizedTimelineListHandle,
+} from "@/components/VirtualizedTimelineList";
 import { resolveActiveTurnStartedAtMs } from "@/lib/timing";
 import {
   buildTimelineSegments,
   countProcessItems,
   getStoredProcessVisibility,
   nextProcessVisibilityMode,
+  resolveProcessGroupDisplay,
+  reuseStableTimelineSegments,
   saveProcessVisibility,
+  type ProcessGroupEntry,
   type ProcessVisibilityMode,
+  type TimelineSegment,
 } from "@/lib/process-visibility";
 import ModelSelector from "@/components/ModelSelector";
 import {
@@ -112,6 +132,11 @@ function formatCompactNumber(value: number): string {
 export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
   const {
     client,
+    setActiveThreadId,
+    upsertRecentThread,
+    touchRecentThread,
+  } = useCodexActions();
+  const {
     initialized,
     connectionState,
     reconnectEpoch,
@@ -119,11 +144,8 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
     config,
     models,
     skills,
-    activeThreadId,
-    setActiveThreadId,
-    upsertRecentThread,
-    touchRecentThread,
-  } = useCodex();
+  } = useCodexRuntime();
+  const { activeThreadId } = useCodexActiveThread();
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams] = useSearchParams();
@@ -169,6 +191,8 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
   const [forking, setForking] = useState(false);
   const [newChatKey, setNewChatKey] = useState(0);
   const [effort, setEffort] = useState<string | null>(null);
+  const [fastEnabled, setFastEnabled] = useState(false);
+  const fastChoiceRef = useRef<{ scope: string; enabled: boolean } | null>(null);
   const [cwdOverride, setCwdOverride] = useState("");
   const approvalPolicy: SimpleApprovalPolicy = "never";
   const sandboxMode: SandboxMode = "danger-full-access";
@@ -191,8 +215,11 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
   } | null>(null);
   const [undoingRestore, setUndoingRestore] = useState(false);
   const [pinnedItemIds, setPinnedItemIds] = useState<string[]>([]);
+  const pinnedItemIdSet = useMemo(() => new Set(pinnedItemIds), [pinnedItemIds]);
+  const prevTimelineSegmentsRef = useRef<TimelineSegment[]>([]);
 
   const scrollRef = useRef<HTMLDivElement>(null);
+  const timelineListRef = useRef<VirtualizedTimelineListHandle>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const nameInputRef = useRef<HTMLInputElement>(null);
   const generationRef = useRef(0);
@@ -252,6 +279,53 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
       setEffort(config.model_reasoning_effort);
     }
   }, [state.reasoningEffort, config]);
+
+  const selectedFastTier = useMemo(() => {
+    const entry = models.find(
+      (item) => item.model === threadModel.model || item.id === threadModel.model,
+    );
+    return fastServiceTier(entry);
+  }, [models, threadModel.model]);
+
+  const turnServiceTier = selectedFastTier ? (fastEnabled ? LOGICAL_FAST_TIER : "default") : undefined;
+
+  useEffect(() => {
+    const modelId = threadModel.model;
+    const pendingScope = `new:${modelId}`;
+    const scope = `${state.threadId ?? "new"}:${modelId}`;
+    if (state.threadId && fastChoiceRef.current?.scope === pendingScope) {
+      fastChoiceRef.current = { scope, enabled: fastChoiceRef.current.enabled };
+    }
+    if (fastChoiceRef.current?.scope === scope) {
+      setFastEnabled(fastChoiceRef.current.enabled);
+      return;
+    }
+    if (!selectedFastTier) {
+      setFastEnabled(false);
+      return;
+    }
+    if (isFastTierId(state.serviceTier)) {
+      setFastEnabled(true);
+      return;
+    }
+    const stored = readStoredFastMode(modelId);
+    setFastEnabled(stored === true);
+  }, [threadModel.model, state.threadId, state.serviceTier, selectedFastTier]);
+
+  const handleFastModeChange = useCallback(
+    (enabled: boolean) => {
+      const modelId = threadModel.model;
+      const scope = `${state.threadId ?? "new"}:${modelId}`;
+      fastChoiceRef.current = { scope, enabled };
+      setFastEnabled(enabled);
+      writeStoredFastMode(modelId, enabled);
+      setState((prev) => ({
+        ...prev,
+        serviceTier: enabled ? LOGICAL_FAST_TIER : null,
+      }));
+    },
+    [threadModel.model, state.threadId, selectedFastTier],
+  );
 
   useEffect(() => {
     if (state.cwd) {
@@ -368,10 +442,14 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
   }, []);
 
   const scrollToBottom = useCallback(() => {
-    scrollRef.current?.scrollTo({
-      top: scrollRef.current.scrollHeight,
-      behavior: "smooth",
-    });
+    if (timelineListRef.current) {
+      timelineListRef.current.scrollToBottom("smooth");
+    } else {
+      scrollRef.current?.scrollTo({
+        top: scrollRef.current.scrollHeight,
+        behavior: "smooth",
+      });
+    }
     setScrolledUp(false);
   }, []);
 
@@ -446,8 +524,12 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
   );
 
   const handleJumpToItem = useCallback((itemId: string) => {
+    if (!itemId) return;
+    if (timelineListRef.current?.scrollToItemKey(itemId, "smooth")) {
+      return;
+    }
     const container = scrollRef.current;
-    if (!container || !itemId) return;
+    if (!container) return;
     const el = container.querySelector(`[data-thread-item-id="${CSS.escape(itemId)}"]`);
     if (el instanceof HTMLElement) {
       el.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -509,6 +591,7 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
         const resp = await client.startTurn(state.threadId!, text, {
           model: threadModel.model || undefined,
           effort: effort || undefined,
+          serviceTier: turnServiceTier,
           approvalPolicy,
           sandboxPolicy: sandboxModeToPolicy(sandboxMode, effectiveCwd),
           cwd: effectiveCwd,
@@ -583,6 +666,7 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
       client,
       threadModel.model,
       effort,
+      turnServiceTier,
       touchRecentThread,
     ],
   );
@@ -748,6 +832,7 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
             model: prev.model,
             modelProvider: prev.modelProvider,
             reasoningEffort: prev.reasoningEffort,
+            serviceTier: prev.serviceTier,
             approvalPolicy: prev.approvalPolicy,
             sandbox: prev.sandbox,
             cwd: prev.cwd,
@@ -978,6 +1063,7 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
                 model: prev.model,
                 modelProvider: prev.modelProvider,
                 reasoningEffort: prev.reasoningEffort,
+                serviceTier: prev.serviceTier,
                 approvalPolicy: prev.approvalPolicy,
                 sandbox: prev.sandbox,
                 cwd: prev.cwd,
@@ -999,6 +1085,7 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
           const resp = await client.startTurn(threadId, displayText, {
             model: threadModel.model || undefined,
             effort: effort || undefined,
+            serviceTier: turnServiceTier,
             approvalPolicy,
             sandboxPolicy: sandboxModeToPolicy(sandboxMode, effectiveCwd),
             cwd: effectiveCwd,
@@ -1048,6 +1135,7 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
       touchRecentThread,
       threadModel.model,
       effort,
+      turnServiceTier,
       approvalPolicy,
       sandboxMode,
       insertIntoComposer,
@@ -1381,8 +1469,8 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
     searchMatches.length > 0 ? searchMatches[activeMatchIndex % searchMatches.length] : null;
 
   const timelineSegments = useMemo(
-    () =>
-      buildTimelineSegments(state.items, {
+    () => {
+      const next = buildTimelineSegments(state.items, {
         mode: processVisibility,
         itemTurnIds: state.itemTurnIds,
         turnActive: state.turnActive,
@@ -1394,7 +1482,11 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
           streamingPlans: state.streamingPlans,
           streamingMcpProgress: state.streamingMcpProgress,
         },
-      }),
+      });
+      const stabilized = reuseStableTimelineSegments(prevTimelineSegmentsRef.current, next);
+      prevTimelineSegmentsRef.current = stabilized;
+      return stabilized;
+    },
     [
       processVisibility,
       state.items,
@@ -1472,6 +1564,9 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
     if (!scrollRef.current) return;
     const escaped = CSS.escape ? CSS.escape(itemKey) : itemKey;
     const scrollToTarget = () => {
+      if (timelineListRef.current?.scrollToItemKey(itemKey, "smooth")) {
+        return true;
+      }
       const targetEl = scrollRef.current?.querySelector(
         `[data-thread-item-id="${escaped}"]`,
       );
@@ -1501,6 +1596,9 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
 
   useEffect(() => {
     if (!activeSearchMatch || !scrollRef.current) return;
+    if (timelineListRef.current?.scrollToItemKey(activeSearchMatch.itemId, "smooth")) {
+      return;
+    }
     const targetEl = scrollRef.current.querySelector(
       `[data-thread-item-id="${CSS.escape ? CSS.escape(activeSearchMatch.itemId) : activeSearchMatch.itemId}"]`,
     );
@@ -1513,6 +1611,210 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
     () => extractComposerContextFromThread(state.items, state.turnPlan, state.lastTurnFailed),
     [state.items, state.turnPlan, state.lastTurnFailed],
   );
+
+  const streamingStateRef = useRef({
+    streamingMessages: state.streamingMessages,
+    streamingReasoning: state.streamingReasoning,
+    streamingCommandOutput: state.streamingCommandOutput,
+    streamingPlans: state.streamingPlans,
+    streamingMcpProgress: state.streamingMcpProgress,
+  });
+  streamingStateRef.current = {
+    streamingMessages: state.streamingMessages,
+    streamingReasoning: state.streamingReasoning,
+    streamingCommandOutput: state.streamingCommandOutput,
+    streamingPlans: state.streamingPlans,
+    streamingMcpProgress: state.streamingMcpProgress,
+  };
+
+  const renderTimelineEntry = useCallback(
+    (
+      item: ThreadItem,
+      itemKey: string,
+      options: {
+        compactCommentary?: boolean;
+        defaultExpandReasoning?: boolean;
+      } = {},
+    ) => {
+      const itemTurnId = item.id ? state.itemTurnIds[item.id] : undefined;
+      const streaming = streamingStateRef.current;
+      return (
+        <ThreadTimelineItem
+          key={itemKey}
+          item={item}
+          itemKey={itemKey}
+          itemTurnId={itemTurnId}
+          turnTiming={itemTurnId ? state.turnTimings[itemTurnId] : undefined}
+          turnTokenUsage={itemTurnId ? state.turnTokenUsages[itemTurnId] ?? null : null}
+          isLastAssistantInTurn={Boolean(
+            itemTurnId &&
+              item.type === "agentMessage" &&
+              item.id &&
+              lastAssistantIdByTurn[itemTurnId] === item.id,
+          )}
+          turnCheckpoint={itemTurnId ? turnCheckpoints[itemTurnId] ?? null : null}
+          turnFileChanges={itemTurnId ? turnFileChangesByTurn[itemTurnId] ?? null : null}
+          isSearchHit={activeSearchMatch?.itemId === itemKey}
+          isEditing={editingItemKey === itemKey}
+          isPinned={Boolean(item.id && pinnedItemIdSet.has(item.id))}
+          compactCommentary={Boolean(options.compactCommentary)}
+          defaultExpandReasoning={Boolean(options.defaultExpandReasoning)}
+          connectionOpen={connectionState === "open"}
+          turnActive={state.turnActive}
+          readOnlyMode={readOnlyMode}
+          streamingText={streaming.streamingMessages[item.id]}
+          streamingReasoning={streaming.streamingReasoning[item.id]}
+          streamingCommandOutput={streaming.streamingCommandOutput[item.id]}
+          streamingPlan={streaming.streamingPlans[item.id]}
+          streamingMcpProgress={streaming.streamingMcpProgress[item.id]}
+          onStartEditMessage={setEditingItemKey}
+          onCancelEditMessage={handleCancelEditMessage}
+          onSubmitEditMessage={handleSubmitEditMessage}
+          onPreviewCheckpoint={previewWorkspaceCheckpoint}
+          onJumpToFileChange={handleJumpToTimelineItem}
+          onTogglePinItem={handleTogglePinItem}
+          onRevertBeforeTurn={handleRevertBeforeTurn}
+          onFork={handleFork}
+          onOpenMessageContextMenu={openMessageContextMenu}
+        />
+      );
+    },
+    [
+      state.itemTurnIds,
+      state.turnTimings,
+      state.turnTokenUsages,
+      state.turnActive,
+      lastAssistantIdByTurn,
+      turnCheckpoints,
+      turnFileChangesByTurn,
+      activeSearchMatch?.itemId,
+      editingItemKey,
+      pinnedItemIdSet,
+      connectionState,
+      readOnlyMode,
+      handleCancelEditMessage,
+      handleSubmitEditMessage,
+      previewWorkspaceCheckpoint,
+      handleJumpToTimelineItem,
+      handleTogglePinItem,
+      handleRevertBeforeTurn,
+      handleFork,
+      openMessageContextMenu,
+    ],
+  );
+
+  const renderProcessGroupEntry = useCallback(
+    (entry: ProcessGroupEntry) =>
+      renderTimelineEntry(entry.item, entry.itemKey, {
+        defaultExpandReasoning: true,
+      }),
+    [renderTimelineEntry],
+  );
+
+  const virtualTimelineRows = useMemo<VirtualTimelineRow[]>(() => {
+    const estimateItemHeight = (item: ThreadItem): number => {
+      if (item.type === "userMessage") return 76;
+      if (item.type === "agentMessage") {
+        const textLen = (state.streamingMessages[item.id] ?? item.text ?? "").length;
+        return Math.min(480, Math.max(96, Math.ceil((textLen / 70) * 24) + 56));
+      }
+      return 96;
+    };
+
+    if (processVisibility === "full") {
+      return state.items.map((item, idx) => {
+        const itemKey = item.id || String(idx);
+        return {
+          key: itemKey,
+          itemKeys: [itemKey],
+          estimateHeight: estimateItemHeight(item),
+          render: () => renderTimelineEntry(item, itemKey),
+        };
+      });
+    }
+
+    const rows: VirtualTimelineRow[] = [];
+    for (const segment of timelineSegments) {
+      if (segment.kind === "item") {
+        const compactCommentary =
+          segment.isCommentary && processVisibility === "compact";
+        rows.push({
+          key: segment.itemKey,
+          itemKeys: [segment.itemKey],
+          estimateHeight: estimateItemHeight(segment.item),
+          render: () =>
+            renderTimelineEntry(segment.item, segment.itemKey, {
+              compactCommentary,
+            }),
+        });
+        continue;
+      }
+
+      const containsSearchHit = Boolean(
+        activeSearchMatch && segment.summary.itemKeys.has(activeSearchMatch.itemId),
+      );
+      const manualExpanded = expandedProcessGroups[segment.id];
+      const resolution = resolveProcessGroupDisplay(processVisibility, segment, {
+        manualExpanded,
+        containsSearchHit,
+      });
+      if (resolution.display === "hidden") {
+        continue;
+      }
+
+      let liveStreamSignature: string | null = null;
+      if (segment.summary.isLive) {
+        liveStreamSignature = segment.entries
+          .map((entry) => {
+            const id = entry.item.id;
+            if (!id) return "";
+            const r = state.streamingReasoning[id];
+            const cmd = state.streamingCommandOutput[id];
+            const plan = state.streamingPlans[id];
+            const mcp = state.streamingMcpProgress[id];
+            const msg = state.streamingMessages[id];
+            if (!r && cmd === undefined && plan === undefined && !mcp && msg === undefined) {
+              return "";
+            }
+            return `${id}:${msg?.length ?? 0}:${r ? `${r.summary.join("").length}/${r.content.join("").length}` : 0}:${cmd?.length ?? 0}:${plan?.length ?? 0}:${mcp?.length ?? 0}`;
+          })
+          .filter(Boolean)
+          .join("|");
+      }
+
+      rows.push({
+        key: segment.id,
+        itemKeys: Array.from(segment.summary.itemKeys),
+        estimateHeight: resolution.display === "expanded" ? 220 : 56,
+        render: () => (
+          <ProcessTraceGroup
+            group={segment}
+            mode={processVisibility}
+            manualExpanded={manualExpanded}
+            containsSearchHit={containsSearchHit}
+            liveStreamSignature={liveStreamSignature}
+            onToggleExpand={handleToggleProcessGroup}
+            renderEntry={renderProcessGroupEntry}
+          />
+        ),
+      });
+    }
+    return rows;
+  }, [
+    processVisibility,
+    state.items,
+    timelineSegments,
+    activeSearchMatch,
+    expandedProcessGroups,
+    state.streamingMessages,
+    state.streamingReasoning,
+    state.streamingCommandOutput,
+    state.streamingPlans,
+    state.streamingMcpProgress,
+    renderTimelineEntry,
+    handleToggleProcessGroup,
+    renderProcessGroupEntry,
+  ]);
 
   if (connectionState !== "open" && !state.threadId) {
     const isReconnecting = connectionState === "reconnecting";
@@ -1716,6 +2018,8 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
             serverModels={models}
             effort={effort}
             onEffortChange={setEffort}
+            serviceTier={fastEnabled ? LOGICAL_FAST_TIER : null}
+            onServiceTierChange={(tier) => handleFastModeChange(tier !== null)}
             disabled={state.turnActive}
           />
         </div>
@@ -1958,90 +2262,12 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
             </div>
           )}
 
-          {(() => {
-            const renderTimelineEntry = (
-              item: ThreadItem,
-              itemKey: string,
-              options: {
-                compactCommentary?: boolean;
-                defaultExpandReasoning?: boolean;
-              } = {},
-            ) => {
-              const itemTurnId = item.id ? state.itemTurnIds[item.id] : undefined;
-              return (
-                <ThreadTimelineItem
-                  key={itemKey}
-                  item={item}
-                  itemKey={itemKey}
-                  itemTurnId={itemTurnId}
-                  turnTiming={itemTurnId ? state.turnTimings[itemTurnId] : undefined}
-                  turnTokenUsage={itemTurnId ? state.turnTokenUsages[itemTurnId] ?? null : null}
-                  isLastAssistantInTurn={Boolean(
-                    itemTurnId &&
-                      item.type === "agentMessage" &&
-                      item.id &&
-                      lastAssistantIdByTurn[itemTurnId] === item.id,
-                  )}
-                  turnCheckpoint={itemTurnId ? turnCheckpoints[itemTurnId] ?? null : null}
-                  turnFileChanges={itemTurnId ? turnFileChangesByTurn[itemTurnId] ?? null : null}
-                  isSearchHit={activeSearchMatch?.itemId === itemKey}
-                  isEditing={editingItemKey === itemKey}
-                  isPinned={Boolean(item.id && pinnedItemIds.includes(item.id))}
-                  compactCommentary={Boolean(options.compactCommentary)}
-                  defaultExpandReasoning={Boolean(options.defaultExpandReasoning)}
-                  connectionOpen={connectionState === "open"}
-                  turnActive={state.turnActive}
-                  readOnlyMode={readOnlyMode}
-                  streamingText={state.streamingMessages[item.id]}
-                  streamingReasoning={state.streamingReasoning[item.id]}
-                  streamingCommandOutput={state.streamingCommandOutput[item.id]}
-                  streamingPlan={state.streamingPlans[item.id]}
-                  streamingMcpProgress={state.streamingMcpProgress[item.id]}
-                  onStartEditMessage={setEditingItemKey}
-                  onCancelEditMessage={handleCancelEditMessage}
-                  onSubmitEditMessage={handleSubmitEditMessage}
-                  onPreviewCheckpoint={previewWorkspaceCheckpoint}
-                  onJumpToFileChange={handleJumpToTimelineItem}
-                  onTogglePinItem={handleTogglePinItem}
-                  onRevertBeforeTurn={handleRevertBeforeTurn}
-                  onFork={handleFork}
-                  onOpenMessageContextMenu={openMessageContextMenu}
-                />
-              );
-            };
-
-            if (processVisibility === "full") {
-              return state.items.map((item, idx) =>
-                renderTimelineEntry(item, item.id || String(idx)),
-              );
-            }
-
-            return timelineSegments.map((segment) => {
-              if (segment.kind === "item") {
-                return renderTimelineEntry(segment.item, segment.itemKey, {
-                  compactCommentary:
-                    segment.isCommentary && processVisibility === "compact",
-                });
-              }
-              return (
-                <ProcessTraceGroup
-                  key={segment.id}
-                  group={segment}
-                  mode={processVisibility}
-                  manualExpanded={expandedProcessGroups[segment.id]}
-                  containsSearchHit={Boolean(
-                    activeSearchMatch && segment.summary.itemKeys.has(activeSearchMatch.itemId),
-                  )}
-                  onToggleExpand={handleToggleProcessGroup}
-                  renderEntry={(entry) =>
-                    renderTimelineEntry(entry.item, entry.itemKey, {
-                      defaultExpandReasoning: true,
-                    })
-                  }
-                />
-              );
-            });
-          })()}
+          <VirtualizedTimelineList
+            ref={timelineListRef}
+            rows={virtualTimelineRows}
+            scrollRef={scrollRef}
+            autoStickToBottom={!scrolledUp}
+          />
 
           {state.turnPlan && (processVisibility !== "clean" || state.turnActive) && (
             <TurnPlanStrip

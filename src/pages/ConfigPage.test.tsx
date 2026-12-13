@@ -20,8 +20,8 @@ const mockClient = {
 const mockRefreshConfig = vi.fn().mockResolvedValue(undefined);
 const mockRefreshModels = vi.fn().mockResolvedValue(undefined);
 
-vi.mock("@/contexts/CodexContext", () => ({
-  useCodex: () => ({
+vi.mock("@/contexts/CodexContext", () => {
+  const getValue = () => ({
     client: mockClient,
     initialized: true,
     serverInfo: {
@@ -39,8 +39,14 @@ vi.mock("@/contexts/CodexContext", () => ({
     },
     refreshConfig: mockRefreshConfig,
     refreshModels: mockRefreshModels,
-  }),
-}));
+  });
+  return {
+    useCodex: getValue,
+    useCodexActions: getValue,
+    useCodexRuntime: getValue,
+    useCodexRateLimits: getValue,
+  };
+});
 
 vi.mock("@/lib/gateway-api", () => ({
   fetchGatewayEngine: (...args: unknown[]) => mockFetchGatewayEngine(...args),

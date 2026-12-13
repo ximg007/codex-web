@@ -27,6 +27,18 @@ function extractCwd(params) {
   return "";
 }
 
+function callSignature(method, params) {
+  const command = extractCommandText(params).trim();
+  if (!command) return "";
+  return `${method}
+${command}`;
+}
+
+function isDeclinedResolution(approval) {
+  const decision = approval?.resolution?.result?.decision ?? approval?.resolution?.decision;
+  return decision === "decline" || decision === "cancel" || decision === "deny";
+}
+
 function matchesRegexSafe(pattern, text) {
   if (!pattern) return true;
   try {
@@ -92,6 +104,25 @@ export class PolicyEngine {
           ruleId: "builtin:deny-write-in-readonly-trigger",
           ruleName: "Deny file/permission writes in read-only trigger",
           reason: `Blocked write/permission approval '${method}' under read-only trigger sandbox`,
+        };
+      }
+    }
+
+    const signature = callSignature(method, params);
+    if (run?.runId && signature && typeof this.store.listApprovalsByRun === "function") {
+      const repeated = this.store.listApprovalsByRun(run.runId).find((approval) => {
+        return (
+          approval?.status === "resolved" &&
+          isDeclinedResolution(approval) &&
+          callSignature(approval.method, approval.params) === signature
+        );
+      });
+      if (repeated) {
+        return {
+          action: "deny",
+          ruleId: "repeat:declined-same-call",
+          ruleName: "Deny a call already declined in this run",
+          reason: "The same command was already declined in this run",
         };
       }
     }
