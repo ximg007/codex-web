@@ -139,6 +139,22 @@ export function providerOfModelId(modelId: string, fallback = "custom"): string 
 /** Provider groups removed from the picker. `experiential` only contained the delisted free Astra model. */
 export const HIDDEN_PROVIDER_GROUPS: ReadonlySet<string> = new Set(["experiential"]);
 
+/** Delisted model ids hidden everywhere in the UI, including bare ids without a provider prefix. */
+const HIDDEN_MODEL_IDS: ReadonlySet<string> = new Set(["gpt-6.3-astra:free"]);
+
+/**
+ * Is this model id delisted from the UI? Stored preferences, the configured
+ * default and live catalogs that still carry it are ignored.
+ */
+export function isHiddenModel(modelId: string | null | undefined): boolean {
+  if (typeof modelId !== "string") return false;
+  const id = modelId.trim();
+  if (!id) return false;
+  const slash = id.indexOf("/");
+  if (slash > 0 && HIDDEN_PROVIDER_GROUPS.has(id.slice(0, slash))) return true;
+  return HIDDEN_MODEL_IDS.has(id);
+}
+
 /**
  * Does the picker offer this model? It needs selectable reasoning levels,
  * unless it is on the explicit allowlist. Hidden groups are never offered.
@@ -146,7 +162,7 @@ export const HIDDEN_PROVIDER_GROUPS: ReadonlySet<string> = new Set(["experientia
 export function hasReasoningLevels(
   model: Pick<ModelInfo, "id" | "provider" | "supportsReasoning" | "reasoningEfforts">,
 ): boolean {
-  if (HIDDEN_PROVIDER_GROUPS.has(model.provider) || model.id.startsWith("experiential/")) return false;
+  if (HIDDEN_PROVIDER_GROUPS.has(model.provider) || isHiddenModel(model.id)) return false;
   if (REASONING_FILTER_EXEMPT.has(model.id)) return true;
   return model.supportsReasoning && model.reasoningEfforts.length > 0;
 }

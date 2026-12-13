@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { customModelInfo, getModelInfo } from "@/lib/models";
+import { customModelInfo, getModelInfo, isHiddenModel } from "@/lib/models";
 
 const STORAGE_KEY = "codex-web:thread-models";
 
@@ -11,7 +11,11 @@ export interface ThreadModel {
 function readMap(): Record<string, ThreadModel> {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    return raw ? (JSON.parse(raw) as Record<string, ThreadModel>) : {};
+    const parsed = raw ? (JSON.parse(raw) as Record<string, ThreadModel>) : {};
+    // Drop preferences that point at delisted models so they never resurface.
+    const kept = Object.fromEntries(Object.entries(parsed).filter(([, entry]) => !isHiddenModel(entry?.model)));
+    if (Object.keys(kept).length !== Object.keys(parsed).length) writeMap(kept);
+    return kept;
   } catch {
     return {};
   }
@@ -52,6 +56,7 @@ export function useThreadModel(
   }, [threadId, defaultModel.model, defaultModel.modelProvider]);
 
   const setSelected = useCallback((model: ThreadModel) => {
+    if (isHiddenModel(model.model)) return;
     setSelectedState(model);
     if (!threadId) return;
     const map = readMap();
@@ -73,13 +78,19 @@ const DEFAULT_KEY = "codex-web:default-model";
 export function readDefaultModel(): ThreadModel | null {
   try {
     const raw = localStorage.getItem(DEFAULT_KEY);
-    return raw ? (JSON.parse(raw) as ThreadModel) : null;
+    const parsed = raw ? (JSON.parse(raw) as ThreadModel) : null;
+    if (parsed && isHiddenModel(parsed.model)) {
+      localStorage.removeItem(DEFAULT_KEY);
+      return null;
+    }
+    return parsed;
   } catch {
     return null;
   }
 }
 
 export function writeDefaultModel(model: ThreadModel) {
+  if (isHiddenModel(model.model)) return;
   try {
     localStorage.setItem(DEFAULT_KEY, JSON.stringify(model));
   } catch {

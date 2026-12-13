@@ -4,6 +4,7 @@ import {
   customModelInfo,
   filterModels,
   HIDDEN_PROVIDER_GROUPS,
+  isHiddenModel,
   getKnownModels,
   getKnownProviders,
   getModelEffortOptions,
@@ -127,5 +128,16 @@ describe("filterModels", () => {
       { id: "zz", label: "zz", models: [extra] },
     ]);
     expect(filterModels(getKnownModels(), "no-such-model-xyz")).toEqual([]);
+  });
+});
+
+describe("isHiddenModel", () => {
+  it("flags the delisted Experiential Astra ids only", () => {
+    expect(isHiddenModel("experiential/gpt-6.3-astra:free")).toBe(true);
+    expect(isHiddenModel(" gpt-6.3-astra:free ")).toBe(true);
+    expect(isHiddenModel("experiential/anything")).toBe(true);
+    expect(isHiddenModel("cursor/gpt-6.3-astra@272k")).toBe(false);
+    expect(isHiddenModel("")).toBe(false);
+    expect(isHiddenModel(null)).toBe(false);
   });
 });
