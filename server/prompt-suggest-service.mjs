@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { createModelAvailability, isModelUnavailableStatus, resolveModelCandidates } from "./magpie-model-fallback.mjs";
 
 const SECRET_PATTERNS = [
   /\bsk-(?:proj-|live-|test-|ant-)?[A-Za-z0-9_-]{16,}\b/,
@@ -19,9 +20,26 @@ const SYNTHETIC_RUN_RE = /^Run\s+[a-f0-9]{6,}\s+on\s+thread\b/i;
 const MIN_PROMPT_LENGTH = 4;
 const MAX_PROMPT_LENGTH = 240;
 const MAX_HISTORY_BYTES = 2 * 1024 * 1024;
-const DEFAULT_AI_COMPLETE_MODEL = "vertex-ai/gemini-3.1-flash-lite";
-const DEFAULT_AI_TIMEOUT_MS = 4500;
+// Tab completion models, tried in order. Picked by latency on the real
+// completion prompt through Magpie (2026-12-14): glm-5p3-flash ~3.8s,
+// deepseek-v41-flash ~4.3s, gpt-5.4-nano ~4.4s. Gemini Flash and cursor/auto
+// took 7-20s and returned empty text. Override with CODEX_AUTOCOMPLETE_MODEL
+// (comma-separated) and CODEX_AUTOCOMPLETE_REASONING_EFFORT.
+export const DEFAULT_AI_COMPLETE_MODELS = Object.freeze([
+  Object.freeze({ model: "cursor/glm-5p3-flash", reasoningEffort: "low" }),
+  Object.freeze({ model: "cursor/deepseek-v41-flash-1017", reasoningEffort: "none" }),
+  Object.freeze({ model: "cursor/gpt-5.4-nano", reasoningEffort: "none" }),
+]);
+const DEFAULT_AI_TIMEOUT_MS = 8000;
 const MAX_AI_CACHE_ENTRIES = 200;
+
+function autocompleteModels(env) {
+  return resolveModelCandidates(
+    DEFAULT_AI_COMPLETE_MODELS,
+    env.CODEX_AUTOCOMPLETE_MODEL,
+    env.CODEX_AUTOCOMPLETE_REASONING_EFFORT,
+  );
+}
 
 function isProcessAlive(pid) {
   if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return false;
@@ -41,7 +59,7 @@ function detectMagpieCompletionEndpoint(env = process.env, homeDir = homedir()) 
       backend: "api",
       apiUrl: explicitUrl,
       apiKey: env.CODEX_AUTOCOMPLETE_API_KEY?.trim() || "api-key",
-      model: env.CODEX_AUTOCOMPLETE_MODEL?.trim() || DEFAULT_AI_COMPLETE_MODEL,
+      models: autocompleteModels(env),
     };
   }
   const gatewayPath = join(homeDir, ".config", "magpie", "gateway.json");
@@ -56,7 +74,7 @@ function detectMagpieCompletionEndpoint(env = process.env, homeDir = homedir()) 
       backend: "magpie",
       apiUrl: `http://${addr}/v1/chat/completions`,
       apiKey: "magpie",
-      model: env.CODEX_AUTOCOMPLETE_MODEL?.trim() || DEFAULT_AI_COMPLETE_MODEL,
+      models: autocompleteModels(env),
     };
   } catch {
     return null;
@@ -161,6 +179,7 @@ export class PromptSuggestService {
     this.homeDir = homeDir;
     this.fetchImpl = fetchImpl;
     this.aiTimeoutMs = aiTimeoutMs;
+    this.modelAvailability = createModelAvailability();
     this.aiCache = new Map();
     this.historyCache = {
       path: null,
@@ -350,11 +369,11 @@ export class PromptSuggestService {
 
     const cacheKey = `${cwd || ""}::${rawPrefix.toLowerCase()}::${String(contextSummary || "").slice(0, 80)}`;
     if (this.aiCache.has(cacheKey)) {
-      const cachedSuffix = this.aiCache.get(cacheKey);
+      const hit = this.aiCache.get(cacheKey);
       return {
-        suffix: cachedSuffix,
+        suffix: hit.suffix,
         backend: endpoint.backend,
-        model: endpoint.model,
+        model: hit.model,
         cached: true,
         latencyMs: Date.now() - startedAt,
       };
@@ -366,60 +385,70 @@ export class PromptSuggestService {
     userPromptLines.push(`用户输入前缀: ${rawPrefix}`);
     userPromptLines.push("请直接输出紧接在前缀后面的自然续写:");
 
-    try {
-      const res = await this.fetchImpl(endpoint.apiUrl, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${endpoint.apiKey}`,
-        },
-        body: JSON.stringify({
-          model: endpoint.model,
-          max_tokens: 80,
-          temperature: 0.2,
-          messages: [
-            {
-              role: "system",
-              content:
-                "你是 AI 编程助手输入框的幽灵文字续写引擎。根据用户输入前缀和上下文，只输出紧接在前缀后面的简短单行续写（8-28字）。严禁重复用户输入前缀，严禁加引号、标签或解释。",
-            },
-            {
-              role: "user",
-              content: userPromptLines.join("\n"),
-            },
-          ],
-        }),
-        signal: AbortSignal.timeout(this.aiTimeoutMs),
-      });
+    const messages = [
+      {
+        role: "system",
+        content:
+          "你是 AI 编程助手输入框的幽灵文字续写引擎。根据用户输入前缀和上下文，只输出紧接在前缀后面的简短单行续写（8-28字）。严禁重复用户输入前缀，严禁加引号、标签或解释。",
+      },
+      { role: "user", content: userPromptLines.join("\n") },
+    ];
+    const result = (suffix, model) => ({
+      suffix,
+      backend: endpoint.backend,
+      ...(model ? { model } : {}),
+      cached: false,
+      latencyMs: Date.now() - startedAt,
+    });
 
-      if (!res.ok) {
-        return { suffix: "", backend: endpoint.backend, model: endpoint.model, cached: false, latencyMs: Date.now() - startedAt };
-      }
-      const payload = await res.json();
-      const rawContent = payload?.choices?.[0]?.message?.content;
-      const contentText =
-        typeof rawContent === "string"
-          ? rawContent
-          : Array.isArray(rawContent)
-            ? rawContent.map((part) => (typeof part?.text === "string" ? part.text : "")).join("")
-            : "";
-      const suffix = sanitizeAiCompletionSuffix(rawPrefix, contentText);
-      if (suffix) {
-        if (this.aiCache.size >= MAX_AI_CACHE_ENTRIES) {
-          const oldestKey = this.aiCache.keys().next().value;
-          if (oldestKey !== undefined) this.aiCache.delete(oldestKey);
+    // Only a delisted/forbidden model (403/404, answered instantly) falls
+    // through to the next candidate. A timeout or server error ends the
+    // attempt, so one pause never waits on several timeouts.
+    let lastModel;
+    for (const candidate of this.modelAvailability.pick(endpoint.models)) {
+      lastModel = candidate.model;
+      try {
+        const res = await this.fetchImpl(endpoint.apiUrl, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${endpoint.apiKey}`,
+          },
+          body: JSON.stringify({
+            model: candidate.model,
+            ...(candidate.reasoningEffort ? { reasoning_effort: candidate.reasoningEffort } : {}),
+            max_tokens: 80,
+            temperature: 0.2,
+            messages,
+          }),
+          signal: AbortSignal.timeout(this.aiTimeoutMs),
+        });
+        if (isModelUnavailableStatus(res.status)) {
+          this.modelAvailability.markUnavailable(candidate.model);
+          continue;
         }
-        this.aiCache.set(cacheKey, suffix);
+        if (!res.ok) return result("", candidate.model);
+        const payload = await res.json();
+        const rawContent = payload?.choices?.[0]?.message?.content;
+        const contentText =
+          typeof rawContent === "string"
+            ? rawContent
+            : Array.isArray(rawContent)
+              ? rawContent.map((part) => (typeof part?.text === "string" ? part.text : "")).join("")
+              : "";
+        const suffix = sanitizeAiCompletionSuffix(rawPrefix, contentText);
+        if (suffix) {
+          if (this.aiCache.size >= MAX_AI_CACHE_ENTRIES) {
+            const oldestKey = this.aiCache.keys().next().value;
+            if (oldestKey !== undefined) this.aiCache.delete(oldestKey);
+          }
+          this.aiCache.set(cacheKey, { suffix, model: candidate.model });
+        }
+        return result(suffix, candidate.model);
+      } catch {
+        return result("", candidate.model);
       }
-      return {
-        suffix,
-        backend: endpoint.backend,
-        model: endpoint.model,
-        cached: false,
-        latencyMs: Date.now() - startedAt,
-      };
-    } catch {
-      return { suffix: "", backend: endpoint.backend, model: endpoint.model, cached: false, latencyMs: Date.now() - startedAt };
     }
+    return result("", lastModel);
   }
 }

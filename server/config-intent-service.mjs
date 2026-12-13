@@ -1,9 +1,21 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { createModelAvailability, isModelUnavailableStatus, resolveModelCandidates } from "./magpie-model-fallback.mjs";
 
-const DEFAULT_INTENT_MODEL = "vertex-ai/gemini-3.5-flash-lite";
-const DEFAULT_TIMEOUT_MS = 4500;
+// Config intent models, tried in order (a delisted model falls through).
+// Override with CODEX_INTENT_MODEL (comma-separated) and
+// CODEX_INTENT_REASONING_EFFORT.
+export const DEFAULT_INTENT_MODELS = Object.freeze([
+  Object.freeze({ model: "cursor/glm-5p3-flash", reasoningEffort: "low" }),
+  Object.freeze({ model: "cursor/deepseek-v41-flash-1017", reasoningEffort: "none" }),
+  Object.freeze({ model: "cursor/gpt-5.4-mini", reasoningEffort: "none" }),
+]);
+const DEFAULT_TIMEOUT_MS = 12000;
+
+function intentModels(env) {
+  return resolveModelCandidates(DEFAULT_INTENT_MODELS, env.CODEX_INTENT_MODEL, env.CODEX_INTENT_REASONING_EFFORT);
+}
 const ALLOWED_SCOPES = new Set(["all", "headless", "interactive"]);
 const ALLOWED_ACTIONS = new Set(["allow", "deny", "ask"]);
 const ALLOWED_TRIGGER_KINDS = new Set(["cron", "fs_watch", "webhook"]);
@@ -27,7 +39,7 @@ function detectMagpieEndpoint(env = process.env, homeDir = homedir()) {
       backend: "api",
       apiUrl: explicitUrl,
       apiKey: env.CODEX_INTENT_API_KEY?.trim() || "api-key",
-      model: env.CODEX_INTENT_MODEL?.trim() || DEFAULT_INTENT_MODEL,
+      models: intentModels(env),
     };
   }
   const gatewayPath = join(homeDir, ".config", "magpie", "gateway.json");
@@ -41,7 +53,7 @@ function detectMagpieEndpoint(env = process.env, homeDir = homedir()) {
       backend: "magpie",
       apiUrl: `http://${addr}/v1/chat/completions`,
       apiKey: "magpie",
-      model: env.CODEX_INTENT_MODEL?.trim() || DEFAULT_INTENT_MODEL,
+      models: intentModels(env),
     };
   } catch {
     return null;
@@ -79,14 +91,37 @@ function extractJsonBlock(rawText) {
   }
 }
 
+const POLICY_METHODS = new Set([
+  "*",
+  "item/commandExecution/requestApproval",
+  "item/fileChange/requestApproval",
+  "item/permissions/requestApproval",
+  "execCommandApproval",
+]);
+
+/**
+ * The policy engine compares `method` exactly, so shorthand from the LLM
+ * ("commandExecution", "fileChange", "all") must become a full approval
+ * method or the rule never fires. Unknown values return null.
+ */
+export function normalizePolicyMethod(raw) {
+  if (typeof raw !== "string") return null;
+  const value = raw.trim();
+  if (!value) return null;
+  if (POLICY_METHODS.has(value)) return value;
+  const key = value.toLowerCase().replace(/[^a-z]/g, "");
+  if (key === "all" || key === "any") return "*";
+  if (/permission/.test(key)) return "item/permissions/requestApproval";
+  if (/filechange|file|patch|edit|write/.test(key)) return "item/fileChange/requestApproval";
+  if (/commandexecution|command|exec|shell/.test(key)) return "item/commandExecution/requestApproval";
+  return null;
+}
+
 function sanitizePolicyConfig(raw, fallbackText) {
   const cfg = raw && typeof raw === "object" ? raw : {};
   const action = ALLOWED_ACTIONS.has(cfg.action) ? cfg.action : "ask";
   const scope = ALLOWED_SCOPES.has(cfg.scope) ? cfg.scope : "all";
-  const method =
-    typeof cfg.method === "string" && cfg.method.trim()
-      ? cfg.method.trim()
-      : "item/commandExecution/requestApproval";
+  const method = normalizePolicyMethod(cfg.method) ?? "item/commandExecution/requestApproval";
   const commandRegex =
     typeof cfg.commandRegex === "string" && cfg.commandRegex.trim() && isSafeRegex(cfg.commandRegex.trim())
       ? cfg.commandRegex.trim()
@@ -305,9 +340,10 @@ export class ConfigIntentService {
           ? `你是 Codex Web 自动化触发器解析器。把用户自然语言转为严格 JSON：{"summary":"一句话中文摘要","config":{"name":"简短中文名","kind":"cron|fs_watch|webhook","spec":{"cron":"5段cron"} 或 {"watchPath":"路径"} 或 {"secret":"密钥"},"promptTemplate":"清晰执行指令","cwd":"${defaultCwd || "/Users/adisonlau/codex-web"}","sandboxProfile":"read-only|workspace-write"}}。仅输出 JSON。`
           : `你是 Codex Web 通知渠道解析器。把用户自然语言转为严格 JSON：{"summary":"一句话中文摘要","config":{"name":"简短中文名","kind":"macos|webhook|telegram|feishu","config":{}}}。仅输出 JSON。`;
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), DEFAULT_TIMEOUT_MS);
-    try {
+    this.modelAvailability ??= createModelAvailability();
+    // A delisted/forbidden model (403/404) falls through to the next
+    // candidate; any other failure drops back to the rule parser.
+    for (const candidate of this.modelAvailability.pick(endpoint.models)) {
       const resp = await this.fetchImpl(endpoint.apiUrl, {
         method: "POST",
         headers: {
@@ -315,7 +351,8 @@ export class ConfigIntentService {
           Authorization: `Bearer ${endpoint.apiKey}`,
         },
         body: JSON.stringify({
-          model: endpoint.model,
+          model: candidate.model,
+          ...(candidate.reasoningEffort ? { reasoning_effort: candidate.reasoningEffort } : {}),
           temperature: 0.1,
           max_tokens: 320,
           messages: [
@@ -323,8 +360,12 @@ export class ConfigIntentService {
             { role: "user", content: text },
           ],
         }),
-        signal: controller.signal,
+        signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS),
       });
+      if (isModelUnavailableStatus(resp.status)) {
+        this.modelAvailability.markUnavailable(candidate.model);
+        continue;
+      }
       if (!resp.ok) return null;
       const data = await resp.json();
       const content = data?.choices?.[0]?.message?.content;
@@ -346,8 +387,7 @@ export class ConfigIntentService {
             : `已由 AI 解析为「${config.name}」配置`,
         config,
       };
-    } finally {
-      clearTimeout(timer);
     }
+    return null;
   }
 }

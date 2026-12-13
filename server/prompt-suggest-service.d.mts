@@ -30,6 +30,13 @@ export function normalizePromptCandidate(raw: string): string;
 export function isEligiblePromptCandidate(raw: string): boolean;
 export function sanitizeAiCompletionSuffix(prefix: string, rawOutput: string): string;
 
+export interface CompletionModelCandidate {
+  model: string;
+  reasoningEffort: string | null;
+}
+
+export const DEFAULT_AI_COMPLETE_MODELS: readonly CompletionModelCandidate[];
+
 export class PromptSuggestService {
   constructor(opts?: {
     store?: GatewayStore | null;

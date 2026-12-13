@@ -1,0 +1,113 @@
+import { describe, expect, it } from "vitest";
+import { MAGPIE_MODELS } from "../src/lib/magpie-models.generated";
+import { ConfigIntentService, DEFAULT_INTENT_MODELS } from "./config-intent-service.mjs";
+import { createModelAvailability, resolveModelCandidates } from "./magpie-model-fallback.mjs";
+import { DEFAULT_AI_COMPLETE_MODELS, PromptSuggestService } from "./prompt-suggest-service.mjs";
+
+const API_URL = "http://127.0.0.1:3425/v1/chat/completions";
+const catalog = new Map(MAGPIE_MODELS.map((entry) => [entry.id, entry]));
+
+function recordingFetch(respond) {
+  const bodies = [];
+  const fetchImpl = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    bodies.push(body);
+    return respond(body);
+  };
+  return { bodies, fetchImpl };
+}
+
+const ok = (content) => ({
+  ok: true,
+  status: 200,
+  json: async () => ({ choices: [{ message: { content } }] }),
+});
+const fail = (status) => ({ ok: false, status, json: async () => ({ error: { message: `HTTP ${status}` } }) });
+
+describe("Magpie side-task models", () => {
+  it.each([
+    ["Tab completion", DEFAULT_AI_COMPLETE_MODELS],
+    ["config intent", DEFAULT_INTENT_MODELS],
+  ])("%s defaults are served by Magpie with a supported effort", (_name, defaults) => {
+    expect(defaults.length).toBeGreaterThan(1);
+    for (const candidate of defaults) {
+      const entry = catalog.get(candidate.model);
+      expect(entry, `${candidate.model} is not in magpie-models.generated.ts; pick another default`).toBeDefined();
+      if (candidate.reasoningEffort) expect(entry.efforts).toContain(candidate.reasoningEffort);
+    }
+  });
+
+  it("lets env override the candidate list", () => {
+    expect(resolveModelCandidates(DEFAULT_AI_COMPLETE_MODELS, " a/x , b/y ", "none")).toEqual([
+      { model: "a/x", reasoningEffort: "none" },
+      { model: "b/y", reasoningEffort: "none" },
+    ]);
+    expect(resolveModelCandidates(DEFAULT_AI_COMPLETE_MODELS, " ", undefined)).toEqual(
+      DEFAULT_AI_COMPLETE_MODELS.map((candidate) => ({ ...candidate })),
+    );
+  });
+
+  it("skips a delisted model until its TTL runs out", () => {
+    let now = 0;
+    const availability = createModelAvailability({ ttlMs: 1000, now: () => now });
+    const candidates = [
+      { model: "a", reasoningEffort: null },
+      { model: "b", reasoningEffort: null },
+    ];
+    availability.markUnavailable("a");
+    expect(availability.pick(candidates).map((c) => c.model)).toEqual(["b"]);
+    availability.markUnavailable("b");
+    // Everything is down: retry all rather than giving up for the whole TTL.
+    expect(availability.pick(candidates).map((c) => c.model)).toEqual(["a", "b"]);
+    now = 1000;
+    expect(availability.isAvailable("a")).toBe(true);
+  });
+
+  it("Tab completion falls through a delisted model and remembers it", async () => {
+    const [first, second] = DEFAULT_AI_COMPLETE_MODELS;
+    const { bodies, fetchImpl } = recordingFetch((body) => (body.model === first.model ? fail(404) : ok("补充单元测试")));
+    const service = new PromptSuggestService({ env: { CODEX_AUTOCOMPLETE_API_URL: API_URL }, fetchImpl });
+
+    const result = await service.completePrompt({ prefix: "给这个模块" });
+    expect(result).toMatchObject({ suffix: "补充单元测试", model: second.model, cached: false });
+    expect(bodies.map((body) => [body.model, body.reasoning_effort])).toEqual([
+      [first.model, first.reasoningEffort],
+      [second.model, second.reasoningEffort],
+    ]);
+
+    await service.completePrompt({ prefix: "帮我把这个函数" });
+    expect(bodies.slice(2).map((body) => body.model)).toEqual([second.model]);
+
+    const cached = await service.completePrompt({ prefix: "给这个模块" });
+    expect(cached).toMatchObject({ suffix: "补充单元测试", model: second.model, cached: true });
+  });
+
+  it("Tab completion does not burn through fallbacks on a failing model", async () => {
+    const { bodies, fetchImpl } = recordingFetch(() => fail(500));
+    const service = new PromptSuggestService({ env: { CODEX_AUTOCOMPLETE_API_URL: API_URL }, fetchImpl });
+    const result = await service.completePrompt({ prefix: "给这个模块" });
+    expect(result.suffix).toBe("");
+    expect(bodies).toHaveLength(1);
+  });
+
+  it("config intent falls through a delisted model", async () => {
+    const [first, second] = DEFAULT_INTENT_MODELS;
+    const reply = JSON.stringify({
+      summary: "禁止执行 rm -rf",
+      config: {
+        name: "禁止 rm -rf",
+        scope: "all",
+        method: "*",
+        commandRegex: "rm -rf",
+        cwdPrefix: null,
+        action: "deny",
+        priority: 10,
+      },
+    });
+    const { bodies, fetchImpl } = recordingFetch((body) => (body.model === first.model ? fail(404) : ok(reply)));
+    const service = new ConfigIntentService({ env: { CODEX_INTENT_API_URL: API_URL }, fetchImpl });
+    const result = await service.parseIntent({ target: "policy", text: "禁止执行 rm -rf" });
+    expect(result.source).toBe("llm");
+    expect(bodies.map((body) => body.model)).toEqual([first.model, second.model]);
+  });
+});

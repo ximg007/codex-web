@@ -281,7 +281,7 @@ flowchart LR
 
   Suggest["usePromptAutocomplete"] -->|"本地匹配"| Local["会话与 history.jsonl"]
   Suggest -->|"停顿后 POST /prompt-complete"| Complete["PromptSuggestService"]
-  Complete --> Magpie2["Magpie flash-lite 续写"]
+  Complete --> Magpie2["Magpie glm-5p3-flash 续写"]
 
   Intent["向导"] -->|"POST /config-intent"| CIS["ConfigIntentService"]
   CIS --> Magpie3["Magpie，失败则规则解析"]
