@@ -33,6 +33,8 @@ export function sanitizeAiCompletionSuffix(prefix: string, rawOutput: string): s
 export interface CompletionModelCandidate {
   model: string;
   reasoningEffort: string | null;
+  /** Per-candidate request timeout; null means the service default. */
+  timeoutMs: number | null;
 }
 
 export const DEFAULT_AI_COMPLETE_MODELS: readonly CompletionModelCandidate[];

@@ -4,13 +4,16 @@ import { join } from "node:path";
 import { createModelAvailability, isModelUnavailableStatus, resolveModelCandidates } from "./magpie-model-fallback.mjs";
 
 // Config intent models, tried in order (a delisted model falls through).
+// Vertex DeepSeek V4.1 Flash parsed 18/18 policy/trigger/channel prompts
+// correctly at ~1.0-1.4s median vs ~4.4s for glm-5p3-flash (2026-12-14).
 // Override with CODEX_INTENT_MODEL (comma-separated) and
 // CODEX_INTENT_REASONING_EFFORT.
 export const DEFAULT_INTENT_MODELS = Object.freeze([
-  Object.freeze({ model: "cursor/glm-5p3-flash", reasoningEffort: "low" }),
-  Object.freeze({ model: "cursor/deepseek-v41-flash-1017", reasoningEffort: "none" }),
-  Object.freeze({ model: "cursor/gpt-5.4-mini", reasoningEffort: "none" }),
+  Object.freeze({ model: "vertex-ai/deepseek-v4.1-flash-1017-maas", reasoningEffort: null, timeoutMs: 6000 }),
+  Object.freeze({ model: "vertex-ai/deepseek-v4.1-flash-maas", reasoningEffort: null, timeoutMs: 6000 }),
+  Object.freeze({ model: "cursor/glm-5p3-flash", reasoningEffort: "low", timeoutMs: 12000 }),
 ]);
+// Used for env-provided models, which carry no timeout of their own.
 const DEFAULT_TIMEOUT_MS = 12000;
 
 function intentModels(env) {
@@ -360,7 +363,7 @@ export class ConfigIntentService {
             { role: "user", content: text },
           ],
         }),
-        signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS),
+        signal: AbortSignal.timeout(candidate.timeoutMs ?? DEFAULT_TIMEOUT_MS),
       });
       if (isModelUnavailableStatus(resp.status)) {
         this.modelAvailability.markUnavailable(candidate.model);

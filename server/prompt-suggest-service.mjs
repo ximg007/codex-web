@@ -1,7 +1,13 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { createModelAvailability, isModelUnavailableStatus, resolveModelCandidates } from "./magpie-model-fallback.mjs";
+import {
+  SLOW_MODEL_TTL_MS,
+  createModelAvailability,
+  isModelUnavailableStatus,
+  isTimeoutError,
+  resolveModelCandidates,
+} from "./magpie-model-fallback.mjs";
 
 const SECRET_PATTERNS = [
   /\bsk-(?:proj-|live-|test-|ant-)?[A-Za-z0-9_-]{16,}\b/,
@@ -20,16 +26,18 @@ const SYNTHETIC_RUN_RE = /^Run\s+[a-f0-9]{6,}\s+on\s+thread\b/i;
 const MIN_PROMPT_LENGTH = 4;
 const MAX_PROMPT_LENGTH = 240;
 const MAX_HISTORY_BYTES = 2 * 1024 * 1024;
-// Tab completion models, tried in order. Picked by latency on the real
-// completion prompt through Magpie (2026-12-14): glm-5p3-flash ~3.8s,
-// deepseek-v41-flash ~4.3s, gpt-5.4-nano ~4.4s. Gemini Flash and cursor/auto
-// took 7-20s and returned empty text. Override with CODEX_AUTOCOMPLETE_MODEL
-// (comma-separated) and CODEX_AUTOCOMPLETE_REASONING_EFFORT.
+// Tab completion models, tried in order, each with its own timeout.
+// Benchmarked on the real completion prompt across all 89 Magpie chat models
+// (2026-12-14): Vertex DeepSeek V4.1 Flash 1017 ~0.75s, Vertex DeepSeek V4.1
+// Flash ~1.2s; every Cursor-routed model took 3.5s+ (glm-5p3-flash ~3.9s).
+// Override with CODEX_AUTOCOMPLETE_MODEL (comma-separated) and
+// CODEX_AUTOCOMPLETE_REASONING_EFFORT.
 export const DEFAULT_AI_COMPLETE_MODELS = Object.freeze([
-  Object.freeze({ model: "cursor/glm-5p3-flash", reasoningEffort: "low" }),
-  Object.freeze({ model: "cursor/deepseek-v41-flash-1017", reasoningEffort: "none" }),
-  Object.freeze({ model: "cursor/gpt-5.4-nano", reasoningEffort: "none" }),
+  Object.freeze({ model: "vertex-ai/deepseek-v4.1-flash-1017-maas", reasoningEffort: null, timeoutMs: 3000 }),
+  Object.freeze({ model: "vertex-ai/deepseek-v4.1-flash-maas", reasoningEffort: null, timeoutMs: 3000 }),
+  Object.freeze({ model: "cursor/glm-5p3-flash", reasoningEffort: "low", timeoutMs: 8000 }),
 ]);
+// Used for env-provided models, which carry no timeout of their own.
 const DEFAULT_AI_TIMEOUT_MS = 8000;
 const MAX_AI_CACHE_ENTRIES = 200;
 
@@ -171,7 +179,7 @@ export class PromptSuggestService {
     env = process.env,
     homeDir = homedir(),
     fetchImpl = globalThis.fetch,
-    aiTimeoutMs = DEFAULT_AI_TIMEOUT_MS,
+    aiTimeoutMs = null,
   } = {}) {
     this.store = store;
     this.historyPath = historyPath || resolveDefaultHistoryPath();
@@ -421,7 +429,7 @@ export class PromptSuggestService {
             temperature: 0.2,
             messages,
           }),
-          signal: AbortSignal.timeout(this.aiTimeoutMs),
+          signal: AbortSignal.timeout(this.aiTimeoutMs ?? candidate.timeoutMs ?? DEFAULT_AI_TIMEOUT_MS),
         });
         if (isModelUnavailableStatus(res.status)) {
           this.modelAvailability.markUnavailable(candidate.model);
@@ -445,7 +453,9 @@ export class PromptSuggestService {
           this.aiCache.set(cacheKey, { suffix, model: candidate.model });
         }
         return result(suffix, candidate.model);
-      } catch {
+      } catch (error) {
+        // A slow model is skipped briefly so the next pause uses a fallback.
+        if (isTimeoutError(error)) this.modelAvailability.markUnavailable(candidate.model, SLOW_MODEL_TTL_MS);
         return result("", candidate.model);
       }
     }

@@ -39,8 +39,8 @@ describe("Magpie side-task models", () => {
 
   it("lets env override the candidate list", () => {
     expect(resolveModelCandidates(DEFAULT_AI_COMPLETE_MODELS, " a/x , b/y ", "none")).toEqual([
-      { model: "a/x", reasoningEffort: "none" },
-      { model: "b/y", reasoningEffort: "none" },
+      { model: "a/x", reasoningEffort: "none", timeoutMs: null },
+      { model: "b/y", reasoningEffort: "none", timeoutMs: null },
     ]);
     expect(resolveModelCandidates(DEFAULT_AI_COMPLETE_MODELS, " ", undefined)).toEqual(
       DEFAULT_AI_COMPLETE_MODELS.map((candidate) => ({ ...candidate })),
@@ -70,7 +70,7 @@ describe("Magpie side-task models", () => {
 
     const result = await service.completePrompt({ prefix: "给这个模块" });
     expect(result).toMatchObject({ suffix: "补充单元测试", model: second.model, cached: false });
-    expect(bodies.map((body) => [body.model, body.reasoning_effort])).toEqual([
+    expect(bodies.map((body) => [body.model, body.reasoning_effort ?? null])).toEqual([
       [first.model, first.reasoningEffort],
       [second.model, second.reasoningEffort],
     ]);
@@ -88,6 +88,26 @@ describe("Magpie side-task models", () => {
     const result = await service.completePrompt({ prefix: "给这个模块" });
     expect(result.suffix).toBe("");
     expect(bodies).toHaveLength(1);
+  });
+
+  it("Tab completion skips a model that timed out on the next request", async () => {
+    const [first, second] = DEFAULT_AI_COMPLETE_MODELS;
+    const { bodies, fetchImpl } = recordingFetch((body) => {
+      if (body.model === first.model) throw Object.assign(new Error("timed out"), { name: "TimeoutError" });
+      return ok("补充单元测试");
+    });
+    const service = new PromptSuggestService({ env: { CODEX_AUTOCOMPLETE_API_URL: API_URL }, fetchImpl });
+    expect((await service.completePrompt({ prefix: "给这个模块" })).suffix).toBe("");
+    const next = await service.completePrompt({ prefix: "帮我把这个函数" });
+    expect(next).toMatchObject({ suffix: "补充单元测试", model: second.model });
+    expect(bodies.map((body) => body.model)).toEqual([first.model, second.model]);
+  });
+
+  it("fast primaries time out sooner than the slower fallback", () => {
+    for (const defaults of [DEFAULT_AI_COMPLETE_MODELS, DEFAULT_INTENT_MODELS]) {
+      expect(defaults.every((c) => typeof c.timeoutMs === "number" && c.timeoutMs > 0)).toBe(true);
+      expect(defaults[0].timeoutMs).toBeLessThan(defaults.at(-1).timeoutMs);
+    }
   });
 
   it("config intent falls through a delisted model", async () => {
