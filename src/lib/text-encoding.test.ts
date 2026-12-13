@@ -4,9 +4,11 @@ import {
   createUtf8ExportBlob,
   decodeTextInput,
   detectAndDecodeBytesToUtf8,
+  detectAndDecodeBytesToUtf8Async,
   detectBytesEncoding,
   encodeToUtf8Bytes,
   extractSanitizedDataTransferText,
+  preloadCharsetDetector,
   readSanitizedClipboard,
   repairLatin1Utf8Mojibake,
   sanitizeExportText,
@@ -105,6 +107,29 @@ describe("text-encoding UTF-8 sanitization & encoding", () => {
     // UTF-8 with BOM
     const utf8Bom = encodeToUtf8Bytes("统一编码", { bom: true });
     expect(detectAndDecodeBytesToUtf8(utf8Bom)).toEqual({ text: "统一编码", encoding: "utf-8-bom" });
+  });
+
+  it("lazily loads jschardet on demand without breaking async byte decoding", async () => {
+    const gbkBytes = Uint8Array.from([0xba, 0xcb, 0xd0, 0xc4, 0xbd, 0xe1, 0xc2, 0xdb]);
+    const res = await detectAndDecodeBytesToUtf8Async(gbkBytes);
+    expect(res).toEqual({ text: "核心结论", encoding: "gb18030" });
+
+    const detector = await preloadCharsetDetector();
+    expect(detector).not.toBeNull();
+    expect(typeof detector?.detect).toBe("function");
+  });
+
+  it("does not accept a successful GB18030 decode of Big5 bytes", () => {
+    const big5Bytes = Uint8Array.from([
+      0xb4, 0xfa, 0xb8, 0xd5, 0xbd, 0x73, 0xbd, 0x58, 0xac, 0x4f, 0xa7, 0x5f, 0xa5, 0xbf, 0xbd,
+      0x54, 0xc3, 0xd1, 0xa7, 0x4f, 0xc1, 0x63, 0xc5, 0xe9, 0xa4, 0xa4, 0xa4, 0xe5, 0xa4, 0xba,
+      0xae, 0x65, 0xa1, 0x41, 0xb3, 0x6f, 0xac, 0x71, 0xa4, 0xe5, 0xa6, 0x72, 0xc0, 0xb3, 0xb8,
+      0xd3, 0xa8, 0xcf, 0xa5, 0xce, 0x20, 0x42, 0x69, 0x67, 0x35, 0xa1, 0x43,
+    ]);
+    expect(detectAndDecodeBytesToUtf8(big5Bytes)).toEqual({
+      text: "測試編碼是否正確識別繁體中文內容，這段文字應該使用 Big5。",
+      encoding: "big5",
+    });
   });
 
   it("reads binary GB18030 clipboard blobs and sanitizes DataTransfer paste streams", async () => {

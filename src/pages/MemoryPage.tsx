@@ -12,7 +12,7 @@ import {
   Loader2,
   Globe,
 } from "lucide-react";
-import { useCodex } from "@/contexts/CodexContext";
+import { useCodexActiveThread } from "@/contexts/CodexContext";
 import { EvolutionInbox } from "@/components/EvolutionInbox";
 import {
   fetchMemoryStatus,
@@ -30,7 +30,7 @@ import { cn } from "@/lib/utils";
 type MemoryTab = "wiki" | "evolution";
 
 export default function MemoryPage() {
-  const { activeThreadId } = useCodex();
+  const { activeThreadId } = useCodexActiveThread();
   const [activeTab, setActiveTab] = useState<MemoryTab>("wiki");
   const [loading, setLoading] = useState(false);
   const [notice, setNotice] = useState<{ ok: boolean; message: string } | null>(null);

@@ -636,3 +636,98 @@ export function resolveProcessGroupDisplay(
   }
   return { display: "hidden", forcedReason: null };
 }
+
+function areProcessSummariesEqual(
+  left: ProcessGroupSummary,
+  right: ProcessGroupSummary,
+): boolean {
+  return (
+    left.totalCount === right.totalCount &&
+    left.fileChangedCount === right.fileChangedCount &&
+    left.failedCount === right.failedCount &&
+    left.isLive === right.isLive &&
+    left.durationMs === right.durationMs &&
+    left.activeLabel === right.activeLabel &&
+    left.firstFailureLabel === right.firstFailureLabel &&
+    left.latestReasoningPreview === right.latestReasoningPreview &&
+    left.counts.reasoning === right.counts.reasoning &&
+    left.counts.command === right.counts.command &&
+    left.counts.fileChange === right.counts.fileChange &&
+    left.counts.tool === right.counts.tool &&
+    left.counts.search === right.counts.search &&
+    left.counts.agent === right.counts.agent &&
+    left.counts.plan === right.counts.plan &&
+    left.counts.commentary === right.counts.commentary
+  );
+}
+
+function areProcessEntriesEqual(
+  left: ProcessGroupEntry[],
+  right: ProcessGroupEntry[],
+): boolean {
+  if (left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i += 1) {
+    if (
+      left[i].item !== right[i].item ||
+      left[i].itemKey !== right[i].itemKey ||
+      left[i].index !== right[i].index ||
+      left[i].category !== right[i].category
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Preserves object identity for unchanged TimelineSegments across streaming updates so
+ * memoized historical `ProcessTraceGroup` instances avoid unnecessary re-renders.
+ */
+export function reuseStableTimelineSegments(
+  prev: TimelineSegment[],
+  next: TimelineSegment[],
+): TimelineSegment[] {
+  if (prev.length === 0 || next.length === 0) return next;
+
+  const prevGroups = new Map<string, ProcessGroupTimelineSegment>();
+  const prevItems = new Map<string, Extract<TimelineSegment, { kind: "item" }>>();
+  for (const seg of prev) {
+    if (seg.kind === "processGroup") {
+      prevGroups.set(seg.id, seg);
+    } else {
+      prevItems.set(seg.itemKey, seg);
+    }
+  }
+
+  let allSameAsPrev = prev.length === next.length;
+  const stabilized = next.map((seg, idx) => {
+    let resolved: TimelineSegment = seg;
+    if (seg.kind === "processGroup") {
+      const prevSeg = prevGroups.get(seg.id);
+      if (
+        prevSeg &&
+        areProcessEntriesEqual(prevSeg.entries, seg.entries) &&
+        areProcessSummariesEqual(prevSeg.summary, seg.summary)
+      ) {
+        resolved = prevSeg;
+      }
+    } else {
+      const prevSeg = prevItems.get(seg.itemKey);
+      if (
+        prevSeg &&
+        prevSeg.item === seg.item &&
+        prevSeg.index === seg.index &&
+        prevSeg.tier === seg.tier &&
+        prevSeg.isCommentary === seg.isCommentary
+      ) {
+        resolved = prevSeg;
+      }
+    }
+    if (allSameAsPrev && prev[idx] !== resolved) {
+      allSameAsPrev = false;
+    }
+    return resolved;
+  });
+
+  return allSameAsPrev ? prev : stabilized;
+}

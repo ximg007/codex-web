@@ -6,8 +6,8 @@ const mockListHooks = vi.fn();
 const mockListInstalledPlugins = vi.fn();
 const mockListPlugins = vi.fn();
 
-vi.mock("@/contexts/CodexContext", () => ({
-  useCodex: () => ({
+vi.mock("@/contexts/CodexContext", () => {
+  const getValue = () => ({
     client: {
       listHooks: mockListHooks,
       listInstalledPlugins: mockListInstalledPlugins,
@@ -22,8 +22,14 @@ vi.mock("@/contexts/CodexContext", () => ({
     refreshRateLimits: vi.fn().mockResolvedValue(undefined),
     toggleSkill: vi.fn().mockResolvedValue(undefined),
     reloadMcpServers: vi.fn().mockResolvedValue(undefined),
-  }),
-}));
+  });
+  return {
+    useCodex: getValue,
+    useCodexActions: getValue,
+    useCodexRuntime: getValue,
+    useCodexRateLimits: getValue,
+  };
+});
 
 describe("ToolsPage P17 hooks/list & plugin/list sections", () => {
   beforeEach(() => {

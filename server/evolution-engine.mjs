@@ -1,4 +1,5 @@
 import { mkdirSync, writeFileSync } from "node:fs";
+import { isPolicyResolution } from "./control-contracts.mjs";
 import { homedir } from "node:os";
 import { dirname, join, resolve, sep, basename } from "node:path";
 
@@ -245,7 +246,7 @@ export class EvolutionDistiller {
     const approvedByPattern = new Map();
     for (const approval of approvals) {
       if (approval.status !== "resolved") continue;
-      if (approval.resolvedBy && String(approval.resolvedBy).startsWith("policy:")) continue;
+      if (isPolicyResolution(approval.resolvedBy)) continue;
       const decision = approval.resolution?.result?.decision ?? approval.resolution?.decision;
       if (decision !== "accept" && decision !== "acceptForSession") continue;
       const cmd = extractCommandText(approval.params);

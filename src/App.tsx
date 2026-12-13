@@ -12,7 +12,12 @@ import {
   ShieldCheck,
   Brain,
 } from "lucide-react";
-import { CodexProvider, useCodex } from "@/contexts/CodexContext";
+import {
+  CodexProvider,
+  useCodexActiveThread,
+  useCodexRateLimits,
+  useCodexRuntime,
+} from "@/contexts/CodexContext";
 import { cn } from "@/lib/utils";
 import type { ConnectionState } from "@/lib/codex-client";
 import {
@@ -78,7 +83,9 @@ function NavTooltip({ label, children, collapsed }: { label: string; children: R
 
 function Sidebar() {
   const { pathname } = useLocation();
-  const { connectionState, serverInfo, rateLimits, mcpServers, activeThreadId } = useCodex();
+  const { connectionState, serverInfo, mcpServers } = useCodexRuntime();
+  const { rateLimits } = useCodexRateLimits();
+  const { activeThreadId } = useCodexActiveThread();
   const primaryQuota = rateLimits?.rateLimits?.primary ?? null;
   const quotaRemaining = primaryQuota
     ? Math.max(0, 100 - Math.round(primaryQuota.usedPercent))

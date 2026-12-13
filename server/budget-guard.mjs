@@ -1,18 +1,26 @@
-function extractTotalTokens(usageParams) {
-  if (!usageParams || typeof usageParams !== "object") return null;
-  const candidates = [
-    usageParams.tokenUsage?.total?.totalTokens,
-    usageParams.tokenUsage?.last?.totalTokens,
-    usageParams.total?.totalTokens,
-    usageParams.last?.totalTokens,
-    usageParams.totalTokens,
-  ];
+function pickFiniteNumber(candidates) {
   for (const val of candidates) {
-    if (typeof val === "number" && Number.isFinite(val)) {
+    if (typeof val === "number" && Number.isFinite(val) && val >= 0) {
       return val;
     }
   }
   return null;
+}
+
+function extractUsageTokens(usageParams) {
+  if (!usageParams || typeof usageParams !== "object") {
+    return { totalTokens: null, lastTokens: null };
+  }
+  const totalTokens = pickFiniteNumber([
+    usageParams.tokenUsage?.total?.totalTokens,
+    usageParams.total?.totalTokens,
+    usageParams.totalTokens,
+  ]);
+  const lastTokens = pickFiniteNumber([
+    usageParams.tokenUsage?.last?.totalTokens,
+    usageParams.last?.totalTokens,
+  ]);
+  return { totalTokens, lastTokens };
 }
 
 /**
@@ -24,13 +32,28 @@ export class BudgetGuard {
     this.engine = engine;
     this.store = store;
     this.onBreach = onBreach;
-    /** @type {Map<string, { runId: string, threadId: string, budget: any, turnCount: number, timer: any, tripped: boolean }>} */
+    /** @type {Map<string, { runId: string, threadId: string, budget: any, turnCount: number, timer: any, tripped: boolean, baselineTotalTokens: number | null, runTokens: number, hasObservedUsage: boolean }>} */
     this.tracked = new Map();
+    /** @type {Map<string, number>} */
+    this.threadCumulativeTokens = new Map();
+  }
+
+  recordThreadTokenUsage(threadId, usageParams) {
+    if (!threadId || typeof threadId !== "string") return;
+    const { totalTokens } = extractUsageTokens(usageParams);
+    if (totalTokens !== null) {
+      this.threadCumulativeTokens.set(threadId, totalTokens);
+    }
   }
 
   armRun(run) {
     if (!run || !run.budget || typeof run.budget !== "object") return;
     this.disarmRun(run.runId);
+
+    const knownBaseline =
+      run.threadId && this.threadCumulativeTokens.has(run.threadId)
+        ? this.threadCumulativeTokens.get(run.threadId)
+        : null;
 
     const entry = {
       runId: run.runId,
@@ -39,6 +62,9 @@ export class BudgetGuard {
       turnCount: 1,
       timer: null,
       tripped: false,
+      baselineTotalTokens: knownBaseline,
+      runTokens: 0,
+      hasObservedUsage: false,
     };
 
     const maxWallClockMs = Number(run.budget.maxWallClockMs);
@@ -87,13 +113,48 @@ export class BudgetGuard {
   observeTokenUsage(run, usageParams) {
     if (!run) return;
     const entry = this.tracked.get(run.runId);
+    const { totalTokens, lastTokens } = extractUsageTokens(usageParams);
+    if (run.threadId && totalTokens !== null) {
+      this.threadCumulativeTokens.set(run.threadId, totalTokens);
+    }
     if (!entry || entry.tripped) return;
+
+    if (totalTokens !== null) {
+      if (!entry.hasObservedUsage) {
+        if (entry.baselineTotalTokens === null) {
+          entry.baselineTotalTokens =
+            lastTokens !== null && totalTokens >= lastTokens
+              ? totalTokens - lastTokens
+              : 0;
+        } else if (totalTokens < entry.baselineTotalTokens) {
+          entry.baselineTotalTokens =
+            lastTokens !== null && totalTokens >= lastTokens
+              ? totalTokens - lastTokens
+              : 0;
+        } else if (lastTokens !== null && totalTokens - entry.baselineTotalTokens > lastTokens) {
+          entry.baselineTotalTokens = totalTokens - lastTokens;
+        }
+        entry.hasObservedUsage = true;
+      } else if (totalTokens < entry.baselineTotalTokens) {
+        entry.baselineTotalTokens =
+          lastTokens !== null && totalTokens >= lastTokens
+            ? totalTokens - lastTokens
+            : 0;
+      }
+      entry.runTokens = Math.max(0, totalTokens - entry.baselineTotalTokens);
+    } else if (lastTokens !== null) {
+      entry.runTokens += lastTokens;
+      entry.hasObservedUsage = true;
+    } else {
+      return;
+    }
+
     const maxTotalTokens = Number(entry.budget.maxTotalTokens);
     if (!Number.isFinite(maxTotalTokens) || maxTotalTokens <= 0) return;
-    const totalTokens = extractTotalTokens(usageParams);
-    if (totalTokens !== null && totalTokens > maxTotalTokens) {
+    if (entry.runTokens > maxTotalTokens) {
       void this.trip(entry, "token_budget_exceeded", {
-        totalTokens,
+        totalTokens: entry.runTokens,
+        ...(totalTokens !== null ? { threadTotalTokens: totalTokens } : {}),
         maxTotalTokens,
       });
     }

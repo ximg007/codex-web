@@ -3,11 +3,13 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import MemoryPage from "./MemoryPage";
 
-vi.mock("@/contexts/CodexContext", () => ({
-  useCodex: () => ({
-    activeThreadId: "thread-active-123",
-  }),
-}));
+vi.mock("@/contexts/CodexContext", () => {
+  const value = { activeThreadId: "thread-active-123" };
+  return {
+    useCodex: () => value,
+    useCodexActiveThread: () => value,
+  };
+});
 
 describe("MemoryPage (/memory)", () => {
   const fetchMock = vi.fn();

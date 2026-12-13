@@ -1,4 +1,34 @@
-import jschardet from "jschardet";
+type JschardetDetector = {
+  detect: (input: string) => { encoding?: string | null; confidence?: number } | null | undefined;
+};
+
+let jschardetModule: JschardetDetector | null = null;
+let jschardetLoadPromise: Promise<JschardetDetector | null> | null = null;
+
+export function preloadCharsetDetector(): Promise<JschardetDetector | null> {
+  if (jschardetModule) return Promise.resolve(jschardetModule);
+  if (!jschardetLoadPromise) {
+    jschardetLoadPromise = import("jschardet")
+      .then((mod) => {
+        const resolved =
+          (mod as unknown as { default?: JschardetDetector }).default ??
+          (mod as unknown as JschardetDetector);
+        jschardetModule = typeof resolved?.detect === "function" ? resolved : null;
+        return jschardetModule;
+      })
+      .catch(() => null);
+  }
+  return jschardetLoadPromise;
+}
+
+function detectWithLoadedJschardet(sample: string) {
+  if (!jschardetModule) return null;
+  try {
+    return jschardetModule.detect(sample) ?? null;
+  } catch {
+    return null;
+  }
+}
 
 const UTF8_ENCODER = new TextEncoder();
 const UTF8_DECODER_STRICT = new TextDecoder("utf-8", { fatal: true });
@@ -18,6 +48,78 @@ const BIG5_DECODER_STRICT = tryCreateDecoder("big5", true);
 const UTF16LE_DECODER_STRICT = tryCreateDecoder("utf-16le", true);
 const UTF16BE_DECODER_STRICT = tryCreateDecoder("utf-16be", true);
 const WIN1252_DECODER = tryCreateDecoder("windows-1252", false);
+
+const HAN_IDEOGRAPH_RE = /[\u4e00-\u9fff]/g;
+
+function strictDecodeLabel(label: string, bytes: Uint8Array): string | null {
+  const decoder =
+    label === "gb18030"
+      ? GB18030_DECODER_STRICT
+      : label === "big5"
+        ? BIG5_DECODER_STRICT
+        : tryCreateDecoder(label, true);
+  if (!decoder) return null;
+  try {
+    const text = decoder.decode(bytes);
+    if (!text || text.includes("\uFFFD")) return null;
+    return text;
+  } catch {
+    return null;
+  }
+}
+
+function countHan(text: string): number {
+  return text.match(HAN_IDEOGRAPH_RE)?.length ?? 0;
+}
+
+/**
+ * GB18030 is a superset and will happily decode many Big5/EUC sequences into the wrong
+ * characters. A successful decode is not identification: compare candidates and only let
+ * a statistical detector win when it is at least as Han-dense as the alternatives.
+ */
+function chooseLegacyCjkDecoding(bytes: Uint8Array): {
+  encoding: string;
+  text: string;
+  confidence: number;
+} | null {
+  const decoded = new Map<string, string>();
+  for (const label of ["gb18030", "big5"]) {
+    const text = strictDecodeLabel(label, bytes);
+    if (text !== null) decoded.set(label, text);
+  }
+
+  const detected = detectWithLoadedJschardet(bytesToBinarySample(bytes));
+  const mapped = mapDetectedCharsetToDecoderLabel(detected?.encoding);
+  const confidence = typeof detected?.confidence === "number" ? detected.confidence : 0;
+  if (mapped && mapped !== "utf-8" && mapped !== "windows-1252") {
+    const text = decoded.get(mapped) ?? strictDecodeLabel(mapped, bytes);
+    if (text !== null) {
+      decoded.set(mapped, text);
+      let bestOther = 0;
+      for (const [label, candidate] of decoded) {
+        if (label === mapped) continue;
+        bestOther = Math.max(bestOther, countHan(candidate));
+      }
+      if (confidence >= 0.2 && (countHan(text) >= bestOther || confidence >= 0.8)) {
+        return { encoding: mapped, text, confidence };
+      }
+    }
+  }
+
+  let best: { encoding: string; text: string; han: number } | null = null;
+  for (const [encoding, text] of decoded) {
+    const han = countHan(text);
+    if (!best || han > best.han || (han === best.han && encoding === "gb18030")) {
+      best = { encoding, text, han };
+    }
+  }
+  if (!best) return null;
+  return {
+    encoding: best.encoding,
+    text: best.text,
+    confidence: best.han > 0 ? 0.6 : 0.3,
+  };
+}
 
 function mapDetectedCharsetToDecoderLabel(rawCharset: string | null | undefined): string | null {
   if (!rawCharset) return null;
@@ -71,17 +173,13 @@ export function detectBytesEncoding(bytes: Uint8Array): {
     UTF8_DECODER_STRICT.decode(bytes);
     return { encoding: "utf-8", confidence: 0.99 };
   } catch {
-    // Not valid UTF-8; use jschardet statistical detector
+    // Not valid UTF-8; try loaded statistical detector or deterministic native decoders
   }
-  try {
-    const detected = jschardet.detect(bytesToBinarySample(bytes));
-    const mapped = mapDetectedCharsetToDecoderLabel(detected?.encoding);
-    if (mapped) {
-      return { encoding: mapped, confidence: detected?.confidence ?? 0 };
-    }
-  } catch {
-    // Fallback below
+  const chosen = chooseLegacyCjkDecoding(bytes);
+  if (chosen) {
+    return { encoding: chosen.encoding, confidence: chosen.confidence };
   }
+  void preloadCharsetDetector();
   return { encoding: "gb18030", confidence: 0 };
 }
 
@@ -177,23 +275,42 @@ export function repairLatin1Utf8Mojibake(input: string): string {
         // Keep original segment
       }
     }
-    try {
-      const detected = jschardet.detect(segment);
-      const label = mapDetectedCharsetToDecoderLabel(detected?.encoding);
-      if (label && label !== "utf-8" && label !== "windows-1252") {
-        const dec = tryCreateDecoder(label, true);
-        const candidate = dec?.decode(bytes);
+    if (BIG5_DECODER_STRICT && bytes.length % 2 === 0) {
+      try {
+        const big5Decoded = BIG5_DECODER_STRICT.decode(bytes);
         if (
-          candidate &&
-          !candidate.includes("\uFFFD") &&
-          candidate.length < segment.length &&
-          CJK_IDEOGRAPH_RE.test(candidate)
+          big5Decoded &&
+          !big5Decoded.includes("\uFFFD") &&
+          big5Decoded.length < segment.length &&
+          CJK_IDEOGRAPH_RE.test(big5Decoded)
         ) {
-          return candidate;
+          return big5Decoded;
         }
+      } catch {
+        // continue
       }
-    } catch {
-      // Keep original segment
+    }
+    const detected = detectWithLoadedJschardet(segment);
+    if (detected) {
+      try {
+        const label = mapDetectedCharsetToDecoderLabel(detected?.encoding);
+        if (label && label !== "utf-8" && label !== "windows-1252") {
+          const dec = tryCreateDecoder(label, true);
+          const candidate = dec?.decode(bytes);
+          if (
+            candidate &&
+            !candidate.includes("\uFFFD") &&
+            candidate.length < segment.length &&
+            CJK_IDEOGRAPH_RE.test(candidate)
+          ) {
+            return candidate;
+          }
+        }
+      } catch {
+        // Keep original segment
+      }
+    } else {
+      void preloadCharsetDetector();
     }
     return segment;
   });
@@ -301,52 +418,36 @@ export function detectAndDecodeBytesToUtf8(input: Uint8Array | ArrayBuffer): {
     // Fall through to legacy CJK encodings
   }
 
-  // 3.5 Statistical detection via jschardet
-  try {
-    const detected = jschardet.detect(bytesToBinarySample(bytes));
-    const mapped = mapDetectedCharsetToDecoderLabel(detected?.encoding);
-    if (mapped && mapped !== "utf-8") {
-      const decoder = tryCreateDecoder(mapped, true);
-      if (decoder) {
-        const decoded = decoder.decode(bytes);
-        if (!decoded.includes("\uFFFD")) {
-          return { text: toUtf8String(decoded), encoding: mapped };
-        }
-      }
-    }
-  } catch {
-    // Continue deterministic CJK fallback cascade
-  }
-
-  // 4. Strict GB18030 (superset of GBK / GB2312)
-  if (GB18030_DECODER_STRICT) {
-    try {
-      const gbkText = GB18030_DECODER_STRICT.decode(bytes);
-      if (!gbkText.includes("\uFFFD")) {
-        return { text: toUtf8String(gbkText), encoding: "gb18030" };
-      }
-    } catch {
-      // continue
-    }
-  }
-
-  // 5. Strict Big5
-  if (BIG5_DECODER_STRICT) {
-    try {
-      const big5Text = BIG5_DECODER_STRICT.decode(bytes);
-      if (!big5Text.includes("\uFFFD")) {
-        return { text: toUtf8String(big5Text), encoding: "big5" };
-      }
-    } catch {
-      // continue
-    }
+  // 4. Legacy CJK. A strict GB18030 decode is not proof of GB18030.
+  const chosen = chooseLegacyCjkDecoding(bytes);
+  if (chosen) {
+    return { text: toUtf8String(chosen.text), encoding: chosen.encoding };
   }
 
   // 6. Windows-1252 / loose UTF-8 fallback
+  if (!jschardetModule) {
+    void preloadCharsetDetector();
+  }
   if (WIN1252_DECODER) {
     return { text: toUtf8String(WIN1252_DECODER.decode(bytes)), encoding: "windows-1252" };
   }
   return { text: toUtf8String(UTF8_DECODER_LOOSE.decode(bytes)), encoding: "utf-8-loose" };
+}
+
+/**
+ * Async variant. BOM, UTF-16, and strict UTF-8 are decisive. Every legacy CJK guess waits
+ * for the statistical detector, because GB18030 can decode Big5 bytes without failing.
+ */
+export async function detectAndDecodeBytesToUtf8Async(
+  input: Uint8Array | ArrayBuffer,
+): Promise<{ text: string; encoding: string }> {
+  const initial = detectAndDecodeBytesToUtf8(input);
+  if (initial.encoding === "utf-8" || initial.encoding === "utf-8-bom" || initial.encoding === "utf-16le" || initial.encoding === "utf-16be") {
+    return initial;
+  }
+  const loaded = await preloadCharsetDetector();
+  if (!loaded) return initial;
+  return detectAndDecodeBytesToUtf8(input);
 }
 
 /**
@@ -429,12 +530,12 @@ export async function readSanitizedClipboard(
         if (item.types.includes("text/plain")) {
           const blob = await item.getType("text/plain");
           const buf = await blob.arrayBuffer();
-          return detectAndDecodeBytesToUtf8(buf);
+          return detectAndDecodeBytesToUtf8Async(buf);
         }
         if (item.types.includes("text/html")) {
           const blob = await item.getType("text/html");
           const buf = await blob.arrayBuffer();
-          const decoded = detectAndDecodeBytesToUtf8(buf);
+          const decoded = await detectAndDecodeBytesToUtf8Async(buf);
           return {
             text: toUtf8String(stripHtmlToPlainText(decoded.text)).trim(),
             encoding: decoded.encoding,

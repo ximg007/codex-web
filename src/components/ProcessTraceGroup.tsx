@@ -116,6 +116,7 @@ export interface ProcessTraceGroupProps {
   mode: ProcessVisibilityMode;
   manualExpanded?: boolean;
   containsSearchHit?: boolean;
+  liveStreamSignature?: string | null;
   onToggleExpand: (groupId: string, nextExpanded: boolean) => void;
   renderEntry: (entry: ProcessGroupEntry) => ReactNode;
 }
@@ -125,6 +126,7 @@ export const ProcessTraceGroup = memo(function ProcessTraceGroup({
   mode,
   manualExpanded,
   containsSearchHit = false,
+  liveStreamSignature: _liveStreamSignature = null,
   onToggleExpand,
   renderEntry,
 }: ProcessTraceGroupProps) {

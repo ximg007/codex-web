@@ -117,6 +117,7 @@ export interface ThreadViewState {
   model: string | null;
   modelProvider: string | null;
   reasoningEffort: string | null;
+  serviceTier: string | null;
   approvalPolicy: AskForApproval | null;
   sandbox: SandboxPolicy | null;
   goal: ThreadGoal | null;
@@ -158,6 +159,7 @@ export function createInitialThreadState(generation = 0): ThreadViewState {
     model: null,
     modelProvider: null,
     reasoningEffort: null,
+    serviceTier: null,
     approvalPolicy: null,
     sandbox: null,
     goal: null,
@@ -196,6 +198,7 @@ export interface ThreadHydrationPayload {
   model?: string | null;
   modelProvider?: string | null;
   reasoningEffort?: string | null;
+  serviceTier?: string | null;
   approvalPolicy?: AskForApproval | null;
   sandbox?: SandboxPolicy | null;
   cwd?: string | null;
@@ -303,6 +306,7 @@ export function hydrateThread(
     model: payload.model ?? payload.thread.model ?? null,
     modelProvider: payload.modelProvider ?? payload.thread.modelProvider ?? null,
     reasoningEffort: payload.reasoningEffort ?? payload.thread.reasoningEffort ?? null,
+    serviceTier: payload.serviceTier ?? null,
     approvalPolicy: payload.approvalPolicy ?? null,
     sandbox: payload.sandbox ?? null,
     items,
@@ -310,7 +314,7 @@ export function hydrateThread(
     turnTimings,
     earlierTurnsCursor: payload.earlierTurnsCursor ?? null,
     activeTurnId,
-    turnActive: activeTurnId !== null,
+    turnActive: activeTurnId !== null || payload.thread.status?.type === "active",
   };
 }
 
@@ -437,7 +441,7 @@ export function reconcileHydratedThread(
       !serverIds.has(existing.id) &&
       !(existing.clientId && serverClientIds.has(existing.clientId)),
   );
-  const turnActive = activeTurnId !== null;
+  const turnActive = activeTurnId !== null || thread.status?.type === "active";
   const preservedEarlierIds = new Set(preservedEarlier.map((item) => item.id));
   const trailingInFlight = turnActive
     ? state.items.filter(
@@ -943,6 +947,8 @@ export function applyServerNotification(
       const enrichedItem: ThreadItem = { ...item, startedAtMs };
       const nextState: ThreadViewState = {
         ...state,
+        turnActive: true,
+        activeTurnId: turnId || state.activeTurnId,
         items: upsertItem(state.items, enrichedItem),
         itemTurnIds:
           turnId && item.id
@@ -1396,6 +1402,45 @@ export function applyServerNotification(
       const requestId = payload.requestId as RequestId | undefined;
       if (requestId === undefined) return state;
       return resolveServerRequest(state, requestId);
+    }
+
+    case "gateway/budgetExceeded": {
+      const reason = typeof payload.reason === "string" ? payload.reason : "budget_exceeded";
+      const detail =
+        payload.detail && typeof payload.detail === "object"
+          ? (payload.detail as Record<string, unknown>)
+          : {};
+      let message: string;
+      if (reason === "token_budget_exceeded") {
+        const used = toFiniteNumber(detail.totalTokens);
+        const limit = toFiniteNumber(detail.maxTotalTokens);
+        const ratio =
+          used !== null && limit !== null
+            ? `（${used.toLocaleString("en-US")} / ${limit.toLocaleString("en-US")}）`
+            : "";
+        message = `任务已被安全护栏自动中断：单次 Token 消耗超过上限${ratio}，可在「观测与守卫」中调整或关闭自动刹车。`;
+      } else if (reason === "turn_budget_exceeded") {
+        const turns = toFiniteNumber(detail.turnCount);
+        const maxTurns = toFiniteNumber(detail.maxTurns);
+        const ratio = turns !== null && maxTurns !== null ? `（${turns} / ${maxTurns}）` : "";
+        message = `任务已被安全护栏自动中断：连续轮次超过上限${ratio}，可在「观测与守卫」中调整或关闭自动刹车。`;
+      } else if (reason === "wall_clock_exceeded") {
+        const maxMs = toFiniteNumber(detail.maxWallClockMs);
+        const mins = maxMs !== null ? `${Math.max(1, Math.round(maxMs / 60000))} 分钟` : "";
+        message = `任务已被安全护栏自动中断：运行时长超过上限${mins ? `（${mins}）` : ""}，可在「观测与守卫」中调整或关闭自动刹车。`;
+      } else if (reason === "model_quota_exceeded" && typeof detail.message === "string" && detail.message.trim()) {
+        message = detail.message.trim();
+      } else {
+        message = `任务已被安全护栏自动中断（${reason}），可在「观测与守卫」查看详情。`;
+      }
+      return {
+        ...state,
+        notices: appendUniqueNotice(state.notices, {
+          id: `budget-${nowMs}-${state.notices.length}`,
+          severity: "warning",
+          message,
+        }),
+      };
     }
 
     case "warning": {

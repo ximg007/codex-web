@@ -1,4 +1,5 @@
 import type { ThreadViewState } from "./thread-reducer";
+import { formatServiceTierLabel } from "./service-tier";
 import type { ThreadItem, UserInput } from "./types";
 import {
   createUtf8ExportBlob,
@@ -76,6 +77,7 @@ export function exportThreadToMarkdown(state: ThreadViewState): string {
     `- **Thread ID**: \`${state.threadId ?? "unknown"}\``,
     state.model ? `- **Model**: \`${state.model}\`` : null,
     state.reasoningEffort ? `- **Reasoning Effort**: \`${state.reasoningEffort}\`` : null,
+    state.serviceTier ? `- **Service Tier**: \`${formatServiceTierLabel(state.serviceTier)}\`` : null,
     state.cwd ? `- **Workspace**: \`${toUtf8String(state.cwd)}\`` : null,
     `- **Exported At**: ${new Date().toISOString()}`,
   ].filter((line): line is string => line !== null);

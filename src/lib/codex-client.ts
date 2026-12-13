@@ -457,6 +457,7 @@ export class CodexClient {
     options?: {
       model?: string | null;
       effort?: string | null;
+      serviceTier?: string | null;
       approvalPolicy?: AskForApproval | null;
       sandboxPolicy?: SandboxPolicy | null;
       cwd?: string | null;
@@ -470,6 +471,7 @@ export class CodexClient {
       input,
       ...(options?.model !== undefined ? { model: options.model } : {}),
       ...(options?.effort !== undefined ? { effort: options.effort } : {}),
+      ...(options?.serviceTier !== undefined ? { serviceTier: options.serviceTier } : {}),
       ...(options?.approvalPolicy !== undefined ? { approvalPolicy: options.approvalPolicy } : {}),
       ...(options?.sandboxPolicy !== undefined ? { sandboxPolicy: options.sandboxPolicy } : {}),
       ...(options?.cwd !== undefined ? { cwd: options.cwd } : {}),

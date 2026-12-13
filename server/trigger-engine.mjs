@@ -1,5 +1,6 @@
 import { watch, existsSync } from "node:fs";
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { filesystemWatchTarget, normalizeTriggerWrite } from "./control-contracts.mjs";
 
 export const DEFAULT_TRIGGER_BUDGET = {
   maxWallClockMs: 300_000,
@@ -107,11 +108,12 @@ function renderPromptTemplate(template, context) {
  * local filesystem watchers, or HMAC-SHA256 signed webhooks — with 0 browsers open.
  */
 export class TriggerEngine {
-  constructor({ engine, store, budgetGuard, onEvent = null, tickIntervalMs = 15_000 }) {
+  constructor({ engine, store, budgetGuard, onEvent = null, tickIntervalMs = 15_000, admitTurn = null }) {
     this.engine = engine;
     this.store = store;
     this.budgetGuard = budgetGuard;
     this.onEvent = onEvent;
+    this.admitTurn = typeof admitTurn === "function" ? admitTurn : null;
     this.tickIntervalMs = tickIntervalMs;
     this.timer = null;
     this.fsWatchers = new Map();
@@ -161,7 +163,7 @@ export class TriggerEngine {
           // invalid cron expression left unscheduled
         }
       }
-      if (trigger.kind === "fs" && trigger.enabled && trigger.spec?.path) {
+      if (filesystemWatchTarget(trigger)) {
         activeFsIds.add(trigger.triggerId);
         this.ensureFsWatcher(trigger);
       }
@@ -181,19 +183,20 @@ export class TriggerEngine {
 
   ensureFsWatcher(trigger) {
     if (this.fsWatchers.has(trigger.triggerId)) return;
-    const targetPath = trigger.spec?.path;
+    const target = filesystemWatchTarget(trigger);
+    const targetPath = target?.path;
     if (!targetPath || !existsSync(targetPath)) return;
     try {
-      const watcher = watch(targetPath, { recursive: Boolean(trigger.spec?.recursive) }, (eventType, filename) => {
+      const watcher = watch(targetPath, { recursive: Boolean(target.recursive) }, (eventType, filename) => {
         const fileStr = filename ? String(filename) : "";
-        if (trigger.spec?.matchRegex) {
+        if (target.matchRegex) {
           try {
-            if (!new RegExp(trigger.spec.matchRegex).test(fileStr)) return;
+            if (!new RegExp(target.matchRegex).test(fileStr)) return;
           } catch {
             return;
           }
         }
-        const debounceMs = Math.max(200, Number(trigger.spec?.debounceMs) || 2000);
+        const debounceMs = Math.max(200, Number(target.debounceMs) || 2000);
         const existing = this.debounceTimers.get(trigger.triggerId);
         if (existing) clearTimeout(existing);
         const timer = setTimeout(() => {
@@ -227,17 +230,18 @@ export class TriggerEngine {
   }
 
   createTrigger(input) {
+    const normalized = normalizeTriggerWrite(input || {});
     const budget = {
       ...DEFAULT_TRIGGER_BUDGET,
-      ...(input.budget && typeof input.budget === "object" ? input.budget : {}),
+      ...(normalized.budget && typeof normalized.budget === "object" ? normalized.budget : {}),
     };
-    let nextRunAt = input.nextRunAt ?? null;
-    if (input.kind === "cron" && input.spec?.cron && nextRunAt === null) {
-      nextRunAt = computeNextCronTime(input.spec.cron, Date.now());
+    let nextRunAt = normalized.nextRunAt ?? null;
+    if (normalized.kind === "cron" && normalized.spec?.cron && nextRunAt === null) {
+      nextRunAt = computeNextCronTime(normalized.spec.cron, Date.now());
     }
     const created = this.store.createTrigger({
-      ...input,
-      sandboxProfile: input.sandboxProfile || "read-only",
+      ...normalized,
+      sandboxProfile: normalized.sandboxProfile || "read-only",
       budget,
       nextRunAt,
     });
@@ -278,27 +282,29 @@ export class TriggerEngine {
         ...DEFAULT_TRIGGER_BUDGET,
         ...(trigger.budget || {}),
       };
-      const run = this.store.createRun({
-        threadId,
-        triggerId,
-        status: "running",
-        budget,
-      });
-      this.budgetGuard.armRun(run);
-
       const promptText = renderPromptTemplate(trigger.promptTemplate, {
         firedAt,
         triggerName: trigger.name,
         event: eventPayload,
       });
-      const turnRes = await this.engine.request("turn/start", {
-        threadId,
-        input: [{ type: "text", text: promptText }],
-      });
-      const turnId = turnRes?.turn?.id || turnRes?.turnId || null;
-      if (turnId) {
-        this.store.updateRun(run.runId, { turnId });
+      if (typeof this.admitTurn !== "function") {
+        throw new Error("TriggerEngine requires admitTurn");
       }
+      const admitted = await this.admitTurn({
+        threadId,
+        triggerId,
+        model: null,
+        cwd: trigger.cwd,
+        budget,
+        captureCheckpoint: false,
+        ifActive: "create",
+        turnParams: {
+          threadId,
+          input: [{ type: "text", text: promptText }],
+        },
+      });
+      const run = admitted.run;
+      const turnId = admitted.turnId ?? null;
       this.store.updateTrigger(triggerId, { lastRunAt: firedAt });
 
       if (typeof this.onEvent === "function") {

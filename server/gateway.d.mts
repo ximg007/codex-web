@@ -14,6 +14,7 @@ import type { PromptSuggestService } from "./prompt-suggest-service.d.mts";
 import type { OpsService } from "./ops-service.d.mts";
 import type { ConfigIntentService } from "./config-intent-service.d.mts";
 import type { AiMemoryBridge } from "./ai-memory-bridge.d.mts";
+import type { ModelQuotaGuard } from "./model-quota-guard.d.mts";
 
 export class CodexGateway {
   engine: AgentEnginePort;
@@ -25,6 +26,10 @@ export class CodexGateway {
   episodeExtractor: EpisodeExtractor;
   evolutionDistiller: EvolutionDistiller;
   budgetGuard: BudgetGuard;
+  modelQuotaGuard: ModelQuotaGuard;
+  defaultConfiguredModel: string | null;
+  fastModes: { getIndex(): Map<string, unknown> };
+  applyLogicalFastTier(method: string, params?: Record<string, unknown> | null): Record<string, unknown> | null | undefined;
   triggerEngine: TriggerEngine;
   mcpServer: McpControlServer;
   channelHub: ChannelHub;
@@ -51,6 +56,8 @@ export class CodexGateway {
     promptSuggestService?: PromptSuggestService;
     configIntentService?: ConfigIntentService;
     aiMemoryBridge?: AiMemoryBridge;
+    modelQuotaGuard?: ModelQuotaGuard;
+    usageLogPath?: string;
   });
   start(): Promise<void>;
   stop(): Promise<void>;

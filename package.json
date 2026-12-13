@@ -19,6 +19,7 @@
     "protocol:sync": "codex app-server generate-ts --out src/lib/protocol/generated"
   },
   "dependencies": {
+    "@tanstack/react-virtual": "^3.14.34",
     "highlight.js": "^11.11.1",
     "jschardet": "^4.1.0",
     "lucide-react": "^1.24.0",

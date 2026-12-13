@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { MessageSquare, Trash2, Loader2, Plus, AlertTriangle, Search, X, Archive, ArchiveRestore } from "lucide-react";
-import { useCodex } from "@/contexts/CodexContext";
+import { useCodexActions, useCodexRuntime } from "@/contexts/CodexContext";
 import { cn } from "@/lib/utils";
 import { isActiveWriterDeleteError, isChildForkDeleteError } from "@/lib/thread-tree";
 import type { Thread } from "@/lib/types";
@@ -232,7 +232,8 @@ function ThreadCard({
 // ── Main page ─────────────────────────────────────────────────────────
 
 export default function SessionsPage() {
-  const { client, initialized, refreshRecentThreads } = useCodex();
+  const { client, refreshRecentThreads } = useCodexActions();
+  const { initialized } = useCodexRuntime();
   const navigate = useNavigate();
   const [threads, setThreads] = useState<Thread[]>([]);
   const [loading, setLoading] = useState(true);
