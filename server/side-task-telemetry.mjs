@@ -3,9 +3,10 @@
  * intent parsing) for /api/gateway/telemetry. Nothing is persisted; the
  * window resets when the gateway restarts.
  *
- * Entry: { outcome, success, latencyMs, model, attempts, cached?, shared? }.
- * Cache hits and shared in-flight requests are counted but kept out of the
- * live latency, success and fallback figures.
+ * Entry: { outcome, success, latencyMs, model, attempts, cached?, shared?, busy? }.
+ * Cache hits, shared in-flight requests and requests turned away by the
+ * concurrency limit (busy) are counted but kept out of the live latency,
+ * success and fallback figures.
  */
 export const DEFAULT_SIDE_TASK_WINDOW = 500;
 const RECENT_WINDOW = 50;
@@ -25,7 +26,7 @@ function tally(entries, key) {
 }
 
 export function summarizeSideTask(entries) {
-  const live = entries.filter((entry) => !entry.cached && !entry.shared);
+  const live = entries.filter((entry) => !entry.cached && !entry.shared && !entry.busy);
   const latencies = live
     .map((entry) => entry.latencyMs)
     .filter((ms) => Number.isFinite(ms))
@@ -35,6 +36,7 @@ export function summarizeSideTask(entries) {
     live: live.length,
     cached: entries.filter((entry) => entry.cached).length,
     shared: entries.filter((entry) => entry.shared).length,
+    busy: entries.filter((entry) => entry.busy).length,
     successRate: live.length > 0 ? live.filter((entry) => entry.success).length / live.length : null,
     fallbackRate: live.length > 0 ? live.filter((entry) => (entry.attempts ?? 0) > 1).length / live.length : null,
     outcomes: tally(live, (entry) => entry.outcome),

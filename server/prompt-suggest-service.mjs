@@ -43,6 +43,16 @@ const DEFAULT_AI_TIMEOUT_MS = 8000;
 const DEFAULT_AI_BUDGET_MS = 6500;
 const MIN_ATTEMPT_MS = 800;
 const MAX_AI_CACHE_ENTRIES = 200;
+// Upstream completion requests allowed at once. Extra prefixes are answered
+// empty right away ("busy") instead of queueing behind the model until the
+// budget runs out. Override with CODEX_AUTOCOMPLETE_MAX_CONCURRENT.
+const DEFAULT_AI_MAX_CONCURRENT = 2;
+
+function resolveMaxConcurrent(value, env) {
+  const raw = value ?? env?.CODEX_AUTOCOMPLETE_MAX_CONCURRENT;
+  const n = Number.parseInt(String(raw ?? ""), 10);
+  return Number.isFinite(n) && n > 0 ? n : DEFAULT_AI_MAX_CONCURRENT;
+}
 
 function autocompleteModels(env) {
   return resolveModelCandidates(
@@ -219,6 +229,7 @@ export class PromptSuggestService {
     fetchImpl = globalThis.fetch,
     aiTimeoutMs = null,
     aiBudgetMs = DEFAULT_AI_BUDGET_MS,
+    aiMaxConcurrent = null,
     telemetry = null,
   } = {}) {
     this.store = store;
@@ -232,6 +243,8 @@ export class PromptSuggestService {
     this.modelAvailability = createModelAvailability();
     this.aiCache = new Map();
     this.aiInflight = new Map();
+    this.aiMaxConcurrent = resolveMaxConcurrent(aiMaxConcurrent, env);
+    this.aiActive = 0;
     this.historyCache = {
       path: null,
       mtimeMs: -1,
@@ -436,6 +449,15 @@ export class PromptSuggestService {
       return { ...shared.response, latencyMs };
     }
 
+    // Concurrent prefixes beyond the limit would only queue on the model and
+    // time out together, so they get an immediate empty answer instead.
+    if (this.aiActive >= this.aiMaxConcurrent) {
+      const latencyMs = Date.now() - startedAt;
+      this.recordCompletion({ outcome: "busy", model: null, attempts: 0, latencyMs, busy: true });
+      return { suffix: "", backend: endpoint.backend, cached: false, busy: true, latencyMs };
+    }
+
+    this.aiActive += 1;
     const request = this.requestCompletion({ endpoint, rawPrefix, cwd, contextSummary, cacheKey, startedAt });
     this.aiInflight.set(cacheKey, request);
     try {
@@ -444,6 +466,7 @@ export class PromptSuggestService {
       return response;
     } finally {
       this.aiInflight.delete(cacheKey);
+      this.aiActive -= 1;
     }
   }
 

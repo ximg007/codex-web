@@ -18,6 +18,8 @@ export interface PromptSuggestResponse {
 }
 
 export interface PromptCompleteResponse {
+  /** Turned away by the concurrency limit; suffix is empty. */
+  busy?: boolean;
   suffix: string;
   backend: "magpie" | "api" | null;
   model?: string;
@@ -50,6 +52,8 @@ export class PromptSuggestService {
     aiTimeoutMs?: number;
     /** Total time for one completion across fallback models. */
     aiBudgetMs?: number;
+    /** Upstream completion requests allowed at once (default 2). */
+    aiMaxConcurrent?: number;
     telemetry?: { record(kind: string, entry: Record<string, unknown>): void } | null;
   });
   getSuggestions(opts?: {
