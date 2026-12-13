@@ -61,7 +61,12 @@ export function usePromptAutocomplete({
   const [aiSuggestion, setAiSuggestion] = useState<AiInlineSuggestion | null>(null);
   const [aiLoading, setAiLoading] = useState(false);
   const undoSnapshotRef = useRef<UndoSnapshot | null>(null);
-  const aiRequestSeqRef = useRef(0);
+  // The Magpie continuation request currently in flight. It is kept alive
+  // while the user keeps typing along its prefix: the reply still applies as a
+  // progressive continuation, and the model takes ~3.5s, so aborting on every
+  // keystroke meant a steady typist never saw a suggestion.
+  const aiInflightRef = useRef<{ prefix: string; controller: AbortController } | null>(null);
+  const [aiInflightPrefix, setAiInflightPrefix] = useState<string | null>(null);
 
   const toggleEnabled = useCallback(() => {
     setEnabled((prev) => {
@@ -182,11 +187,19 @@ export function usePromptAutocomplete({
       cand.source === "ai",
   );
 
+  useEffect(
+    () => () => {
+      aiInflightRef.current?.controller.abort();
+      aiInflightRef.current = null;
+    },
+    [],
+  );
+
   useEffect(() => {
     const trimmed = text.trim();
     const hasCjk = /[\u3400-\u9fff\uf900-\ufaff]/.test(trimmed);
     const meetsAiThreshold = hasCjk ? trimmed.length >= 3 : trimmed.length >= 6;
-    if (
+    const eligible = !(
       !enabled ||
       isComposing ||
       hasActiveTrigger ||
@@ -197,14 +210,26 @@ export function usePromptAutocomplete({
       hasStrongLocalMatch ||
       isSensitivePromptText(text) ||
       typeof fetch !== "function"
-    ) {
+    );
+
+    const inflight = aiInflightRef.current;
+    if (inflight) {
+      if (eligible && text.startsWith(inflight.prefix)) return;
+      inflight.controller.abort();
+      aiInflightRef.current = null;
+      setAiInflightPrefix(null);
+      setAiLoading(false);
+    }
+    if (!eligible) {
       setAiLoading(false);
       return;
     }
 
-    const seq = ++aiRequestSeqRef.current;
-    const controller = new AbortController();
     const timer = setTimeout(() => {
+      const prefix = text;
+      const controller = new AbortController();
+      aiInflightRef.current = { prefix, controller };
+      setAiInflightPrefix(prefix);
       setAiLoading(true);
       fetch("/api/gateway/prompt-complete", {
         method: "POST",
@@ -218,27 +243,26 @@ export function usePromptAutocomplete({
       })
         .then((res) => (res.ok ? res.json() : null))
         .then((payload: { suffix?: unknown } | null) => {
-          if (controller.signal.aborted || seq !== aiRequestSeqRef.current) return;
+          if (controller.signal.aborted) return;
           const suffix = typeof payload?.suffix === "string" ? payload.suffix : "";
           if (suffix) {
-            setAiSuggestion({ prefix: text, suffix });
+            setAiSuggestion({ prefix, suffix });
           }
         })
         .catch(() => {
           // Gracefully degrade to Tier-1 local suggestions
         })
         .finally(() => {
-          if (!controller.signal.aborted && seq === aiRequestSeqRef.current) {
-            setAiLoading(false);
-          }
+          if (aiInflightRef.current?.controller !== controller) return;
+          aiInflightRef.current = null;
+          // Re-runs this effect: if the reply no longer fits the current text,
+          // a fresh request is scheduled for it.
+          setAiInflightPrefix(null);
+          setAiLoading(false);
         });
     }, 550);
 
-    return () => {
-      clearTimeout(timer);
-      controller.abort();
-      setAiLoading(false);
-    };
+    return () => clearTimeout(timer);
   }, [
     text,
     cursorPos,
@@ -250,6 +274,7 @@ export function usePromptAutocomplete({
     dismissedText,
     hasStrongLocalMatch,
     turnContext?.lastAssistantSnippet,
+    aiInflightPrefix,
   ]);
 
   const safeIndex = candidates.length > 0 ? activeIndex % candidates.length : 0;
