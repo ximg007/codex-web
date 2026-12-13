@@ -1,7 +1,12 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { createModelAvailability, isModelUnavailableStatus, resolveModelCandidates } from "./magpie-model-fallback.mjs";
+import {
+  createModelAvailability,
+  isModelUnavailableStatus,
+  isTimeoutError,
+  resolveModelCandidates,
+} from "./magpie-model-fallback.mjs";
 
 // Config intent models, tried in order (a delisted model falls through).
 // Vertex DeepSeek V4.1 Flash parsed 18/18 policy/trigger/channel prompts
@@ -15,6 +20,10 @@ export const DEFAULT_INTENT_MODELS = Object.freeze([
 ]);
 // Used for env-provided models, which carry no timeout of their own.
 const DEFAULT_TIMEOUT_MS = 12000;
+// Total time for one intent across fallbacks; a fallback is skipped when less
+// than MIN_INTENT_ATTEMPT_MS would be left for it.
+const INTENT_BUDGET_MS = 15000;
+const MIN_INTENT_ATTEMPT_MS = 1500;
 
 function intentModels(env) {
   return resolveModelCandidates(DEFAULT_INTENT_MODELS, env.CODEX_INTENT_MODEL, env.CODEX_INTENT_REASONING_EFFORT);
@@ -301,7 +310,8 @@ function parseChannelByRules(text) {
 }
 
 export class ConfigIntentService {
-  constructor({ env = process.env, homeDir = homedir(), fetchImpl = globalThis.fetch } = {}) {
+  constructor({ env = process.env, homeDir = homedir(), fetchImpl = globalThis.fetch, telemetry = null } = {}) {
+    this.telemetry = telemetry;
     this.env = env;
     this.homeDir = homeDir;
     this.fetchImpl = fetchImpl;
@@ -320,15 +330,26 @@ export class ConfigIntentService {
       throw err;
     }
 
+    const startedAt = Date.now();
     const endpoint = detectMagpieEndpoint(this.env, this.homeDir);
+    let llm = { result: null, reason: "no_endpoint", model: null, attempts: 0 };
     if (endpoint && typeof this.fetchImpl === "function") {
       try {
-        const llmResult = await this.parseWithLlm(endpoint, target, cleanText, defaultCwd);
-        if (llmResult) return llmResult;
+        llm = await this.runLlm(endpoint, target, cleanText, defaultCwd);
       } catch {
         // Fall back silently to deterministic Chinese/English rule parser
+        llm = { result: null, reason: "error", model: null, attempts: 1 };
       }
     }
+    this.telemetry?.record("intent", {
+      outcome: llm.result ? "llm" : llm.reason,
+      success: Boolean(llm.result),
+      target,
+      model: llm.model,
+      attempts: llm.attempts,
+      latencyMs: Date.now() - startedAt,
+    });
+    if (llm.result) return llm.result;
 
     if (target === "policy") return parsePolicyByRules(cleanText);
     if (target === "trigger") return parseTriggerByRules(cleanText, defaultCwd);
@@ -336,6 +357,10 @@ export class ConfigIntentService {
   }
 
   async parseWithLlm(endpoint, target, text, defaultCwd) {
+    return (await this.runLlm(endpoint, target, text, defaultCwd)).result;
+  }
+
+  async runLlm(endpoint, target, text, defaultCwd) {
     const systemPrompt =
       target === "policy"
         ? `你是 Codex Web 安全策略解析器。把用户自然语言转为严格 JSON：{"summary":"一句话中文摘要","config":{"name":"简短中文名","scope":"all|headless|interactive","method":"item/commandExecution/requestApproval 或 item/fileChange/requestApproval 或 *","commandRegex":"合法JS正则或null","cwdPrefix":"绝对路径或null","action":"allow|deny|ask","priority":10}}。仅输出 JSON。`
@@ -344,36 +369,59 @@ export class ConfigIntentService {
           : `你是 Codex Web 通知渠道解析器。把用户自然语言转为严格 JSON：{"summary":"一句话中文摘要","config":{"name":"简短中文名","kind":"macos|webhook|telegram|feishu","config":{}}}。仅输出 JSON。`;
 
     this.modelAvailability ??= createModelAvailability();
-    // A delisted/forbidden model (403/404) falls through to the next
-    // candidate; any other failure drops back to the rule parser.
+    // A delisted/forbidden model (403/404) or a timeout falls through to the
+    // next candidate while the budget lasts; any other failure drops back to
+    // the rule parser.
+    const deadline = Date.now() + INTENT_BUDGET_MS;
+    let attempts = 0;
+    let model = null;
+    let reason = "unavailable";
     for (const candidate of this.modelAvailability.pick(endpoint.models)) {
-      const resp = await this.fetchImpl(endpoint.apiUrl, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${endpoint.apiKey}`,
-        },
-        body: JSON.stringify({
-          model: candidate.model,
-          ...(candidate.reasoningEffort ? { reasoning_effort: candidate.reasoningEffort } : {}),
-          temperature: 0.1,
-          max_tokens: 320,
-          messages: [
-            { role: "system", content: systemPrompt },
-            { role: "user", content: text },
-          ],
-        }),
-        signal: AbortSignal.timeout(candidate.timeoutMs ?? DEFAULT_TIMEOUT_MS),
-      });
-      if (isModelUnavailableStatus(resp.status)) {
-        this.modelAvailability.markUnavailable(candidate.model);
-        continue;
+      const remaining = deadline - Date.now();
+      if (attempts > 0 && remaining < MIN_INTENT_ATTEMPT_MS) break;
+      attempts += 1;
+      model = candidate.model;
+      const fail = (why) => ({ result: null, reason: why, model, attempts });
+      const timeoutMs = Math.min(candidate.timeoutMs ?? DEFAULT_TIMEOUT_MS, Math.max(remaining, MIN_INTENT_ATTEMPT_MS));
+      let content;
+      try {
+        const resp = await this.fetchImpl(endpoint.apiUrl, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${endpoint.apiKey}`,
+          },
+          body: JSON.stringify({
+            model: candidate.model,
+            ...(candidate.reasoningEffort ? { reasoning_effort: candidate.reasoningEffort } : {}),
+            temperature: 0.1,
+            max_tokens: 320,
+            messages: [
+              { role: "system", content: systemPrompt },
+              { role: "user", content: text },
+            ],
+          }),
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        if (isModelUnavailableStatus(resp.status)) {
+          this.modelAvailability.markUnavailable(candidate.model);
+          reason = "unavailable";
+          continue;
+        }
+        if (!resp.ok) return fail("http_error");
+        const data = await resp.json();
+        content = data?.choices?.[0]?.message?.content;
+      } catch (error) {
+        if (isTimeoutError(error)) {
+          this.modelAvailability.recordTimeout(candidate.model);
+          reason = "timeout";
+          continue;
+        }
+        return fail("error");
       }
-      if (!resp.ok) return null;
-      const data = await resp.json();
-      const content = data?.choices?.[0]?.message?.content;
+      this.modelAvailability.recordSuccess(candidate.model);
       const parsed = extractJsonBlock(content);
-      if (!parsed || typeof parsed !== "object" || !parsed.config) return null;
+      if (!parsed || typeof parsed !== "object" || !parsed.config) return fail("bad_json");
 
       const config =
         target === "policy"
@@ -383,14 +431,19 @@ export class ConfigIntentService {
             : sanitizeChannelConfig(parsed.config, text);
 
       return {
-        source: "llm",
-        summary:
-          typeof parsed.summary === "string" && parsed.summary.trim()
-            ? parsed.summary.trim()
-            : `已由 AI 解析为「${config.name}」配置`,
-        config,
+        result: {
+          source: "llm",
+          summary:
+            typeof parsed.summary === "string" && parsed.summary.trim()
+              ? parsed.summary.trim()
+              : `已由 AI 解析为「${config.name}」配置`,
+          config,
+        },
+        reason: "llm",
+        model,
+        attempts,
       };
     }
-    return null;
+    return { result: null, reason, model, attempts };
   }
 }

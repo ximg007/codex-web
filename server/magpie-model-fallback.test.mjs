@@ -90,17 +90,45 @@ describe("Magpie side-task models", () => {
     expect(bodies).toHaveLength(1);
   });
 
-  it("Tab completion skips a model that timed out on the next request", async () => {
+  it("Tab completion falls through a timeout and parks a model after two in a row", async () => {
     const [first, second] = DEFAULT_AI_COMPLETE_MODELS;
     const { bodies, fetchImpl } = recordingFetch((body) => {
       if (body.model === first.model) throw Object.assign(new Error("timed out"), { name: "TimeoutError" });
       return ok("补充单元测试");
     });
     const service = new PromptSuggestService({ env: { CODEX_AUTOCOMPLETE_API_URL: API_URL }, fetchImpl });
+    for (const prefix of ["给这个模块", "帮我把这个函数", "检查一下这个组件"]) {
+      expect(await service.completePrompt({ prefix })).toMatchObject({ suffix: "补充单元测试", model: second.model });
+    }
+    expect(bodies.map((body) => body.model)).toEqual([
+      first.model,
+      second.model,
+      first.model,
+      second.model,
+      second.model,
+    ]);
+  });
+
+  it("Tab completion stops trying fallbacks once the budget is spent", async () => {
+    const { bodies, fetchImpl } = recordingFetch(() => {
+      throw Object.assign(new Error("timed out"), { name: "TimeoutError" });
+    });
+    const service = new PromptSuggestService({ env: { CODEX_AUTOCOMPLETE_API_URL: API_URL }, fetchImpl, aiBudgetMs: 50 });
     expect((await service.completePrompt({ prefix: "给这个模块" })).suffix).toBe("");
-    const next = await service.completePrompt({ prefix: "帮我把这个函数" });
-    expect(next).toMatchObject({ suffix: "补充单元测试", model: second.model });
-    expect(bodies.map((body) => body.model)).toEqual([first.model, second.model]);
+    expect(bodies).toHaveLength(1);
+  });
+
+  it("parks a model only after consecutive timeouts", () => {
+    let now = 0;
+    const availability = createModelAvailability({ slowTtlMs: 1000, now: () => now });
+    availability.recordTimeout("m");
+    availability.recordSuccess("m");
+    availability.recordTimeout("m");
+    expect(availability.isAvailable("m")).toBe(true);
+    availability.recordTimeout("m");
+    expect(availability.isAvailable("m")).toBe(false);
+    now = 1000;
+    expect(availability.isAvailable("m")).toBe(true);
   });
 
   it("fast primaries time out sooner than the slower fallback", () => {

@@ -28,6 +28,7 @@ export interface PromptCompleteResponse {
 export function containsSensitiveSecret(text: string): boolean;
 export function normalizePromptCandidate(raw: string): string;
 export function isEligiblePromptCandidate(raw: string): boolean;
+export function trailingEnglishWord(prefix: string): string;
 export function sanitizeAiCompletionSuffix(prefix: string, rawOutput: string): string;
 
 export interface CompletionModelCandidate {
@@ -47,6 +48,9 @@ export class PromptSuggestService {
     homeDir?: string;
     fetchImpl?: typeof globalThis.fetch;
     aiTimeoutMs?: number;
+    /** Total time for one completion across fallback models. */
+    aiBudgetMs?: number;
+    telemetry?: { record(kind: string, entry: Record<string, unknown>): void } | null;
   });
   getSuggestions(opts?: {
     cwd?: string | null;

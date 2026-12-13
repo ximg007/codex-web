@@ -10,6 +10,7 @@ import { MAX_STT_AUDIO_BYTES, SttService } from "./stt-service.mjs";
 import { CheckpointService } from "./checkpoint-service.mjs";
 import { PromptSuggestService } from "./prompt-suggest-service.mjs";
 import { computeTelemetrySummary } from "./telemetry-service.mjs";
+import { createSideTaskTelemetry } from "./side-task-telemetry.mjs";
 import { OpsService } from "./ops-service.mjs";
 import { ConfigIntentService } from "./config-intent-service.mjs";
 import { AiMemoryBridge } from "./ai-memory-bridge.mjs";
@@ -77,8 +78,12 @@ export class CodexGateway {
     this.fastModes = createFastModeCatalog(defaultFastModeCatalogPath(env));
     this.sttService = sttService ?? new SttService();
     this.checkpointService = checkpointService ?? new CheckpointService({ store });
-    this.promptSuggestService = promptSuggestService ?? new PromptSuggestService({ store });
-    this.configIntentService = configIntentService ?? new ConfigIntentService({ ...(fetchImpl ? { fetchImpl } : {}) });
+    this.sideTaskTelemetry = createSideTaskTelemetry();
+    this.promptSuggestService =
+      promptSuggestService ?? new PromptSuggestService({ store, telemetry: this.sideTaskTelemetry });
+    this.configIntentService =
+      configIntentService ??
+      new ConfigIntentService({ ...(fetchImpl ? { fetchImpl } : {}), telemetry: this.sideTaskTelemetry });
     this.aiMemoryBridge = aiMemoryBridge ?? new AiMemoryBridge({ ...(fetchImpl ? { fetchImpl } : {}) });
     this.threadCwds = typeof store.loadThreadCwds === "function" ? store.loadThreadCwds() : new Map();
     this.threadModels = new Map();
@@ -1352,7 +1357,10 @@ export class CodexGateway {
       }
       if (req.method === "GET" && pathname === "/api/gateway/telemetry") {
         const limit = parseInt(parsed.searchParams.get("limit") || "500", 10) || 500;
-        sendJson(200, computeTelemetrySummary(this.store, { limit }));
+        sendJson(200, {
+          ...computeTelemetrySummary(this.store, { limit }),
+          sideTasks: this.sideTaskTelemetry.summary(),
+        });
         return true;
       }
       if (req.method === "GET" && pathname === "/api/gateway/stt") {

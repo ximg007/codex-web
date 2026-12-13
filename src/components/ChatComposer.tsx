@@ -955,6 +955,22 @@ export function ChatComposer({
       }
     }
 
+    // Between chained Tab accepts the next continuation is still loading:
+    // keep focus in the composer instead of letting Tab move it away.
+    if (
+      e.key === "Tab" &&
+      !e.shiftKey &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      !e.altKey &&
+      !disabled &&
+      text.length > 0 &&
+      autocomplete.isAiPending()
+    ) {
+      e.preventDefault();
+      return;
+    }
+
     if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "z") {
       const reverted = autocomplete.undoLastAccept(text);
       if (reverted) {

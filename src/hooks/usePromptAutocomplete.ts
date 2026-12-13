@@ -67,6 +67,8 @@ export function usePromptAutocomplete({
   // keystroke meant a steady typist never saw a suggestion.
   const aiInflightRef = useRef<{ prefix: string; controller: AbortController } | null>(null);
   const [aiInflightPrefix, setAiInflightPrefix] = useState<string | null>(null);
+  // Debounce timer for the next continuation request (null when none is due).
+  const aiTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const toggleEnabled = useCallback(() => {
     setEnabled((prev) => {
@@ -226,6 +228,7 @@ export function usePromptAutocomplete({
     }
 
     const timer = setTimeout(() => {
+      aiTimerRef.current = null;
       const prefix = text;
       const controller = new AbortController();
       aiInflightRef.current = { prefix, controller };
@@ -262,7 +265,11 @@ export function usePromptAutocomplete({
         });
     }, 550);
 
-    return () => clearTimeout(timer);
+    aiTimerRef.current = timer;
+    return () => {
+      clearTimeout(timer);
+      if (aiTimerRef.current === timer) aiTimerRef.current = null;
+    };
   }, [
     text,
     cursorPos,
@@ -287,16 +294,14 @@ export function usePromptAutocomplete({
       previousText: text,
       acceptedText: nextText,
     };
-    if (activeCandidate.source !== "prediction" && activeCandidate.source !== "context") {
-      recordAcceptedPrompt(nextText, cwd);
-      setLocalRevision((rev) => rev + 1);
-    }
+    // Accepting is not sending: chained Tabs would otherwise store every
+    // half-written step as a prompt. notifySent records what is sent.
     return {
       nextText,
       nextCursor: nextText.length,
       source: activeCandidate.source,
     };
-  }, [activeCandidate, text, cwd]);
+  }, [activeCandidate, text]);
 
   const acceptChunk = useCallback(() => {
     if (!activeCandidate) return null;
@@ -339,6 +344,12 @@ export function usePromptAutocomplete({
     setDismissedText(text);
   }, [text]);
 
+  /** True while a continuation is scheduled or in flight (read at key time). */
+  const isAiPending = useCallback(
+    () => aiTimerRef.current !== null || aiInflightRef.current !== null,
+    [],
+  );
+
   const notifySent = useCallback(
     (sentText: string) => {
       undoSnapshotRef.current = null;
@@ -356,6 +367,7 @@ export function usePromptAutocomplete({
     activeIndex: safeIndex,
     candidateCount: candidates.length,
     aiLoading,
+    isAiPending,
     acceptFull,
     acceptChunk,
     undoLastAccept,

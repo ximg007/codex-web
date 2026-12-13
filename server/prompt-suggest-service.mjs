@@ -2,7 +2,6 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import {
-  SLOW_MODEL_TTL_MS,
   createModelAvailability,
   isModelUnavailableStatus,
   isTimeoutError,
@@ -39,6 +38,10 @@ export const DEFAULT_AI_COMPLETE_MODELS = Object.freeze([
 ]);
 // Used for env-provided models, which carry no timeout of their own.
 const DEFAULT_AI_TIMEOUT_MS = 8000;
+// Total time for one completion across fallbacks; a fallback is skipped when
+// less than MIN_ATTEMPT_MS would be left for it.
+const DEFAULT_AI_BUDGET_MS = 6500;
+const MIN_ATTEMPT_MS = 800;
 const MAX_AI_CACHE_ENTRIES = 200;
 
 function autocompleteModels(env) {
@@ -89,20 +92,44 @@ function detectMagpieCompletionEndpoint(env = process.env, homeDir = homedir()) 
   }
 }
 
+/** The English word the prefix ends on (possibly unfinished), or "". */
+export function trailingEnglishWord(prefix) {
+  const match = /[A-Za-z][A-Za-z0-9_'-]*$/.exec(String(prefix || ""));
+  return match ? match[0] : "";
+}
+
 export function sanitizeAiCompletionSuffix(prefix, rawOutput) {
   if (typeof rawOutput !== "string" || !rawOutput.trim()) return "";
-  let cleaned = rawOutput
-    .replace(/^```[\w-]*\s*/g, "")
-    .replace(/```$/g, "")
-    .split(/\r?\n/)[0]
+  const firstLine =
+    rawOutput
+      .replace(/^```[\w-]*\s*/g, "")
+      .replace(/```$/g, "")
+      .split(/\r?\n/)
+      .find((line) => line.trim()) ?? "";
+  // The model separates a new English word from the prefix with a leading
+  // space ("...selector to" + " use..."); trimming it glued words together.
+  const leadingSpace = /^[ \t]/.test(firstLine);
+  let cleaned = firstLine
     .trim()
-    .replace(/^["'“”‘’`]+|["'“”‘’`]+$/g, "")
+    .replace(/^["'“”‘’`「」『』]+|["'“”‘’`「」『』]+$/g, "")
     .replace(/^(?:续写|补全|输出|建议)\s*[:：]\s*/i, "");
 
   if (!cleaned) return "";
-  const trimmedPrefix = String(prefix || "").trim();
+  const rawPrefix = String(prefix || "");
+  const trimmedPrefix = rawPrefix.trim();
+  // A prefix ending right on an English word is sent with that word as an
+  // anchor the model must start its output with (see requestCompletion).
+  const anchor = trailingEnglishWord(rawPrefix);
+  let overlapped = false;
   if (trimmedPrefix && cleaned.toLowerCase().startsWith(trimmedPrefix.toLowerCase())) {
     cleaned = cleaned.slice(trimmedPrefix.length);
+    overlapped = true;
+  } else if (anchor && cleaned.toLowerCase().startsWith(anchor.toLowerCase())) {
+    // The model rewrote the last word ("to use…", "model selector"), so what
+    // follows already carries either the separating space or the missing
+    // letters; models never emit that leading space reliably on their own.
+    cleaned = cleaned.slice(anchor.length);
+    overlapped = true;
   } else if (trimmedPrefix) {
     // Strip partial tail overlap (e.g. prefix ends with "分析一下", output starts with "一下这个")
     const maxOverlap = Math.min(trimmedPrefix.length, cleaned.length, 16);
@@ -110,10 +137,21 @@ export function sanitizeAiCompletionSuffix(prefix, rawOutput) {
       const tail = trimmedPrefix.slice(-len).toLowerCase();
       if (cleaned.slice(0, len).toLowerCase() === tail) {
         cleaned = cleaned.slice(len);
+        overlapped = true;
         break;
       }
     }
   }
+
+  if (
+    !overlapped &&
+    leadingSpace &&
+    /\S$/.test(rawPrefix) &&
+    (/[A-Za-z0-9,.;:!?)\]]$/.test(rawPrefix) || /^[A-Za-z0-9]/.test(cleaned))
+  ) {
+    cleaned = ` ${cleaned}`;
+  }
+  if (/\s$/.test(rawPrefix)) cleaned = cleaned.trimStart();
 
   if (!cleaned.trim()) return "";
   if (containsSensitiveSecret(`${prefix}${cleaned}`)) return "";
@@ -180,6 +218,8 @@ export class PromptSuggestService {
     homeDir = homedir(),
     fetchImpl = globalThis.fetch,
     aiTimeoutMs = null,
+    aiBudgetMs = DEFAULT_AI_BUDGET_MS,
+    telemetry = null,
   } = {}) {
     this.store = store;
     this.historyPath = historyPath || resolveDefaultHistoryPath();
@@ -187,8 +227,11 @@ export class PromptSuggestService {
     this.homeDir = homeDir;
     this.fetchImpl = fetchImpl;
     this.aiTimeoutMs = aiTimeoutMs;
+    this.aiBudgetMs = aiBudgetMs;
+    this.telemetry = telemetry;
     this.modelAvailability = createModelAvailability();
     this.aiCache = new Map();
+    this.aiInflight = new Map();
     this.historyCache = {
       path: null,
       mtimeMs: -1,
@@ -378,43 +421,83 @@ export class PromptSuggestService {
     const cacheKey = `${cwd || ""}::${rawPrefix.toLowerCase()}::${String(contextSummary || "").slice(0, 80)}`;
     if (this.aiCache.has(cacheKey)) {
       const hit = this.aiCache.get(cacheKey);
-      return {
-        suffix: hit.suffix,
-        backend: endpoint.backend,
-        model: hit.model,
-        cached: true,
-        latencyMs: Date.now() - startedAt,
-      };
+      const latencyMs = Date.now() - startedAt;
+      this.recordCompletion({ outcome: "ok", model: hit.model, attempts: 0, latencyMs, cached: true });
+      return { suffix: hit.suffix, backend: endpoint.backend, model: hit.model, cached: true, latencyMs };
     }
 
+    // Identical prefixes arriving together (several tabs, a retry) share one
+    // upstream request instead of each queueing on the model.
+    const pending = this.aiInflight.get(cacheKey);
+    if (pending) {
+      const shared = await pending;
+      const latencyMs = Date.now() - startedAt;
+      this.recordCompletion({ outcome: shared.outcome, model: shared.model, attempts: 0, latencyMs, shared: true });
+      return { ...shared.response, latencyMs };
+    }
+
+    const request = this.requestCompletion({ endpoint, rawPrefix, cwd, contextSummary, cacheKey, startedAt });
+    this.aiInflight.set(cacheKey, request);
+    try {
+      const { response, outcome, model, attempts } = await request;
+      this.recordCompletion({ outcome, model, attempts, latencyMs: response.latencyMs });
+      return response;
+    } finally {
+      this.aiInflight.delete(cacheKey);
+    }
+  }
+
+  recordCompletion(entry) {
+    this.telemetry?.record("completion", { ...entry, success: entry.outcome === "ok" });
+  }
+
+  async requestCompletion({ endpoint, rawPrefix, cwd, contextSummary, cacheKey, startedAt }) {
     const userPromptLines = [];
     if (cwd) userPromptLines.push(`工作目录: ${cwd}`);
     if (contextSummary) userPromptLines.push(`最近上下文: ${String(contextSummary).slice(0, 180)}`);
     userPromptLines.push(`用户输入前缀: ${rawPrefix}`);
-    userPromptLines.push("请直接输出紧接在前缀后面的自然续写:");
+    const anchor = trailingEnglishWord(rawPrefix);
+    if (anchor) {
+      userPromptLines.push(`前缀末尾的英文词: ${anchor}`);
+      userPromptLines.push(`请以 ${anchor} 开头输出（原样照抄；如果它没写完就补完整），然后接着写后续内容:`);
+    } else {
+      userPromptLines.push("请直接输出紧接在前缀后面的自然续写:");
+    }
 
     const messages = [
       {
         role: "system",
         content:
-          "你是 AI 编程助手输入框的幽灵文字续写引擎。根据用户输入前缀和上下文，只输出紧接在前缀后面的简短单行续写（8-28字）。严禁重复用户输入前缀，严禁加引号、标签或解释。",
+          "你是 AI 编程助手输入框的幽灵文字续写引擎。根据用户输入前缀和上下文，只输出紧接在前缀后面的简短单行续写（8-28字）。除了要求你照抄的前缀末尾英文词，严禁重复用户输入前缀，严禁加引号、标签或解释。英文单词之间正常使用空格。",
       },
       { role: "user", content: userPromptLines.join("\n") },
     ];
-    const result = (suffix, model) => ({
-      suffix,
-      backend: endpoint.backend,
-      ...(model ? { model } : {}),
-      cached: false,
-      latencyMs: Date.now() - startedAt,
+    const finish = (outcome, suffix, model, attempts) => ({
+      outcome,
+      model: model ?? null,
+      attempts,
+      response: {
+        suffix,
+        backend: endpoint.backend,
+        ...(model ? { model } : {}),
+        cached: false,
+        latencyMs: Date.now() - startedAt,
+      },
     });
 
-    // Only a delisted/forbidden model (403/404, answered instantly) falls
-    // through to the next candidate. A timeout or server error ends the
-    // attempt, so one pause never waits on several timeouts.
-    let lastModel;
+    // A delisted/forbidden model (403/404) or a timeout falls through to the
+    // next candidate while the budget lasts; any other failure ends the try.
+    const deadline = startedAt + this.aiBudgetMs;
+    let attempts = 0;
+    let lastModel = null;
+    let outcome = "unavailable";
     for (const candidate of this.modelAvailability.pick(endpoint.models)) {
+      const remaining = deadline - Date.now();
+      if (attempts > 0 && remaining < MIN_ATTEMPT_MS) break;
+      attempts += 1;
       lastModel = candidate.model;
+      const perAttemptMs = this.aiTimeoutMs ?? candidate.timeoutMs ?? DEFAULT_AI_TIMEOUT_MS;
+      const timeoutMs = Math.min(perAttemptMs, Math.max(remaining, MIN_ATTEMPT_MS));
       try {
         const res = await this.fetchImpl(endpoint.apiUrl, {
           method: "POST",
@@ -429,13 +512,14 @@ export class PromptSuggestService {
             temperature: 0.2,
             messages,
           }),
-          signal: AbortSignal.timeout(this.aiTimeoutMs ?? candidate.timeoutMs ?? DEFAULT_AI_TIMEOUT_MS),
+          signal: AbortSignal.timeout(timeoutMs),
         });
         if (isModelUnavailableStatus(res.status)) {
           this.modelAvailability.markUnavailable(candidate.model);
+          outcome = "unavailable";
           continue;
         }
-        if (!res.ok) return result("", candidate.model);
+        if (!res.ok) return finish("error", "", candidate.model, attempts);
         const payload = await res.json();
         const rawContent = payload?.choices?.[0]?.message?.content;
         const contentText =
@@ -445,6 +529,7 @@ export class PromptSuggestService {
               ? rawContent.map((part) => (typeof part?.text === "string" ? part.text : "")).join("")
               : "";
         const suffix = sanitizeAiCompletionSuffix(rawPrefix, contentText);
+        this.modelAvailability.recordSuccess(candidate.model);
         if (suffix) {
           if (this.aiCache.size >= MAX_AI_CACHE_ENTRIES) {
             const oldestKey = this.aiCache.keys().next().value;
@@ -452,13 +537,17 @@ export class PromptSuggestService {
           }
           this.aiCache.set(cacheKey, { suffix, model: candidate.model });
         }
-        return result(suffix, candidate.model);
+        return finish(suffix ? "ok" : "empty", suffix, candidate.model, attempts);
       } catch (error) {
-        // A slow model is skipped briefly so the next pause uses a fallback.
-        if (isTimeoutError(error)) this.modelAvailability.markUnavailable(candidate.model, SLOW_MODEL_TTL_MS);
-        return result("", candidate.model);
+        if (isTimeoutError(error)) {
+          // Two timeouts in a row park the model briefly (recordTimeout).
+          this.modelAvailability.recordTimeout(candidate.model);
+          outcome = "timeout";
+          continue;
+        }
+        return finish("error", "", candidate.model, attempts);
       }
     }
-    return result("", lastModel);
+    return finish(outcome, "", lastModel, attempts);
   }
 }

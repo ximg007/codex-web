@@ -1,6 +1,6 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { writeAutocompleteEnabled } from "@/lib/prompt-autocomplete";
+import { readLocalAcceptedPrompts, writeAutocompleteEnabled } from "@/lib/prompt-autocomplete";
 import { usePromptAutocomplete, type UsePromptAutocompleteOptions } from "./usePromptAutocomplete";
 
 interface PendingCompletion {
@@ -115,5 +115,57 @@ describe("usePromptAutocomplete AI continuation", () => {
     expect(result.current.candidates.some((c) => c.source === "ai")).toBe(false);
     await advance(600);
     expect(completions.map((c) => c.prefix)).toEqual(["优化输入栏的渲染", "优化输入栏的渲染速度"]);
+  });
+});
+
+describe("usePromptAutocomplete Tab chaining", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    writeAutocompleteEnabled(true);
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("reports a pending continuation while it is scheduled or in flight", async () => {
+    const completions = stubGateway();
+    const { result } = renderHook((props: UsePromptAutocompleteOptions) => usePromptAutocomplete(props), {
+      initialProps: options("优化输入栏的渲染"),
+    });
+    expect(result.current.isAiPending()).toBe(true);
+    await advance(600);
+    expect(completions).toHaveLength(1);
+    expect(result.current.isAiPending()).toBe(true);
+
+    await act(async () => {
+      completions[0].resolve("性能并减少重绘");
+      await vi.advanceTimersByTimeAsync(10);
+    });
+    expect(result.current.isAiPending()).toBe(false);
+  });
+
+  it("records prompts on send, not on each accepted continuation", async () => {
+    const completions = stubGateway();
+    const { result } = renderHook((props: UsePromptAutocompleteOptions) => usePromptAutocomplete(props), {
+      initialProps: options("优化输入栏的渲染"),
+    });
+    await advance(600);
+    await act(async () => {
+      completions[0].resolve("性能并减少重绘");
+      await vi.advanceTimersByTimeAsync(10);
+    });
+
+    let accepted: ReturnType<typeof result.current.acceptFull> = null;
+    act(() => {
+      accepted = result.current.acceptFull();
+    });
+    expect(accepted).toMatchObject({ nextText: "优化输入栏的渲染性能并减少重绘", source: "ai" });
+    expect(readLocalAcceptedPrompts()).toEqual([]);
+
+    act(() => result.current.notifySent("优化输入栏的渲染性能并减少重绘"));
+    expect(readLocalAcceptedPrompts().map((entry) => entry.text)).toEqual(["优化输入栏的渲染性能并减少重绘"]);
   });
 });
