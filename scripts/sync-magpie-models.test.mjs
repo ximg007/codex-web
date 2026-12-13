@@ -52,13 +52,13 @@ describe("sync-magpie-models", () => {
     expect(models.map((model) => model.id)).toEqual([
       "auto/gpt-6-luna",
       "cursor/auto",
-      "experiential/gpt-6.3-astra:free",
     ]);
+    expect(models.some((model) => model.group === "experiential")).toBe(false);
     expect(skipped).toEqual(["vertex-ai/veo-3.1-generate-001", "vertex-ai/gemini-2.5-flash-image"]);
   });
 
   it("copies reasoning efforts and the Fast tier", () => {
-    const [luna, auto, astra] = buildCatalog(listing).models;
+    const [luna, auto] = buildCatalog(listing).models;
     expect(luna).toMatchObject({
       label: "GPT-6 Luna",
       group: "auto",
@@ -68,14 +68,12 @@ describe("sync-magpie-models", () => {
       contextWindow: 1000000,
     });
     expect(auto).toMatchObject({ reasoning: false, efforts: [], fastTier: null });
-    expect(astra).toMatchObject({ efforts: ["low", "ultra"], fastTier: FAST, contextWindow: null });
   });
 
   it("labels provider groups", () => {
     expect(buildCatalog(listing).groups).toEqual([
       { id: "auto", label: "Magpie 路由组" },
       { id: "cursor", label: "Cursor" },
-      { id: "experiential", label: "Experiential (Free)" },
     ]);
   });
 

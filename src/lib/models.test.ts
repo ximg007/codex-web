@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import { MAGPIE_MODELS } from "./magpie-models.generated";
 import {
   customModelInfo,
+  filterModels,
+  HIDDEN_PROVIDER_GROUPS,
   getKnownModels,
   getKnownProviders,
   getModelEffortOptions,
@@ -9,6 +11,7 @@ import {
   getModelInfo,
   getProviderLabel,
   supportsReasoning,
+  REASONING_FILTER_EXEMPT,
 } from "./models";
 
 // Efforts ModelSelector has labels for; a new level from Magpie should get one.
@@ -80,5 +83,49 @@ describe("models registry", () => {
       reasoningEfforts: [],
       fastTier: null,
     });
+  });
+});
+
+describe("filterModels", () => {
+  it("drops models without reasoning levels except the DeepSeek allowlist", () => {
+    const kept = filterModels(getKnownModels()).flatMap((group) => group.models.map((model) => model.id));
+    for (const entry of MAGPIE_MODELS) {
+      const expected = REASONING_FILTER_EXEMPT.has(entry.id) || (entry.reasoning && entry.efforts.length > 0);
+      expect(kept.includes(entry.id), entry.id).toBe(expected);
+    }
+    expect(kept).toContain("vertex-ai/deepseek-v4.1-flash-1017-maas");
+    expect(kept).toContain("vertex-ai/deepseek-v4.1-flash-maas");
+    expect(getKnownModels().some((model) => model.provider === "experiential" || model.id.startsWith("experiential/"))).toBe(false);
+  });
+
+  it("hides the delisted experiential group even when a live catalog still returns it", () => {
+    const stray = {
+      ...customModelInfo("experiential/gpt-6.3-astra:free", "experiential"),
+      supportsReasoning: true,
+      reasoningEfforts: ["high"],
+    };
+    expect(HIDDEN_PROVIDER_GROUPS.has("experiential")).toBe(true);
+    expect(filterModels([stray, ...getKnownModels()]).some((group) => group.id === "experiential")).toBe(false);
+  });
+
+  it("groups by provider in Magpie order without empty groups", () => {
+    const groups = filterModels(getKnownModels());
+    const order = getKnownProviders().map((provider) => provider.id);
+    const ranks = groups.map((group) => order.indexOf(group.id));
+    expect(ranks).toEqual([...ranks].sort((a, b) => a - b));
+    for (const group of groups) {
+      expect(group.models.length).toBeGreaterThan(0);
+      expect(group.models.every((model) => model.provider === group.id)).toBe(true);
+      expect(group.label).toBe(getProviderLabel(group.id));
+    }
+  });
+
+  it("applies the search query and puts unknown providers last", () => {
+    const extra = { ...customModelInfo("zz/my-reasoner", "zz"), supportsReasoning: true, reasoningEfforts: ["high"] };
+    expect(filterModels([...getKnownModels(), extra]).at(-1)?.id).toBe("zz");
+    expect(filterModels([...getKnownModels(), extra], "MY-REASONER")).toEqual([
+      { id: "zz", label: "zz", models: [extra] },
+    ]);
+    expect(filterModels(getKnownModels(), "no-such-model-xyz")).toEqual([]);
   });
 });

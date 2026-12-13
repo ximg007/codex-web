@@ -3,7 +3,6 @@ import type { GatewayStore } from "./store.mjs";
 export const MODEL_QUOTA_RULES_SETTING_KEY: "model_quota_rules";
 export const EXPERIENTIAL_FREE_MODEL_ID: "experiential/gpt-6.3-astra:free";
 export const EXPERIENTIAL_BARE_MODEL_ID: "gpt-6.3-astra:free";
-export const EXPERIENTIAL_FREE_MODEL_CATALOG_ENTRY: Record<string, unknown>;
 
 export interface ModelQuotaLimits {
   hourlyInputTokens: number | null;

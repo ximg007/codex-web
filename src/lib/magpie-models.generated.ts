@@ -28,7 +28,6 @@ export const MAGPIE_MODELS_SYNCED_AT = "2026-12-13T16:51:13.089Z";
 
 export const MAGPIE_GROUPS: MagpieGroupEntry[] = [
   {"id":"auto","label":"Magpie 路由组"},
-  {"id":"experiential","label":"Experiential (Free)"},
   {"id":"cursor","label":"Cursor"},
   {"id":"aws-quick","label":"AWS Quick"},
   {"id":"vertex-ai","label":"Google Vertex AI"},
@@ -40,7 +39,6 @@ export const MAGPIE_MODELS: MagpieModelEntry[] = [
   {"id":"auto/gpt-6-luna","label":"GPT-6 Luna","group":"auto","reasoning":true,"efforts":["low","medium","high","xhigh","max"],"fastTier":{"id":"priority","name":"Fast","description":"1.5x speed, increased usage"},"contextWindow":1000000,"inputModalities":["text","image"]},
   {"id":"auto/gpt-5.6-luna","label":"GPT-5.6 Luna","group":"auto","reasoning":true,"efforts":["low","medium","high","xhigh","max"],"fastTier":{"id":"priority","name":"Fast","description":"1.5x speed, increased usage"},"contextWindow":1000000,"inputModalities":["text","image"]},
   {"id":"auto/gemini-3.5-flash","label":"Gemini 3.5 Flash","group":"auto","reasoning":true,"efforts":["low","medium","high"],"fastTier":null,"contextWindow":1048576,"inputModalities":["text","image","audio","video","pdf"]},
-  {"id":"experiential/gpt-6.3-astra:free","label":"GPT-6.3 Astra","group":"experiential","reasoning":true,"efforts":["low","medium","high","xhigh","max","ultra"],"fastTier":{"id":"priority","name":"Fast","description":"1.5x speed, increased usage"},"contextWindow":1050000,"inputModalities":["text","image","audio","pdf"]},
   {"id":"cursor/auto","label":"Auto","group":"cursor","reasoning":false,"efforts":[],"fastTier":null,"contextWindow":200000,"inputModalities":["text","image"]},
   {"id":"cursor/grok-4.7@256k","label":"Grok 4.7 @ 256k","group":"cursor","reasoning":true,"efforts":["low","medium","high","xhigh"],"fastTier":{"id":"priority","name":"Fast","description":"1.5x speed, increased usage"},"contextWindow":256000,"inputModalities":["text","image"]},
   {"id":"cursor/grok-4.7@500k","label":"Grok 4.7 @ 500k","group":"cursor","reasoning":true,"efforts":["low","medium","high","xhigh"],"fastTier":{"id":"priority","name":"Fast","description":"1.5x speed, increased usage"},"contextWindow":500000,"inputModalities":["text","image"]},

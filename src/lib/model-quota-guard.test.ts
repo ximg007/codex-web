@@ -269,8 +269,8 @@ describe("ModelQuotaGuard & CodexGateway free-tier enforcement", () => {
       const modelsRes = (await gateway.executeTrackedClientRequest("model/list", {})) as {
         data: Array<{ id: string; model: string; isDefault: boolean }>;
       };
-      expect(modelsRes.data[0]?.model).toBe(EXPERIENTIAL_FREE_MODEL_ID);
-      expect(modelsRes.data[0]?.isDefault).toBe(true);
+      expect(modelsRes.data.map((entry) => entry.model)).not.toContain(EXPERIENTIAL_FREE_MODEL_ID);
+      expect(modelsRes.data[0]?.model).toBe("auto/gemini-4-neon");
 
       await expect(
         gateway.executeTrackedClientRequest("turn/start", {

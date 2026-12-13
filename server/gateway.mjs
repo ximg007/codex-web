@@ -1,11 +1,7 @@
 import { WebSocket } from "ws";
 import { PolicyEngine } from "./policy-engine.mjs";
 import { BudgetGuard } from "./budget-guard.mjs";
-import {
-  EXPERIENTIAL_FREE_MODEL_CATALOG_ENTRY,
-  EXPERIENTIAL_FREE_MODEL_ID,
-  ModelQuotaGuard,
-} from "./model-quota-guard.mjs";
+import { ModelQuotaGuard } from "./model-quota-guard.mjs";
 import { TriggerEngine, verifyWebhookSignature } from "./trigger-engine.mjs";
 import { McpControlServer } from "./mcp-control-server.mjs";
 import { EpisodeExtractor, EvolutionDistiller } from "./evolution-engine.mjs";
@@ -1023,26 +1019,6 @@ export class CodexGateway {
       const configuredModel = result?.config?.model;
       if (typeof configuredModel === "string" && configuredModel.trim()) {
         this.defaultConfiguredModel = configuredModel.trim();
-      }
-      return result;
-    }
-
-    if (method === "model/list") {
-      const result = await this.engine.request(method, params);
-      if (result && typeof result === "object" && Array.isArray(result.data)) {
-        const hasExperientialFree = result.data.some(
-          (entry) =>
-            entry &&
-            typeof entry === "object" &&
-            (entry.model === EXPERIENTIAL_FREE_MODEL_ID || entry.id === EXPERIENTIAL_FREE_MODEL_ID),
-        );
-        if (!hasExperientialFree) {
-          const injected = {
-            ...EXPERIENTIAL_FREE_MODEL_CATALOG_ENTRY,
-            isDefault: this.defaultConfiguredModel === EXPERIENTIAL_FREE_MODEL_ID,
-          };
-          return { ...result, data: [injected, ...result.data] };
-        }
       }
       return result;
     }

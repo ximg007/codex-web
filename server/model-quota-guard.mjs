@@ -36,34 +36,6 @@ export const DEFAULT_MODEL_QUOTA_RULES = Object.freeze([
   }),
 ]);
 
-export const EXPERIENTIAL_FREE_MODEL_CATALOG_ENTRY = Object.freeze({
-  id: EXPERIENTIAL_FREE_MODEL_ID,
-  model: EXPERIENTIAL_FREE_MODEL_ID,
-  upgrade: null,
-  upgradeInfo: null,
-  availabilityNux: null,
-  displayName: "GPT-6.3 Astra (Free)",
-  description: "Experiential 免费通道（硬限额：450k in / 67.5k out 每小时；990k in / 200k out 每日）",
-  modelSpecialty: null,
-  hidden: false,
-  supportedReasoningEfforts: [
-    { reasoningEffort: "low", description: "低推理强度（更省输出额度）" },
-    { reasoningEffort: "medium", description: "中等推理强度（默认平衡）" },
-    { reasoningEffort: "high", description: "高推理强度" },
-    { reasoningEffort: "xhigh", description: "极高推理强度" },
-    { reasoningEffort: "max", description: "最大推理强度" },
-  ],
-  defaultReasoningEffort: "medium",
-  inputModalities: ["text", "image"],
-  supportsPersonality: false,
-  multiAgentVersion: null,
-  additionalSpeedTiers: [],
-  serviceTiers: [],
-  defaultServiceTier: null,
-  availableAccessPrograms: null,
-  isDefault: false,
-});
-
 function createHttpError(message, statusCode = 400) {
   const err = new Error(message);
   err.statusCode = statusCode;

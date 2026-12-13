@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import "@testing-library/jest-dom/vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 import ModelSelector from "./ModelSelector";
-import { getKnownModels } from "@/lib/models";
+import { filterModels, getKnownModels, hasReasoningLevels, REASONING_FILTER_EXEMPT } from "@/lib/models";
 import type { Model } from "@/lib/types";
 
 const grok = {
@@ -10,7 +10,7 @@ const grok = {
   model: "cursor/grok-4.7@500k",
   displayName: "Grok 4.7 @ 500k",
   description: "",
-  supportedReasoningEfforts: [],
+  supportedReasoningEfforts: [{ reasoningEffort: "high", description: "" }],
   defaultReasoningEffort: "medium",
   serviceTiers: [{ id: "priority", name: "Fast", description: "1.5x speed, increased usage" }],
   additionalSpeedTiers: ["fast"],
@@ -88,6 +88,7 @@ describe("ModelSelector Fast mode", () => {
       />,
     );
     fireEvent.click(screen.getByRole("button", { name: /GPT-5/ }));
+    fireEvent.click(screen.getByRole("tab", { name: /Cursor/ }));
     const fastModel = screen.getByRole("button", { name: /Grok 4.7/ });
     expect(fastModel).toHaveTextContent("Fast");
   });
@@ -118,8 +119,9 @@ describe("ModelSelector synced Magpie catalog", () => {
   });
 
   it("keeps the configured provider when picking from the synced list", () => {
-    const [current] = known;
-    const next = known.find(
+    const pickable = filterModels(known).flatMap((group) => group.models);
+    const [current] = pickable;
+    const next = pickable.find(
       (m) => m.id !== current.id && known.filter((other) => other.id.includes(m.id)).length === 1,
     );
     expect(next).toBeDefined();
@@ -135,5 +137,40 @@ describe("ModelSelector synced Magpie catalog", () => {
     expect(option).toBeDefined();
     fireEvent.click(option!);
     expect(onChange).toHaveBeenCalledWith({ model: next!.id, modelProvider: "magpie" });
+  });
+});
+
+describe("ModelSelector provider cascade", () => {
+  const known = getKnownModels();
+  const groups = filterModels(known);
+
+  function openSelector(model: string) {
+    render(<ModelSelector value={{ model, modelProvider: "magpie" }} onChange={vi.fn()} />);
+    fireEvent.click(screen.getAllByRole("button")[0]);
+  }
+
+  it("lists one tab per provider that has pickable models", () => {
+    openSelector(groups[0].models[0].id);
+    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(
+      groups.map((group) => `${group.label}${group.models.length}`),
+    );
+  });
+
+  it("hides models without reasoning levels", () => {
+    const hidden = known.filter((model) => !hasReasoningLevels(model));
+    expect(hidden.length).toBeGreaterThan(0);
+    openSelector(groups[0].models[0].id);
+    const search = screen.getByPlaceholderText(/搜索 \d+ 个模型/);
+    for (const model of hidden) {
+      fireEvent.change(search, { target: { value: model.id } });
+      expect(screen.queryByText(model.id)).not.toBeInTheDocument();
+    }
+  });
+
+  it("switches the model column by provider and keeps the exempt DeepSeek models", () => {
+    openSelector(groups[0].models[0].id);
+    fireEvent.click(screen.getByRole("tab", { name: /Google Vertex AI/ }));
+    expect(screen.getByRole("tab", { name: /Google Vertex AI/ })).toHaveAttribute("aria-selected", "true");
+    for (const id of REASONING_FILTER_EXEMPT) expect(screen.getByText(id)).toBeInTheDocument();
   });
 });

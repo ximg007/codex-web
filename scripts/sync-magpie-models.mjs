@@ -8,7 +8,7 @@
  *   MAGPIE_GATEWAY_URL=http://127.0.0.1:3425 npm run models:sync
  *
  * Only chat models are kept: anything whose output includes image, video or
- * audio (image/video generators) is dropped. Reasoning efforts come from
+ * audio (image/video generators) is dropped. The `experiential` group is omitted. Reasoning efforts come from
  * `supported_reasoning_levels` (falling back to `reasoning_levels`); the Fast
  * tier comes from `service_tiers` (`priority` / `fast`).
  */
@@ -24,8 +24,9 @@ const NON_CHAT_OUTPUTS = new Set(["image", "video", "audio"]);
 const FAST_TIER_IDS = new Set(["fast", "priority"]);
 const GROUP_LABEL_OVERRIDES = {
   auto: "Magpie 路由组",
-  experiential: "Experiential (Free)",
 };
+/** Provider groups omitted from the picker. Experiential only served the delisted free Astra model. */
+const EXCLUDED_GROUPS = new Set(["experiential"]);
 const SYNCED_AT_LINE = /^export const MAGPIE_MODELS_SYNCED_AT = .*$/m;
 
 function strings(value) {
@@ -88,6 +89,7 @@ export function buildCatalog(body) {
     if (seen.has(raw.id)) continue;
     seen.add(raw.id);
     const group = groupOf(raw);
+    if (EXCLUDED_GROUPS.has(group)) continue;
     if (!groups.has(group)) groups.set(group, { id: group, label: groupLabel(group, raw) });
     const efforts = modelEfforts(raw);
     models.push({

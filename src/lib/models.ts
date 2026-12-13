@@ -22,6 +22,8 @@ export interface ModelInfo {
   fastTier: ModelServiceTier | null;
   contextWindow: number | null;
   description?: string;
+  /** The live app-server catalog marks its default model. */
+  isDefault?: boolean;
 }
 
 export interface ProviderInfo {
@@ -32,6 +34,15 @@ export interface ProviderInfo {
 
 /** When the synced catalog was last regenerated from Magpie. */
 export const KNOWN_MODELS_SYNCED_AT = MAGPIE_MODELS_SYNCED_AT;
+
+/**
+ * Models kept in the picker although Magpie reports no reasoning levels for
+ * them. Both were verified to work end to end (3/3 calls, continuation OK).
+ */
+export const REASONING_FILTER_EXEMPT: ReadonlySet<string> = new Set([
+  "vertex-ai/deepseek-v4.1-flash-1017-maas",
+  "vertex-ai/deepseek-v4.1-flash-maas",
+]);
 
 const KNOWN_MODELS: ModelInfo[] = MAGPIE_MODELS.map((entry) => ({
   id: entry.id,
@@ -53,6 +64,8 @@ const PROVIDERS: ProviderInfo[] = [
   })),
   { id: "custom", label: "自定义", models: [] },
 ];
+
+const PROVIDER_ORDER = new Map<string, number>(PROVIDERS.map((provider, index) => [provider.id, index]));
 
 /**
  * Return all known provider groups.
@@ -83,7 +96,7 @@ export function getModelEffortOptions(modelId: string): ReasoningEffortOption[] 
   return (getModelInfo(modelId)?.reasoningEfforts ?? []).map((reasoningEffort) => ({
     reasoningEffort,
     description: "",
-  }));
+  })) as ReasoningEffortOption[];
 }
 
 /**
@@ -110,6 +123,59 @@ export function supportsReasoning(modelId: string): boolean {
  */
 export function getProviderLabel(providerId: string): string {
   return PROVIDERS.find((p) => p.id === providerId)?.label ?? providerId;
+}
+
+/**
+ * Provider group of a model id: the catalog group when known, otherwise the
+ * `provider/` prefix of the id, otherwise `fallback`.
+ */
+export function providerOfModelId(modelId: string, fallback = "custom"): string {
+  const known = getModelInfo(modelId);
+  if (known) return known.provider;
+  const slash = modelId.indexOf("/");
+  return slash > 0 ? modelId.slice(0, slash) : fallback;
+}
+
+/** Provider groups removed from the picker. `experiential` only contained the delisted free Astra model. */
+export const HIDDEN_PROVIDER_GROUPS: ReadonlySet<string> = new Set(["experiential"]);
+
+/**
+ * Does the picker offer this model? It needs selectable reasoning levels,
+ * unless it is on the explicit allowlist. Hidden groups are never offered.
+ */
+export function hasReasoningLevels(
+  model: Pick<ModelInfo, "id" | "provider" | "supportsReasoning" | "reasoningEfforts">,
+): boolean {
+  if (HIDDEN_PROVIDER_GROUPS.has(model.provider) || model.id.startsWith("experiential/")) return false;
+  if (REASONING_FILTER_EXEMPT.has(model.id)) return true;
+  return model.supportsReasoning && model.reasoningEfforts.length > 0;
+}
+
+/**
+ * Build the provider -> model tree for the cascading picker.
+ *
+ * Drops models without reasoning levels (see `hasReasoningLevels`), applies
+ * the search query to id/label/description, removes empty providers and keeps
+ * Magpie's provider order (unknown providers after it, `custom` last).
+ */
+export function filterModels(models: readonly ModelInfo[], query = ""): ProviderInfo[] {
+  const q = query.trim().toLowerCase();
+  const buckets = new Map<string, ModelInfo[]>();
+  for (const model of models) {
+    if (!hasReasoningLevels(model)) continue;
+    if (q && ![model.id, model.label, model.description ?? ""].some((text) => text.toLowerCase().includes(q))) {
+      continue;
+    }
+    const bucket = buckets.get(model.provider);
+    if (bucket) bucket.push(model);
+    else buckets.set(model.provider, [model]);
+  }
+  const rank = (id: string) =>
+    id === "custom" ? PROVIDER_ORDER.size + 1 : (PROVIDER_ORDER.get(id) ?? PROVIDER_ORDER.size);
+  return Array.from(buckets.entries())
+    .map(([id, list], index) => ({ id, list, index }))
+    .sort((a, b) => rank(a.id) - rank(b.id) || a.index - b.index)
+    .map(({ id, list }) => ({ id, label: getProviderLabel(id), models: list }));
 }
 
 /**
