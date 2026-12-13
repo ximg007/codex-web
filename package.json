@@ -16,7 +16,8 @@
     "test:e2e:smoke": "node scripts/e2e-smoke.mjs",
     "check": "npm run typecheck && npm test",
     "verify:contract": "node server/verify-contract.mjs",
-    "protocol:sync": "codex app-server generate-ts --out src/lib/protocol/generated"
+    "protocol:sync": "codex app-server generate-ts --out src/lib/protocol/generated",
+    "models:sync": "node scripts/sync-magpie-models.mjs"
   },
   "dependencies": {
     "@tanstack/react-virtual": "^3.14.34",

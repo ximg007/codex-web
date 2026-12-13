@@ -1,7 +1,15 @@
 import { useMemo, useState } from "react";
 import { Brain, Check, ChevronDown, Cpu, Search, Zap } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { getKnownModels, customModelInfo, supportsReasoning, getProviderLabel } from "@/lib/models";
+import {
+  customModelInfo,
+  getKnownModels,
+  getModelEffortOptions,
+  getModelInfo,
+  getProviderLabel,
+  supportsReasoning,
+  type ModelInfo,
+} from "@/lib/models";
 import { fastServiceTier, isFastTierId, LOGICAL_FAST_TIER } from "@/lib/service-tier";
 import type { Model } from "@/lib/types";
 import type { ThreadModel } from "@/hooks/useThreadModel";
@@ -24,6 +32,8 @@ const EFFORT_LABELS: Record<string, string> = {
   medium: "中",
   high: "高",
   xhigh: "极高",
+  max: "最高",
+  ultra: "超高",
   auto: "自动",
 };
 
@@ -67,27 +77,32 @@ export default function ModelSelector({
         supportsReasoning: activeServerModel.supportedReasoningEfforts.length > 0,
       };
     }
-    return (
-      knownModels.find((m) => m.id === value.model && m.provider === value.modelProvider) ??
-      customModelInfo(value.model, value.modelProvider)
-    );
-  }, [activeServerModel, value, knownModels]);
+    return getModelInfo(value.model) ?? customModelInfo(value.model, value.modelProvider);
+  }, [activeServerModel, value]);
 
+  // The live app-server catalog wins. The synced Magpie catalog covers the
+  // offline case and models that the server list does not return.
   const effortOptions = useMemo(() => {
-    if (activeServerModel?.supportedReasoningEfforts?.length) {
-      return activeServerModel.supportedReasoningEfforts;
-    }
-    return [];
-  }, [activeServerModel]);
+    if (activeServerModel) return activeServerModel.supportedReasoningEfforts ?? [];
+    return getModelEffortOptions(value.model);
+  }, [activeServerModel, value.model]);
 
-  const fastTier = useMemo(() => fastServiceTier(activeServerModel), [activeServerModel]);
+  const fastTier = useMemo(
+    () =>
+      activeServerModel ? fastServiceTier(activeServerModel) : (getModelInfo(value.model)?.fastTier ?? null),
+    [activeServerModel, value.model],
+  );
   const fastEnabled = isFastTierId(serviceTier);
 
   const handleSelect = (modelId: string, provider: string) => {
     onChange({ model: modelId, modelProvider: provider });
     const matched = serverModels.find((entry) => entry.model === modelId || entry.id === modelId);
-    if (matched && onEffortChange) {
-      onEffortChange(matched.defaultReasoningEffort || null);
+    if (onEffortChange) {
+      if (matched) {
+        onEffortChange(matched.defaultReasoningEffort || null);
+      } else if (effort && !getModelEffortOptions(modelId).some((option) => option.reasoningEffort === effort)) {
+        onEffortChange(null);
+      }
     }
     setOpen(false);
     setCustomInput("");
@@ -116,10 +131,12 @@ export default function ModelSelector({
     return list.filter((entry) => !isCurrentServerModel(entry));
   }, [serverModels, query, value.model]);
 
-  // Group known models by provider
+  // Group the synced Magpie catalog by provider prefix.
   const grouped = useMemo(() => {
-    const map = new Map<string, typeof knownModels>();
+    const q = query.trim().toLowerCase();
+    const map = new Map<string, ModelInfo[]>();
     for (const m of knownModels) {
+      if (q && !m.id.toLowerCase().includes(q) && !m.label.toLowerCase().includes(q)) continue;
       if (!map.has(m.provider)) map.set(m.provider, []);
       map.get(m.provider)!.push(m);
     }
@@ -128,7 +145,7 @@ export default function ModelSelector({
       label: getProviderLabel(provider),
       models,
     }));
-  }, [knownModels]);
+  }, [knownModels, query]);
 
   return (
     <div className="flex items-center gap-1.5">
@@ -162,7 +179,7 @@ export default function ModelSelector({
             }}
           />
           <div className="absolute right-0 top-full z-50 mt-1 w-80 rounded-lg border border-border-default bg-bg-surface shadow-xl">
-            {hasServerCatalog && (
+            {(hasServerCatalog || knownModels.length > 0) && (
               <div className="border-b border-border-subtle p-2">
                 <div className="relative">
                   <Search className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-text-tertiary" />
@@ -171,7 +188,7 @@ export default function ModelSelector({
                     autoFocus
                     value={query}
                     onChange={(e) => setQuery(e.target.value)}
-                    placeholder={`搜索 ${serverModels.length} 个模型...`}
+                    placeholder={`搜索 ${hasServerCatalog ? serverModels.length : knownModels.length} 个模型...`}
                     className="w-full rounded border border-border-subtle bg-bg-base py-1 pl-7 pr-2 text-xs text-text-primary placeholder:text-text-tertiary focus:border-accent/50 focus:outline-none"
                   />
                 </div>
@@ -263,24 +280,32 @@ export default function ModelSelector({
                       <button
                         key={m.id}
                         type="button"
-                        onClick={() => handleSelect(m.id, m.provider)}
+                        onClick={() => handleSelect(m.id, value.modelProvider)}
                         className={cn(
-                          "flex w-full items-center justify-between px-2 py-1.5 text-left text-xs hover:bg-bg-elevated",
-                          value.model === m.id && value.modelProvider === m.provider
+                          "flex w-full items-center justify-between gap-2 px-2 py-1.5 text-left text-xs hover:bg-bg-elevated",
+                          value.model === m.id
                             ? "text-accent"
                             : "text-text-secondary",
                         )}
                       >
-                        <span>{m.label}</span>
-                        {m.supportsReasoning && (
-                          <span className="rounded bg-accent/10 px-1 text-[10px] text-accent">
-                            支持推理
-                          </span>
-                        )}
+                        <span className="truncate">{m.label}</span>
+                        <span className="flex shrink-0 items-center gap-1">
+                          {m.fastTier && (
+                            <span className="rounded bg-accent/10 px-1 py-0.5 text-[10px] text-accent">Fast</span>
+                          )}
+                          {m.supportsReasoning && (
+                            <span className="rounded bg-accent/10 px-1 text-[10px] text-accent">
+                              支持推理
+                            </span>
+                          )}
+                        </span>
                       </button>
                     ))}
                   </div>
                 ))
+              )}
+              {!hasServerCatalog && grouped.length === 0 && (
+                <div className="px-2.5 py-2 text-xs text-text-tertiary">没有匹配的模型</div>
               )}
 
               <div className="border-t border-border-subtle px-2 py-1">
