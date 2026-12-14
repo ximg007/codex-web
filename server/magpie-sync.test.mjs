@@ -173,6 +173,33 @@ describe("MagpieSyncService", () => {
   });
 });
 
+describe("default model flicker", () => {
+  it("counts the default as missing only after two syncs in a row and swaps in a stand-in meanwhile", async () => {
+    const HYDROGEN = "gemini-web/gemini-4-hydrogen";
+    const VIA_AUTO = "auto/gemini-4-hydrogen";
+    const full = [HYDROGEN, VIA_AUTO, "gcp-ai/gemini-4-hydrogen"];
+    const thin = [VIA_AUTO, "gcp-ai/gemini-4-hydrogen"];
+    let ids = full;
+    const store = memoryStore();
+    const fetchImpl = fetchReturning(() => listing(ids));
+    const svc = new MagpieSyncService({ store, env: { MAGPIE_GATEWAY_URL: BASE }, fetchImpl, homeDir: NO_HOME });
+
+    expect((await svc.syncNow()).status).toMatchObject({ defaultModelMissing: false, effectiveDefaultModel: HYDROGEN });
+    ids = thin;
+    expect((await svc.syncNow()).status).toMatchObject({ defaultModelMissing: false, effectiveDefaultModel: VIA_AUTO });
+    ids = full;
+    expect((await svc.syncNow()).status).toMatchObject({ defaultModelMissing: false, effectiveDefaultModel: HYDROGEN });
+    ids = thin;
+    await svc.syncNow();
+    expect((await svc.syncNow()).status).toMatchObject({ defaultModelMissing: true, effectiveDefaultModel: VIA_AUTO });
+
+    // After a restart the stored catalog counts as one miss: the first sync confirms it.
+    const restarted = new MagpieSyncService({ store, env: { MAGPIE_GATEWAY_URL: BASE }, fetchImpl, homeDir: NO_HOME });
+    expect(restarted.getState().status.defaultModelMissing).toBe(false);
+    expect((await restarted.syncNow()).status.defaultModelMissing).toBe(true);
+  });
+});
+
 describe("gateway wiring", () => {
   it("a saved default model applies to new threads, triggers and channels at once", async () => {
     const engine = {
@@ -193,6 +220,46 @@ describe("gateway wiring", () => {
       expect(gateway.defaultNewThreadModel).toBe("auto/gpt-6-luna");
       expect(gateway.triggerEngine.defaultModel).toBe("auto/gpt-6-luna");
       expect(gateway.getStatusSummary().defaultNewThreadModel).toBe("auto/gpt-6-luna");
+    } finally {
+      await gateway.stop();
+    }
+  });
+
+  it("new threads, triggers and channels use a stand-in while the catalog does not list the default", async () => {
+    const HYDROGEN = "gemini-web/gemini-4-hydrogen";
+    const requests = [];
+    const engine = {
+      getStatus: () => ({ state: "ready", runtime: null, capabilities: null, reconnectAttempts: 0, lastError: null }),
+      getCapabilities: () => null,
+      request: async (method, params) => {
+        requests.push({ method, params });
+        return { thread: { id: `thread-${requests.length}` } };
+      },
+      start: async () => {},
+      stop: async () => {},
+      onNotification: () => () => {},
+      onServerRequest: () => () => {},
+      onStatusChange: () => () => {},
+    };
+    const store = new GatewayStore(":memory:");
+    const gateway = new CodexGateway({ engine, store, env: {}, enableDesktopNotifications: false });
+    try {
+      gateway.magpieSync.catalog = {
+        models: [{ id: "auto/gemini-4-hydrogen", efforts: ["low"] }],
+        groups: [],
+        syncedAt: 1,
+        added: [],
+        removed: [],
+      };
+      await gateway.executeTrackedClientRequest("thread/start", {});
+      expect(requests.find((entry) => entry.method === "thread/start")?.params.model).toBe("auto/gemini-4-hydrogen");
+      expect(gateway.defaultNewThreadModel).toBe(HYDROGEN);
+      expect(gateway.effectiveNewThreadModel()).toBe("auto/gemini-4-hydrogen");
+      expect(gateway.triggerEngine.resolveModel(HYDROGEN)).toBe("auto/gemini-4-hydrogen");
+      expect(gateway.getStatusSummary()).toMatchObject({
+        defaultNewThreadModel: HYDROGEN,
+        effectiveNewThreadModel: "auto/gemini-4-hydrogen",
+      });
     } finally {
       await gateway.stop();
     }

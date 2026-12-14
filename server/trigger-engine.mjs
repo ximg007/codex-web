@@ -116,6 +116,7 @@ export class TriggerEngine {
     tickIntervalMs = 15_000,
     admitTurn = null,
     defaultModel = null,
+    resolveModel = null,
   }) {
     this.engine = engine;
     this.store = store;
@@ -123,6 +124,8 @@ export class TriggerEngine {
     this.onEvent = onEvent;
     this.admitTurn = typeof admitTurn === "function" ? admitTurn : null;
     this.defaultModel = typeof defaultModel === "string" && defaultModel.trim() ? defaultModel.trim() : null;
+    // (model) => model to start with; lets the gateway swap in a stand-in while the catalog does not list it.
+    this.resolveModel = typeof resolveModel === "function" ? resolveModel : null;
     this.tickIntervalMs = tickIntervalMs;
     this.timer = null;
     this.fsWatchers = new Map();
@@ -273,9 +276,10 @@ export class TriggerEngine {
       if (trigger.threadStrategy === "reuse_thread" && threadId) {
         await this.engine.request("thread/resume", { threadId, excludeTurns: true });
       } else {
+        const model = this.defaultModel ? (this.resolveModel?.(this.defaultModel) ?? this.defaultModel) : null;
         const started = await this.engine.request("thread/start", {
           ...(trigger.cwd ? { cwd: trigger.cwd } : {}),
-          ...(this.defaultModel ? { model: this.defaultModel } : {}),
+          ...(model ? { model } : {}),
           sandbox: trigger.sandboxProfile || "read-only",
           approvalPolicy: "on-request",
         });

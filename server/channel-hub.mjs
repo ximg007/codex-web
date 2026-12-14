@@ -206,9 +206,13 @@ export class ChannelHub {
     let route = this.store.getChannelRoute(sessionKey);
     let createdThread = false;
     if (!route) {
+      const model =
+        typeof this.gateway.effectiveNewThreadModel === "function"
+          ? this.gateway.effectiveNewThreadModel()
+          : this.gateway.defaultNewThreadModel;
       const started = await this.gateway.engine.request("thread/start", {
         ...(cwd ? { cwd } : {}),
-        ...(this.gateway.defaultNewThreadModel ? { model: this.gateway.defaultNewThreadModel } : {}),
+        ...(model ? { model } : {}),
         sandbox: "workspace-write",
         approvalPolicy: "on-request",
       });

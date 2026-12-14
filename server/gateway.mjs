@@ -190,6 +190,7 @@ export class CodexGateway {
       tickIntervalMs: triggerTickIntervalMs,
       admitTurn: (input) => this.admitTurn(input),
       defaultModel: this.defaultNewThreadModel,
+      resolveModel: (model) => this.magpieSync?.getEffectiveModel?.(model) ?? model,
       onEvent: (ev) => {
         const event = this.store.appendEvent({
           threadId: ev.threadId,
@@ -228,6 +229,13 @@ export class CodexGateway {
   applyMagpieSyncConfig(config) {
     this.defaultNewThreadModel = config.defaultModel;
     this.triggerEngine.defaultModel = config.defaultModel;
+  }
+
+  /** The configured new-thread default, or a stand-in while the synced Magpie catalog does not list it. */
+  effectiveNewThreadModel() {
+    const configured = this.defaultNewThreadModel;
+    if (!configured) return configured;
+    return this.magpieSync?.getEffectiveModel?.(configured) ?? configured;
   }
 
   bindEngineListeners(targetEngine) {
@@ -484,6 +492,7 @@ export class CodexGateway {
       },
       store: dbStats,
       defaultNewThreadModel: this.defaultNewThreadModel,
+      effectiveNewThreadModel: this.effectiveNewThreadModel(),
     };
   }
 
@@ -1109,10 +1118,11 @@ export class CodexGateway {
   async executeTrackedClientRequest(method, params) {
     if (method === "thread/start") {
       const explicitModel = typeof params?.model === "string" ? params.model.trim() : "";
-      if (!explicitModel && this.defaultNewThreadModel) {
+      const defaultModel = explicitModel ? "" : this.effectiveNewThreadModel();
+      if (defaultModel) {
         params = {
           ...(params && typeof params === "object" ? params : {}),
-          model: this.defaultNewThreadModel,
+          model: defaultModel,
         };
       }
     }

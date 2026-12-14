@@ -1,4 +1,5 @@
 import { buildCatalog, detectMagpieGatewayUrl } from "./magpie-catalog.mjs";
+import { resolveEffectiveModel } from "./magpie-model-fallback.mjs";
 import {
   MAGPIE_SYNC_CATALOG_KEY,
   MAGPIE_SYNC_DEFAULTS,
@@ -11,6 +12,8 @@ import {
 } from "./magpie-sync-config.mjs";
 
 const FETCH_TIMEOUT_MS = 10_000;
+/** Syncs in a row a model must be absent before it counts as delisted: the Magpie list flickers. */
+export const MISSING_CONFIRM_SYNCS = 2;
 
 function idsOf(models) {
   return models.map((model) => model.id);
@@ -52,6 +55,8 @@ export class MagpieSyncService {
     // () => model ids Tab completion / config intent fall back through by default.
     this.sideTaskModels = sideTaskModels;
     this.lastSideTaskMissing = null;
+    // Missing set seen on the previous sync; a set is only logged once it shows up twice in a row.
+    this.pendingSideTaskMissing = null;
     this.memory = new Map();
     this.timer = null;
     this.started = false;
@@ -65,6 +70,9 @@ export class MagpieSyncService {
       this.appendLog({ kind: "migrate", from: migrated });
     }
     this.catalog = readCatalog(this.read(MAGPIE_SYNC_CATALOG_KEY));
+    // A stored catalog without the default already counts as one miss, so the first sync after a restart can confirm it.
+    this.defaultMissingStreak =
+      this.catalog && !this.catalog.models.some((model) => model.id === this.config.defaultModel) ? 1 : 0;
   }
 
   read(key) {
@@ -79,6 +87,12 @@ export class MagpieSyncService {
 
   getConfig() {
     return { ...this.config };
+  }
+
+  /** `model` (default: the configured new-thread model), or a stand-in while the synced catalog does not list it. */
+  getEffectiveModel(model = this.config.defaultModel) {
+    if (!this.config.enabled || !this.catalog) return model;
+    return resolveEffectiveModel(model, this.catalog.models);
   }
 
   getLog() {
@@ -107,9 +121,9 @@ export class MagpieSyncService {
         lastError: this.lastError,
         lastSyncAt: catalog?.syncedAt ?? null,
         modelCount: catalog?.models.length ?? 0,
-        defaultModelMissing: Boolean(
-          this.config.enabled && catalog && !catalog.models.some((model) => model.id === this.config.defaultModel),
-        ),
+        // Only after MISSING_CONFIRM_SYNCS syncs in a row; until then new threads quietly use the stand-in.
+        defaultModelMissing: Boolean(this.config.enabled && catalog && this.defaultMissingStreak >= MISSING_CONFIRM_SYNCS),
+        effectiveDefaultModel: this.getEffectiveModel(),
       },
       log: this.getLog(),
     };
@@ -129,6 +143,7 @@ export class MagpieSyncService {
     if (changes.length === 0) return this.getState();
     const previous = this.config;
     this.config = config;
+    if (changes.some((change) => change.field !== "intervalMinutes")) this.defaultMissingStreak = 0;
     this.write(MAGPIE_SYNC_SETTING_KEY, config);
     this.appendLog({ kind: "config", actor, changes });
     this.reschedule();
@@ -173,6 +188,7 @@ export class MagpieSyncService {
       this.catalog = { models, groups, syncedAt: this.now(), added, removed };
       this.write(MAGPIE_SYNC_CATALOG_KEY, this.catalog);
       this.lastError = null;
+      this.defaultMissingStreak = after.has(this.config.defaultModel) ? 0 : this.defaultMissingStreak + 1;
       if (initial || added.length > 0 || removed.length > 0 || actor !== "auto") {
         this.appendLog({
           kind: "sync",
@@ -192,7 +208,9 @@ export class MagpieSyncService {
   /**
    * Logs (once per change) the side-task default models the catalog no longer
    * lists, so a delisting no longer disables Tab completion without a trace.
-   * The services still work: they auto-pick fast models from the catalog.
+   * A set is only logged once two syncs in a row agree, so a model that drops
+   * out of the list for a single sync stays quiet. The services still work:
+   * they auto-pick fast models from the catalog.
    */
   checkSideTaskModels(liveIds, actor) {
     let watched = [];
@@ -203,7 +221,9 @@ export class MagpieSyncService {
     }
     const missing = [...new Set(watched)].filter((id) => !liveIds.has(id)).sort();
     const key = missing.join(",");
-    if (key === this.lastSideTaskMissing) return;
+    const confirmed = key === this.pendingSideTaskMissing;
+    this.pendingSideTaskMissing = key;
+    if (!confirmed || key === this.lastSideTaskMissing) return;
     this.lastSideTaskMissing = key;
     if (missing.length > 0) this.appendLog({ kind: "side_task", actor, missing });
   }

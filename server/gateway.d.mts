@@ -32,6 +32,7 @@ export class CodexGateway {
   modelQuotaGuard: ModelQuotaGuard;
   defaultConfiguredModel: string | null;
   defaultNewThreadModel: string;
+  effectiveNewThreadModel(): string;
   fastModes: { getIndex(): Map<string, unknown> };
   applyLogicalFastTier(method: string, params?: Record<string, unknown> | null): Record<string, unknown> | null | undefined;
   triggerEngine: TriggerEngine;

@@ -8,15 +8,17 @@ let lastAppliedVersion = -1;
 /** Apply the gateway's Magpie sync state to the model catalog and the new-thread default. */
 export function applyMagpieSyncState(state: MagpieSyncState | null | undefined): void {
   if (!state?.config) return;
+  // While the catalog does not list the configured default the gateway reports a stand-in; new threads use it.
+  const defaultModel = state.status?.effectiveDefaultModel || state.config.defaultModel;
   // Polling re-reads the same state; only bump the catalog version on a real change.
   const key = JSON.stringify([
     state.config.enabled,
-    state.config.defaultModel,
+    defaultModel,
     state.catalog?.models ?? [],
     state.catalog?.groups ?? [],
   ]);
   if (key === lastAppliedKey && getModelCatalogVersion() === lastAppliedVersion) return;
-  applyRuntimeCatalog(state.config.enabled ? state.catalog : null, state.config.defaultModel);
+  applyRuntimeCatalog(state.config.enabled ? state.catalog : null, defaultModel);
   lastAppliedKey = key;
   lastAppliedVersion = getModelCatalogVersion();
 }

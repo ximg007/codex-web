@@ -319,6 +319,8 @@ export interface MagpieSyncState {
     lastSyncAt: number | null;
     modelCount: number;
     defaultModelMissing: boolean;
+    /** Model new threads actually get: the default, or a stand-in while the catalog does not list it. */
+    effectiveDefaultModel?: string;
   };
   log: MagpieSyncLogEntry[];
 }

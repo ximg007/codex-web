@@ -61,4 +61,10 @@ describe("runtime Magpie catalog", () => {
     expect(getDefaultNewThreadModel()).toBe(DEFAULT_NEW_THREAD_MODEL);
     expect(getKnownModels()).toHaveLength(MAGPIE_MODELS.length);
   });
+
+  it("new threads follow the gateway's stand-in while the default is not listed", () => {
+    const base = state(true, "gemini-web/gemini-4-hydrogen");
+    applyMagpieSyncState({ ...base, status: { ...base.status, effectiveDefaultModel: "auto/runtime-only" } });
+    expect(getDefaultNewThreadModel()).toBe("auto/runtime-only");
+  });
 });

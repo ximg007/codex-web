@@ -30,6 +30,7 @@ export class TriggerEngine {
     }) => void;
     tickIntervalMs?: number;
     defaultModel?: string | null;
+    resolveModel?: ((model: string) => string | null | undefined) | null;
   });
   start(): void;
   stop(): void;

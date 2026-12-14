@@ -72,7 +72,8 @@ export function isReasoningExhausted(payload) {
 
 const LOW_EFFORTS = ["none", "minimal", "low"];
 // Auto-pick preference, best first; ids matching AUTO_PICK_EXCLUDE never qualify.
-const AUTO_PICK_TIERS = [/flash-lite/i, /flash/i, /fast|instant|lite|mini/i];
+// `\bmini\b`: a bare /mini/ also matched every "gemini" id.
+const AUTO_PICK_TIERS = [/flash-lite/i, /flash/i, /fast|instant|lite|\bmini\b/i];
 const AUTO_PICK_EXCLUDE = /trial|preview|reasoner|transcribe|image|tts|embed|veo/i;
 export const MIN_LIVE_CANDIDATES = 2;
 export const MAX_AUTO_PICKS = 3;
@@ -123,6 +124,46 @@ export function resolveLiveCandidates(candidates, catalogModels) {
   if (live.length >= MIN_LIVE_CANDIDATES) return live;
   const extra = autoPickCandidates(catalogModels, { exclude: new Set(live.map((candidate) => candidate.model)) });
   return [...live, ...extra];
+}
+
+/** Groups never used as a same-name stand-in: gcp-ai answered 429 or timed out for gemini-4-* (2026-12-14). */
+export const STAND_IN_SKIP_GROUPS = new Set(["gcp-ai"]);
+
+function groupOfId(id) {
+  const slash = id.indexOf("/");
+  return slash > 0 ? id.slice(0, slash) : "";
+}
+
+function baseOfId(id) {
+  const slash = id.indexOf("/");
+  return slash > 0 ? id.slice(slash + 1) : id;
+}
+
+/**
+ * The model a new thread should actually start with. The live catalog
+ * flickers (a model can drop out for one sync and come back), so the
+ * configured default is kept and only swapped per request: first the same
+ * model via `auto/`, then via another group (never STAND_IN_SKIP_GROUPS),
+ * then a fast catalog model with reasoning levels. Without a catalog, or
+ * while the catalog still lists it, the configured model passes through.
+ */
+export function resolveEffectiveModel(configured, catalogModels, { skipGroups = STAND_IN_SKIP_GROUPS } = {}) {
+  const id = typeof configured === "string" ? configured.trim() : "";
+  if (!id || !Array.isArray(catalogModels) || catalogModels.length === 0) return configured;
+  const entries = catalogModels.filter((entry) => typeof entry?.id === "string");
+  if (entries.some((entry) => entry.id === id)) return id;
+  const base = baseOfId(id);
+  const sameName = entries.map((entry) => entry.id).filter((other) => baseOfId(other) === base);
+  const viaAuto = sameName.find((other) => groupOfId(other) === "auto");
+  if (viaAuto) return viaAuto;
+  const viaOther = sameName.find((other) => !skipGroups.has(groupOfId(other)));
+  if (viaOther) return viaOther;
+  // Same-name ids were all rejected above (only skip-group ones remain); keep them out of the fast pick too.
+  const others = entries.filter((entry) => baseOfId(entry.id) !== base);
+  const withLevels = others.filter((entry) => Array.isArray(entry.efforts) && entry.efforts.length > 0);
+  const pool = withLevels.length > 0 ? withLevels : others;
+  const [fast] = autoPickCandidates(pool, { limit: 1 });
+  return fast?.model ?? pool[0]?.id ?? id;
 }
 
 export function createModelAvailability({

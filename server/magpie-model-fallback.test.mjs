@@ -12,6 +12,7 @@ import { GatewayStore } from "./store.mjs";
 import {
   createModelAvailability,
   isReasoningExhausted,
+  resolveEffectiveModel,
   resolveLiveCandidates,
   resolveModelCandidates,
 } from "./magpie-model-fallback.mjs";
@@ -320,8 +321,55 @@ describe("Magpie sync side-task watch", () => {
 
     ids = ["b/two"];
     await sync.syncNow({ actor: "manual" });
+    expect(sideLogs()).toHaveLength(1);
+    await sync.syncNow({ actor: "manual" });
     expect(sideLogs()).toHaveLength(2);
     expect(sideLogs()[0]).toMatchObject({ missing: ["a/one", "c/three"] });
+  });
+
+  it("ignores a side-task default that drops out for a single sync", async () => {
+    let ids = ["a/one", "b/two"];
+    const fetchImpl = async () => ({ ok: true, status: 200, json: async () => ({ data: ids.map((id) => ({ id })) }) });
+    const sync = new MagpieSyncService({ env: {}, fetchImpl, homeDir: "/nonexistent", sideTaskModels: () => ["a/one"] });
+    sync.config = { ...sync.config, enabled: true, gatewayUrl: "http://127.0.0.1:9" };
+    for (const next of [["a/one"], ["b/two"], ["a/one"], ["b/two"], ["a/one"]]) {
+      ids = next;
+      await sync.syncNow({ actor: "manual" });
+    }
+    expect(sync.getLog().filter((entry) => entry.kind === "side_task")).toHaveLength(0);
+  });
+});
+
+describe("New-thread stand-in model", () => {
+  const HYDROGEN = "gemini-web/gemini-4-hydrogen";
+  const entry = (id, efforts = ["low", "high"]) => ({ id, efforts });
+
+  it("keeps a listed model and passes through without a catalog", () => {
+    expect(resolveEffectiveModel(HYDROGEN, [entry(HYDROGEN)])).toBe(HYDROGEN);
+    expect(resolveEffectiveModel(HYDROGEN, null)).toBe(HYDROGEN);
+    expect(resolveEffectiveModel(HYDROGEN, [])).toBe(HYDROGEN);
+  });
+
+  it("prefers the same model via auto/, then another group, never gcp-ai", () => {
+    const listed = [entry("gcp-ai/gemini-4-hydrogen"), entry("cursor/gemini-4-hydrogen"), entry("auto/gemini-4-hydrogen")];
+    expect(resolveEffectiveModel(HYDROGEN, listed)).toBe("auto/gemini-4-hydrogen");
+    expect(resolveEffectiveModel(HYDROGEN, listed.slice(0, 2))).toBe("cursor/gemini-4-hydrogen");
+  });
+
+  it("falls back to a fast model with reasoning levels when no same-name model is usable", () => {
+    const listed = [
+      entry("gcp-ai/gemini-4-hydrogen"),
+      entry("x/big-model"),
+      entry("y/tiny-flash", []),
+      entry("kimi-chat/kimi-k28-instant"),
+    ];
+    expect(resolveEffectiveModel(HYDROGEN, listed)).toBe("kimi-chat/kimi-k28-instant");
+  });
+
+  it("never lands on gcp-ai/gemini-4-hydrogen with the recorded 12-14 catalog", () => {
+    const picked = resolveEffectiveModel(HYDROGEN, LIVE_CATALOG.models);
+    expect(picked).not.toBe("gcp-ai/gemini-4-hydrogen");
+    expect(liveCatalog.get(picked)?.efforts?.length).toBeGreaterThan(0);
   });
 });
 

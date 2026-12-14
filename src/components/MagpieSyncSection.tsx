@@ -59,6 +59,15 @@ function formatValue(field: string, value: unknown): string {
   return String(value);
 }
 
+/** The model new threads use instead of the default while the catalog does not list it, else null. */
+function standInModel(state: {
+  config: { defaultModel: string };
+  status: { effectiveDefaultModel?: string };
+}): string | null {
+  const effective = state.status.effectiveDefaultModel;
+  return effective && effective !== state.config.defaultModel ? effective : null;
+}
+
 export function describeLogEntry(entry: MagpieSyncLogEntry): string {
   const actor = ACTOR_LABELS[entry.actor ?? ""] ?? "";
   if (entry.kind === "migrate") {
@@ -72,7 +81,7 @@ export function describeLogEntry(entry: MagpieSyncLogEntry): string {
     return `${actor}修改 ${changes.join("；")}`;
   }
   if (entry.kind === "side_task") {
-    return `Tab 补全 / 配置意图的默认模型已下线：${(entry.missing ?? []).join("、")}；已自动改用目录中的快速模型`;
+    return `Tab 补全 / 配置意图的默认模型连续两次同步不在目录中：${(entry.missing ?? []).join("、")}；已自动改用目录中的快速模型`;
   }
   if (entry.error) return `${actor}同步失败：${entry.error}`;
   if (entry.initial) return `${actor}同步：${entry.modelCount ?? 0} 个模型`;
@@ -284,7 +293,14 @@ export default function MagpieSyncSection() {
 
       {status.defaultModelMissing && (
         <div className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-[11px] text-warning">
-          默认模型 {state.config.defaultModel} 已不在 Magpie 目录中，建议改选一个。
+          默认模型 {state.config.defaultModel} 已连续两次同步不在 Magpie 目录中，建议改选一个。
+          {standInModel(state) && `新对话目前临时改用 ${standInModel(state)}。`}
+        </div>
+      )}
+      {!status.defaultModelMissing && standInModel(state) && (
+        <div className="text-[11px] text-text-tertiary">
+          默认模型 {state.config.defaultModel} 本次同步暂未出现在目录中，新对话临时改用 {standInModel(state)}
+          ；它回到目录后自动恢复。
         </div>
       )}
       {state.config.enabled && status.lastError && !notice && (
