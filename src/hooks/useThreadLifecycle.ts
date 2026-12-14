@@ -11,6 +11,7 @@ import {
 } from "@/lib/thread-reducer";
 import type { Thread } from "@/lib/types";
 import type { ThreadModel } from "@/hooks/useThreadModel";
+import { moveStoredDraft } from "@/lib/draft-storage";
 import {
   createAtomicNotificationBatcher,
   isCoalescableDeltaNotification,
@@ -46,6 +47,17 @@ async function hydrateThreadTurnsPage(
   }
 }
 
+/**
+ * 空白草稿会话：从未发送过任何消息、也没被命名过。
+ * 这类会话在引擎侧还没有落盘的 rollout，切走后再 resume 必然失败；
+ * 但它没有任何历史需要保护，所以不应降级成只读快照。
+ * preview / name 双重兜底，避免 listThreadTurns 偶发失败时把有历史的会话误判为空。
+ */
+export function isEmptyDraftThread(thread: Thread): boolean {
+  const turns = Array.isArray(thread.turns) ? thread.turns : [];
+  return turns.length === 0 && !(thread.preview ?? "").trim() && !(thread.name ?? "").trim();
+}
+
 export function useThreadLifecycle({
   client,
   initialized,
@@ -69,6 +81,7 @@ export function useThreadLifecycle({
   setThreadNotFound,
   setReadOnlyMode,
   setConnectionLost,
+  onReplaceEmptyThread,
   deltaDebounceMs = STREAM_DELTA_DEBOUNCE_MS,
   deltaMaxWaitMs = STREAM_DELTA_MAX_WAIT_MS,
 }: {
@@ -94,6 +107,8 @@ export function useThreadLifecycle({
   setThreadNotFound: Dispatch<SetStateAction<boolean>>;
   setReadOnlyMode: Dispatch<SetStateAction<boolean>>;
   setConnectionLost: Dispatch<SetStateAction<boolean>>;
+  /** 空白草稿会话被替换为新会话时回调，用于把侧边栏里失效的旧草稿换成新会话。 */
+  onReplaceEmptyThread?: (staleThreadId: string, freshThread: Thread) => void;
   deltaDebounceMs?: number;
   deltaMaxWaitMs?: number;
 }) {
@@ -108,6 +123,8 @@ export function useThreadLifecycle({
   onSyncThreadUrlRef.current = onSyncThreadUrl;
   const upsertRecentThreadRef = useRef(upsertRecentThread);
   upsertRecentThreadRef.current = upsertRecentThread;
+  const onReplaceEmptyThreadRef = useRef(onReplaceEmptyThread);
+  onReplaceEmptyThreadRef.current = onReplaceEmptyThread;
   const loadedThreadIdRef = useRef<string | null>(state.threadId);
   const lastHandledNewChatKeyRef = useRef(0);
   const lastHandledNewChatNonceRef = useRef(0);
@@ -180,6 +197,42 @@ export function useThreadLifecycle({
             if (cancelled) return;
             const hydrated = await hydrateThreadTurnsPage(client, readResp.thread);
             if (cancelled) return;
+            if (isEmptyDraftThread(hydrated.thread)) {
+              // 空白草稿（从未发送过消息）在引擎侧没有可恢复的 rollout，resume 必然失败。
+              // 它没有任何需要保护的历史，降级成只读快照毫无意义：直接换一个全新的可写会话。
+              // 有历史的会话（例如 30 分钟无操作被回收）仍走下面的只读快照逻辑。
+              const staleThreadId = readResp.thread.id;
+              const staleModel = readResp.thread.model
+                ? { model: readResp.thread.model, modelProvider: readResp.thread.modelProvider }
+                : newThreadModelRef.current;
+              const started = await client.startThread(
+                staleModel.model
+                  ? { model: staleModel.model, modelProvider: staleModel.modelProvider }
+                  : undefined,
+              );
+              if (cancelled) return;
+              moveStoredDraft(staleThreadId, started.thread.id);
+              loadedThreadIdRef.current = started.thread.id;
+              if (onReplaceEmptyThreadRef.current) {
+                onReplaceEmptyThreadRef.current(staleThreadId, started.thread);
+              } else {
+                upsertRecentThreadRef.current(started.thread);
+              }
+              setState((prev) =>
+                hydrateThread(prev, nextGen, {
+                  thread: started.thread,
+                  model: started.model,
+                  modelProvider: started.modelProvider,
+                  reasoningEffort: started.reasoningEffort,
+                  serviceTier: started.serviceTier,
+                  approvalPolicy: started.approvalPolicy,
+                  sandbox: started.sandbox,
+                  cwd: started.cwd,
+                }),
+              );
+              onSyncThreadUrlRef.current?.(started.thread.id);
+              return;
+            }
             loadedThreadIdRef.current = readResp.thread.id;
             setReadOnlyMode(true);
             setState((prev) =>

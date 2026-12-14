@@ -137,6 +137,7 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
     setActiveThreadId,
     upsertRecentThread,
     touchRecentThread,
+    replaceRecentThread,
   } = useCodexActions();
   const {
     initialized,
@@ -572,12 +573,39 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
     suppressRevertSyncRef,
     upsertRecentThread,
     onBeforeLoadReset: resetUiForThreadLoad,
+    onReplaceEmptyThread: replaceRecentThread,
     onSyncThreadUrl: handleSyncThreadUrl,
     setError,
     setThreadNotFound,
     setReadOnlyMode,
     setConnectionLost,
   });
+
+  // 空白新会话（还没发过消息）激活时自动聚焦输入框：新建、切回该 Tab、从其他页面返回都会触发。
+  // 用户正在别的输入控件或弹窗里操作时不抢焦点。
+  const isEmptyDraftView =
+    Boolean(state.threadId) && state.items.length === 0 && !state.turnActive;
+  useEffect(() => {
+    if (!isActive || readOnlyMode || !isEmptyDraftView) return;
+    const raf = requestAnimationFrame(() => {
+      const el = inputRef.current;
+      if (!el || el.disabled) return;
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && active !== el && active !== document.body) {
+        const busyElsewhere =
+          active instanceof HTMLInputElement ||
+          active instanceof HTMLTextAreaElement ||
+          active instanceof HTMLSelectElement ||
+          active.isContentEditable ||
+          active.closest('[role="dialog"]') !== null;
+        if (busyElsewhere) return;
+      }
+      el.focus({ preventScroll: true });
+      const end = el.value.length;
+      el.setSelectionRange(end, end);
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [isActive, readOnlyMode, isEmptyDraftView, state.threadId]);
 
   const sendOrSteerMessage = useCallback(
     async (text: string, inputItems: UserInput[]): Promise<boolean> => {

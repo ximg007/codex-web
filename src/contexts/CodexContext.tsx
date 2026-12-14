@@ -47,6 +47,7 @@ export interface CodexActionsContextValue {
   deleteThreadSection: (sectionId: string) => Promise<void>;
   moveThreadToSection: (threadId: string, sectionId: string | null) => Promise<void>;
   upsertRecentThread: (thread: Thread) => void;
+  replaceRecentThread: (staleThreadId: string, thread: Thread) => void;
   touchRecentThread: (
     threadId: string,
     patch: Partial<Pick<Thread, "name" | "preview" | "updatedAt" | "status" | "section">>,
@@ -403,6 +404,18 @@ export function CodexProvider({ children }: { children: ReactNode }) {
     setRecentThreads((prev) => upsertThreadInList(prev, thread, 30));
   }, []);
 
+  const replaceRecentThread = useCallback(
+    (staleThreadId: string, thread: Thread) => {
+      if (!thread?.id) return;
+      if (staleThreadId && staleThreadId !== thread.id) {
+        localThreadsRef.current.delete(staleThreadId);
+        setRecentThreads((prev) => prev.filter((item) => item.id !== staleThreadId));
+      }
+      upsertRecentThread(thread);
+    },
+    [upsertRecentThread],
+  );
+
   const touchRecentThread = useCallback(
     (
       threadId: string,
@@ -645,6 +658,7 @@ export function CodexProvider({ children }: { children: ReactNode }) {
       deleteThreadSection,
       moveThreadToSection,
       upsertRecentThread,
+      replaceRecentThread,
       touchRecentThread,
     }),
     [
@@ -664,6 +678,7 @@ export function CodexProvider({ children }: { children: ReactNode }) {
       deleteThreadSection,
       moveThreadToSection,
       upsertRecentThread,
+      replaceRecentThread,
       touchRecentThread,
     ],
   );

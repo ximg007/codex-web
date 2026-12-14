@@ -49,6 +49,7 @@ import type {
   SkillMetadata,
   UserInput,
 } from "@/lib/types";
+import { DRAFT_STORAGE_PREFIX } from "@/lib/draft-storage";
 
 export type SlashCommandId =
   | "new"
@@ -167,7 +168,6 @@ interface ChatComposerProps {
   turnContext?: PromptTurnContext | null;
 }
 
-const DRAFT_STORAGE_PREFIX = "codex-web-draft:";
 
 function readStoredDraft(threadId: string | null | undefined): string {
   if (!threadId) return "";
