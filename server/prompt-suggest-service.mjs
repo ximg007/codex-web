@@ -40,8 +40,9 @@ const MAX_HISTORY_BYTES = 2 * 1024 * 1024;
 // Override with CODEX_AUTOCOMPLETE_MODEL (comma-separated) and
 // CODEX_AUTOCOMPLETE_REASONING_EFFORT; an override skips catalog filtering.
 export const DEFAULT_AI_COMPLETE_MODELS = Object.freeze([
-  Object.freeze({ model: "gcp-ai/gemini-3.5-flash-lite", reasoningEffort: null, timeoutMs: 2500 }),
+  // 3.1 first: 0.6–1.1s live on 2026-12-14, while 3.5 mostly hit the 2.5s timeout.
   Object.freeze({ model: "gcp-ai/gemini-3.1-flash-lite", reasoningEffort: null, timeoutMs: 2500 }),
+  Object.freeze({ model: "gcp-ai/gemini-3.5-flash-lite", reasoningEffort: null, timeoutMs: 2500 }),
   Object.freeze({ model: "codearts/deepseek-v4.1-flash-1017", reasoningEffort: "none", timeoutMs: 3000 }),
   Object.freeze({ model: "auto/glm-5.3-flash", reasoningEffort: "low", timeoutMs: 5000 }),
 ]);
