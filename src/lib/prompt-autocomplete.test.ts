@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
   deriveContextualNextPrompts,
   extractComposerContextFromThread,
@@ -14,40 +14,7 @@ import {
   makeUserMessageItem,
 } from "@/test/fixtures";
 
-function createMemoryStorage(): Storage {
-  const data = new Map<string, string>();
-  return {
-    get length() {
-      return data.size;
-    },
-    clear() {
-      data.clear();
-    },
-    getItem(key: string) {
-      return data.has(key) ? data.get(key)! : null;
-    },
-    key(index: number) {
-      return Array.from(data.keys())[index] ?? null;
-    },
-    removeItem(key: string) {
-      data.delete(key);
-    },
-    setItem(key: string, value: string) {
-      data.set(key, String(value));
-    },
-  };
-}
-
 describe("prompt-autocomplete", () => {
-  beforeEach(() => {
-    const storage = createMemoryStorage();
-    vi.stubGlobal("localStorage", storage);
-    Object.defineProperty(window, "localStorage", {
-      value: storage,
-      configurable: true,
-    });
-  });
-
   it("ranks upstream prediction ahead of contextual next-step when input is empty", () => {
     const candidates = resolvePromptAutocomplete({
       text: "",

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
   buildTimelineSegments,
   classifyThreadItem,
@@ -14,30 +14,6 @@ import {
   type ProcessGroupTimelineSegment,
 } from "./process-visibility";
 import type { ThreadItem } from "./types";
-
-function createMemoryStorage(): Storage {
-  const data = new Map<string, string>();
-  return {
-    get length() {
-      return data.size;
-    },
-    clear() {
-      data.clear();
-    },
-    getItem(key: string) {
-      return data.has(key) ? data.get(key)! : null;
-    },
-    key(index: number) {
-      return Array.from(data.keys())[index] ?? null;
-    },
-    removeItem(key: string) {
-      data.delete(key);
-    },
-    setItem(key: string, value: string) {
-      data.set(key, String(value));
-    },
-  };
-}
 
 function makeUserMessage(id: string, text: string): ThreadItem {
   return {
@@ -121,10 +97,6 @@ function makeFileChange(
 }
 
 describe("process-visibility storage and mode cycling", () => {
-  beforeEach(() => {
-    vi.stubGlobal("localStorage", createMemoryStorage());
-  });
-
   it("defaults to compact and persists valid modes", () => {
     expect(getStoredProcessVisibility()).toBe(DEFAULT_PROCESS_VISIBILITY);
     saveProcessVisibility("clean");

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
   fastServiceTier,
   formatServiceTierLabel,
@@ -6,10 +6,6 @@ import {
   readStoredFastMode,
   writeStoredFastMode,
 } from "./service-tier";
-
-afterEach(() => {
-  vi.unstubAllGlobals();
-});
 
 describe("fastServiceTier", () => {
   it("uses the catalog Fast tier id", () => {
@@ -53,13 +49,6 @@ describe("service tier labels", () => {
 
 describe("stored fast mode", () => {
   it("remembers the choice per model", () => {
-    const storage = new Map<string, string>();
-    vi.stubGlobal("localStorage", {
-      getItem: (key: string) => storage.get(key) ?? null,
-      setItem: (key: string, value: string) => {
-        storage.set(key, value);
-      },
-    });
     expect(readStoredFastMode("cursor/grok-4.7@500k")).toBeNull();
     writeStoredFastMode("cursor/grok-4.7@500k", true);
     expect(readStoredFastMode("cursor/grok-4.7@500k")).toBe(true);
