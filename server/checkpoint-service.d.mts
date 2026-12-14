@@ -1,5 +1,9 @@
 import type { GatewayStore, TurnCheckpointRecord } from "./store.d.mts";
 
+export type CheckpointConflictMode = "abort" | "skip_conflicts" | "overwrite_with_backup";
+
+export declare const CHECKPOINT_CONFLICT_MODES: readonly CheckpointConflictMode[];
+
 export interface CheckpointPreviewFile {
   status: string;
   path: string;
@@ -15,6 +19,14 @@ export interface CheckpointPreviewResult {
   diffStat: string;
   diffPreview: string;
   truncated: boolean;
+  /** Files the restore would overwrite that were edited manually after the latest turn. */
+  conflicts: string[];
+}
+
+export interface CheckpointRestoreOptions {
+  /** Repository-relative files or directories to restore; null / empty = whole workspace. */
+  paths?: string[] | null;
+  conflictMode?: CheckpointConflictMode;
 }
 
 export interface CheckpointRestoreResult {
@@ -23,6 +35,15 @@ export interface CheckpointRestoreResult {
   backupCheckpoint: TurnCheckpointRecord | null;
   filesRestored: number;
   filesDeleted: number;
+  conflictMode: CheckpointConflictMode;
+  skippedConflicts: string[];
+  backedUpFiles: string[];
+}
+
+export interface CheckpointRestoreConflictError extends Error {
+  statusCode: 409;
+  code: "RESTORE_CONFLICT";
+  conflicts: string[];
 }
 
 export class CheckpointService {
@@ -38,9 +59,10 @@ export class CheckpointService {
     threadId: string;
     turnId?: string | null;
     cwd: string;
-    kind?: "pre_turn" | "manual" | "pre_restore";
+    kind?: "pre_turn" | "post_turn" | "manual" | "pre_restore";
     label?: string | null;
   }): Promise<TurnCheckpointRecord | null>;
+  findConflictBaseline(checkpoint: TurnCheckpointRecord): TurnCheckpointRecord | null;
   previewCheckpoint(checkpointId: string): Promise<CheckpointPreviewResult>;
-  restoreCheckpoint(checkpointId: string): Promise<CheckpointRestoreResult>;
+  restoreCheckpoint(checkpointId: string, options?: CheckpointRestoreOptions): Promise<CheckpointRestoreResult>;
 }

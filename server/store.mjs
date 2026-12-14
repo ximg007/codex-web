@@ -227,6 +227,35 @@ const MIGRATIONS = [
       CREATE INDEX IF NOT EXISTS idx_approvals_status_thread_created ON pending_approvals(status, thread_id, created_at ASC);
     `,
   },
+  {
+    version: 7,
+    name: "deep_undo_checkpoints_v2",
+    sql: `
+      CREATE TABLE turn_checkpoints_v2 (
+        checkpoint_id TEXT PRIMARY KEY,
+        thread_id TEXT NOT NULL,
+        turn_id TEXT,
+        repo_root TEXT NOT NULL,
+        cwd TEXT NOT NULL,
+        tree_sha TEXT NOT NULL,
+        head_sha TEXT,
+        branch TEXT,
+        kind TEXT NOT NULL DEFAULT 'pre_turn' CHECK (kind IN ('pre_turn', 'post_turn', 'manual', 'pre_restore')),
+        label TEXT,
+        is_shadow INTEGER NOT NULL DEFAULT 0,
+        ref_name TEXT,
+        created_at INTEGER NOT NULL
+      );
+      INSERT INTO turn_checkpoints_v2
+        (checkpoint_id, thread_id, turn_id, repo_root, cwd, tree_sha, head_sha, branch, kind, label, is_shadow, ref_name, created_at)
+      SELECT checkpoint_id, thread_id, turn_id, repo_root, cwd, tree_sha, head_sha, branch, kind, label, 0, NULL, created_at
+      FROM turn_checkpoints;
+      DROP TABLE turn_checkpoints;
+      ALTER TABLE turn_checkpoints_v2 RENAME TO turn_checkpoints;
+      CREATE INDEX IF NOT EXISTS idx_turn_checkpoints_thread ON turn_checkpoints(thread_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_turn_checkpoints_turn ON turn_checkpoints(thread_id, turn_id);
+    `,
+  },
 ];
 
 function mapCheckpointRow(row) {
@@ -241,6 +270,8 @@ function mapCheckpointRow(row) {
     branch: row.branch ?? null,
     kind: row.kind,
     label: row.label ?? null,
+    isShadow: Boolean(row.is_shadow),
+    refName: row.ref_name ?? null,
     createdAt: Number(row.created_at),
   };
 }
@@ -1305,13 +1336,15 @@ export class GatewayStore {
     branch = null,
     kind = "pre_turn",
     label = null,
+    isShadow = false,
+    refName = null,
   }) {
     const now = Date.now();
     this.db
       .prepare(
         `INSERT INTO turn_checkpoints
-          (checkpoint_id, thread_id, turn_id, repo_root, cwd, tree_sha, head_sha, branch, kind, label, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          (checkpoint_id, thread_id, turn_id, repo_root, cwd, tree_sha, head_sha, branch, kind, label, is_shadow, ref_name, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         checkpointId,
@@ -1324,6 +1357,8 @@ export class GatewayStore {
         branch,
         kind,
         label,
+        isShadow ? 1 : 0,
+        refName,
         now,
       );
     return this.getCheckpoint(checkpointId);
@@ -1341,6 +1376,24 @@ export class GatewayStore {
       .prepare("SELECT * FROM turn_checkpoints WHERE checkpoint_id = ?")
       .get(checkpointId);
     return row ? mapCheckpointRow(row) : null;
+  }
+
+  getLatestPostTurnCheckpoint(threadId, turnId) {
+    if (!threadId || !turnId) return null;
+    const row = this.db
+      .prepare(
+        "SELECT * FROM turn_checkpoints WHERE thread_id = ? AND turn_id = ? AND kind = 'post_turn' ORDER BY created_at DESC LIMIT 1",
+      )
+      .get(threadId, turnId);
+    return row ? mapCheckpointRow(row) : null;
+  }
+
+  deleteCheckpoint(checkpointId) {
+    if (!checkpointId) return false;
+    const res = this.db
+      .prepare("DELETE FROM turn_checkpoints WHERE checkpoint_id = ?")
+      .run(checkpointId);
+    return Number(res.changes ?? 0) > 0;
   }
 
   listCheckpoints({ threadId = null, limit = 100 } = {}) {

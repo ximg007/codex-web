@@ -601,6 +601,16 @@ export class CodexGateway {
 
     // Auto-drain durable server-side queue when a turn finishes (even with 0 browsers open!)
     if (method === "turn/completed" && threadId) {
+      const completedTurnId = extractTurnId(params) || activeRun?.turnId || null;
+      const effectiveCwd = this.getThreadCwd(threadId);
+      if (completedTurnId && effectiveCwd) {
+        void this.checkpointService.captureCheckpoint({
+          threadId,
+          turnId: completedTurnId,
+          cwd: effectiveCwd,
+          kind: "post_turn",
+        }).catch(() => {});
+      }
       if (activeRun) {
         const episode = this.episodeExtractor.extractForRun(activeRun.runId, {
           fallbackCwd: this.getThreadCwd(threadId),
@@ -1507,8 +1517,13 @@ export class CodexGateway {
       }
       const ckptRestoreMatch = pathname.match(/^\/api\/gateway\/checkpoints\/([^/]+)\/restore$/);
       if (req.method === "POST" && ckptRestoreMatch) {
+        const body = await this.readJsonBody(req).catch(() => ({}));
         const restored = await this.checkpointService.restoreCheckpoint(
           decodeURIComponent(ckptRestoreMatch[1]),
+          {
+            paths: Array.isArray(body?.paths) ? body.paths : null,
+            conflictMode: typeof body?.conflictMode === "string" ? body.conflictMode : "abort",
+          },
         );
         const event = this.store.appendEvent({
           threadId: restored.checkpoint.threadId,
@@ -1520,6 +1535,8 @@ export class CodexGateway {
             turnId: restored.checkpoint.turnId,
             filesRestored: restored.filesRestored,
             filesDeleted: restored.filesDeleted,
+            skippedConflicts: restored.skippedConflicts ?? [],
+            backedUpFiles: restored.backedUpFiles ?? [],
           },
         });
         this.broadcastGatewayEvent(event);
@@ -1899,7 +1916,11 @@ export class CodexGateway {
         err && typeof err === "object" && typeof err.statusCode === "number"
           ? err.statusCode
           : 400;
-      sendJson(statusCode, { error: err instanceof Error ? err.message : String(err) });
+      sendJson(statusCode, {
+        error: err instanceof Error ? err.message : String(err),
+        ...(err && typeof err === "object" && typeof err.code === "string" ? { code: err.code } : {}),
+        ...(err && typeof err === "object" && Array.isArray(err.conflicts) ? { conflicts: err.conflicts } : {}),
+      });
       return true;
     }
   }

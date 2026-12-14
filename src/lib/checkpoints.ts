@@ -7,8 +7,10 @@ export interface TurnCheckpoint {
   treeSha: string;
   headSha: string | null;
   branch: string | null;
-  kind: "pre_turn" | "manual" | "pre_restore";
+  kind: "pre_turn" | "post_turn" | "manual" | "pre_restore";
   label: string | null;
+  isShadow?: boolean;
+  refName?: string | null;
   createdAt: number;
 }
 
@@ -35,6 +37,25 @@ export interface CheckpointRestoreResult {
   backupCheckpoint: TurnCheckpoint | null;
   filesRestored: number;
   filesDeleted: number;
+  skippedConflicts?: string[];
+  backedUpFiles?: string[];
+}
+
+export type CheckpointConflictMode = "abort" | "skip_conflicts" | "overwrite_with_backup";
+
+export interface RestoreCheckpointOptions {
+  paths?: string[];
+  conflictMode?: CheckpointConflictMode;
+}
+
+export class CheckpointConflictError extends Error {
+  readonly status = 409;
+  readonly conflicts: string[];
+  constructor(message: string, conflicts: string[]) {
+    super(message);
+    this.name = "CheckpointConflictError";
+    this.conflicts = conflicts;
+  }
 }
 
 export function indexPreTurnCheckpoints(
@@ -80,16 +101,34 @@ export async function previewWorkspaceCheckpoint(
 
 export async function restoreWorkspaceCheckpoint(
   checkpointId: string,
+  options: RestoreCheckpointOptions = {},
 ): Promise<CheckpointRestoreResult> {
+  const payload: Record<string, unknown> = {};
+  if (Array.isArray(options.paths) && options.paths.length > 0) {
+    payload.paths = options.paths;
+  }
+  if (options.conflictMode) {
+    payload.conflictMode = options.conflictMode;
+  }
   const resp = await fetch(
     `/api/gateway/checkpoints/${encodeURIComponent(checkpointId)}/restore`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: "{}",
+      body: JSON.stringify(payload),
     },
   );
-  const data = (await resp.json().catch(() => ({}))) as CheckpointRestoreResult & { error?: string };
+  const data = (await resp.json().catch(() => ({}))) as CheckpointRestoreResult & {
+    error?: string;
+    code?: string;
+    conflicts?: string[];
+  };
+  if (resp.status === 409 && Array.isArray(data.conflicts)) {
+    throw new CheckpointConflictError(
+      data.error || `检测到 ${data.conflicts.length} 个文件在轮次后被手动修改`,
+      data.conflicts,
+    );
+  }
   if (!resp.ok) {
     throw new Error(data.error || `恢复工作区快照失败（HTTP ${resp.status}）`);
   }
