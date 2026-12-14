@@ -43,6 +43,10 @@ function formatEffortLabel(value: string | null | undefined): string {
   return EFFORT_LABELS[value] ?? value;
 }
 
+function formatEffortSummary(efforts: readonly string[]): string {
+  return efforts.map((level) => formatEffortLabel(level)).join("/");
+}
+
 /**
  * Map a live app-server entry onto the catalog shape so both sources share one
  * provider tree. Server efforts win; the synced Magpie catalog fills gaps.
@@ -52,13 +56,17 @@ function serverModelInfo(entry: Model): ModelInfo {
   const catalog = getModelInfo(id);
   const serverEfforts = (entry.supportedReasoningEfforts ?? []).map((option) => String(option.reasoningEffort));
   const reasoningEfforts = serverEfforts.length > 0 ? serverEfforts : [...(catalog?.reasoningEfforts ?? [])];
+  const hasServerTierFields =
+    entry.serviceTiers !== undefined || entry.additionalSpeedTiers !== undefined;
+  const resolvedFastTier =
+    fastServiceTier(entry) ?? (hasServerTierFields ? null : (catalog?.fastTier ?? null));
   return {
     id,
     label: entry.displayName || id,
     provider: providerOfModelId(id),
     supportsReasoning: reasoningEfforts.length > 0 || Boolean(catalog?.supportsReasoning),
     reasoningEfforts,
-    fastTier: fastServiceTier(entry) ?? null,
+    fastTier: resolvedFastTier,
     contextWindow: catalog?.contextWindow ?? null,
     description: entry.description || undefined,
     isDefault: Boolean(entry.isDefault),
@@ -124,6 +132,11 @@ export default function ModelSelector({
     [activeServerModel, value.model],
   );
   const fastEnabled = isFastTierId(serviceTier);
+  const activeEffort = effort || activeServerModel?.defaultReasoningEffort || null;
+  const activeEffortSummary = useMemo(
+    () => formatEffortSummary(effortOptions.map((option) => String(option.reasoningEffort))),
+    [effortOptions],
+  );
 
   const closeMenu = () => {
     setOpen(false);
@@ -175,7 +188,7 @@ export default function ModelSelector({
         {open && (
           <>
             <div className="fixed inset-0 z-40" onClick={closeMenu} />
-            <div className="absolute right-0 top-full z-50 mt-1 w-[30rem] max-w-[calc(100vw-1rem)] rounded-lg border border-border-default bg-bg-surface shadow-xl">
+            <div className="absolute right-0 top-full z-50 mt-1 w-[34rem] max-w-[calc(100vw-1rem)] rounded-lg border border-border-default bg-bg-surface shadow-xl">
               <div className="border-b border-border-subtle p-2">
                 <div className="relative">
                   <Search className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-text-tertiary" />
@@ -211,10 +224,27 @@ export default function ModelSelector({
                         <div className="truncate font-mono text-[10px] text-accent/80">{value.model}</div>
                       )}
                     </div>
-                    <span className="flex shrink-0 items-center gap-1 rounded bg-accent/20 px-1.5 py-0.5 text-[10px] font-medium text-accent">
-                      <Check className="h-3 w-3" />
-                      使用中
-                    </span>
+                    <div className="flex shrink-0 items-center gap-1">
+                      {fastTier && (
+                        <span className="inline-flex items-center gap-0.5 rounded bg-accent/15 px-1 py-0.5 text-[10px] text-accent">
+                          <Zap className="h-2.5 w-2.5" />
+                          {fastEnabled ? "Fast 已开" : "Fast"}
+                        </span>
+                      )}
+                      {(activeEffort || activeEffortSummary) && (
+                        <span
+                          title={activeEffortSummary ? `支持推理强度: ${activeEffortSummary}` : undefined}
+                          className="inline-flex items-center gap-0.5 rounded bg-accent/15 px-1 py-0.5 text-[10px] text-accent"
+                        >
+                          <Brain className="h-2.5 w-2.5" />
+                          推理·{activeEffort ? formatEffortLabel(activeEffort) : activeEffortSummary}
+                        </span>
+                      )}
+                      <span className="flex shrink-0 items-center gap-1 rounded bg-accent/20 px-1.5 py-0.5 text-[10px] font-medium text-accent">
+                        <Check className="h-3 w-3" />
+                        使用中
+                      </span>
+                    </div>
                   </button>
                 </div>
               )}
@@ -223,80 +253,109 @@ export default function ModelSelector({
                 <div className="px-2.5 py-3 text-xs text-text-tertiary">没有匹配的模型</div>
               ) : (
                 <div className="flex h-72">
-                  <div
-                    role="tablist"
-                    aria-orientation="vertical"
-                    aria-label="供应商"
-                    className="w-40 shrink-0 overflow-y-auto border-r border-border-subtle py-1"
-                  >
-                    {tree.map((group) => {
-                      const active = group.id === shownGroup?.id;
-                      return (
-                        <button
-                          key={group.id}
-                          type="button"
-                          role="tab"
-                          aria-selected={active}
-                          onClick={() => setActiveProvider(group.id)}
-                          onMouseEnter={() => setActiveProvider(group.id)}
-                          className={cn(
-                            "flex w-full items-center justify-between gap-1 px-2.5 py-1.5 text-left text-xs hover:bg-bg-elevated",
-                            active ? "bg-bg-elevated text-text-primary" : "text-text-secondary",
-                          )}
-                        >
-                          <span className="flex min-w-0 items-center gap-1.5">
-                            {group.id === currentProvider && (
-                              <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />
+                  <div className="flex w-44 shrink-0 flex-col border-r border-border-subtle">
+                    <div
+                      data-testid="provider-level-header"
+                      className="flex items-center justify-between border-b border-border-subtle px-2.5 py-1 text-[10px] font-medium text-text-tertiary"
+                    >
+                      <span>一级·供应商</span>
+                      <span className="font-mono">{tree.length}</span>
+                    </div>
+                    <div
+                      role="tablist"
+                      aria-orientation="vertical"
+                      aria-label="供应商"
+                      className="flex-1 overflow-y-auto py-1"
+                    >
+                      {tree.map((group) => {
+                        const active = group.id === shownGroup?.id;
+                        return (
+                          <button
+                            key={group.id}
+                            type="button"
+                            role="tab"
+                            aria-selected={active}
+                            onClick={() => setActiveProvider(group.id)}
+                            onMouseEnter={() => setActiveProvider(group.id)}
+                            className={cn(
+                              "flex w-full items-center justify-between gap-1 px-2.5 py-1.5 text-left text-xs hover:bg-bg-elevated",
+                              active ? "bg-bg-elevated text-text-primary" : "text-text-secondary",
                             )}
-                            <span className="truncate">{group.label}</span>
-                          </span>
-                          <span className="flex shrink-0 items-center gap-0.5 text-[10px] text-text-tertiary">
-                            {group.models.length}
-                            <ChevronRight className="h-3 w-3" />
-                          </span>
-                        </button>
-                      );
-                    })}
+                          >
+                            <span className="flex min-w-0 items-center gap-1.5">
+                              {group.id === currentProvider && (
+                                <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />
+                              )}
+                              <span className="truncate">{group.label}</span>
+                            </span>
+                            <span className="flex shrink-0 items-center gap-0.5 font-mono text-[10px] text-text-tertiary">
+                              {group.models.length}
+                              <ChevronRight className="h-3 w-3" />
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
 
-                  <div role="tabpanel" aria-label={shownGroup?.label} className="min-w-0 flex-1 overflow-y-auto py-1">
-                    {shownGroup?.models.map((model) => {
-                      const isCurrent = model.id === value.model;
-                      const topEffort = model.reasoningEfforts[model.reasoningEfforts.length - 1];
-                      return (
-                        <button
-                          key={model.id}
-                          type="button"
-                          onClick={() => handleSelect(model.id)}
-                          className={cn(
-                            "flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left text-xs hover:bg-bg-elevated",
-                            isCurrent ? "text-accent" : "text-text-secondary",
-                          )}
-                        >
-                          <div className="min-w-0">
-                            <div className="truncate font-medium">{model.label}</div>
-                            <div className="truncate font-mono text-[10px] text-text-tertiary">{model.id}</div>
-                          </div>
-                          <span className="flex shrink-0 items-center gap-1">
-                            {model.fastTier && (
-                              <span className="rounded bg-accent/10 px-1 py-0.5 text-[10px] text-accent">Fast</span>
+                  <div className="flex min-w-0 flex-1 flex-col">
+                    <div
+                      data-testid="model-level-header"
+                      className="flex items-center justify-between gap-2 border-b border-border-subtle px-2.5 py-1 text-[10px] font-medium text-text-tertiary"
+                    >
+                      <span className="truncate">二级·{shownGroup?.label}</span>
+                      <span className="shrink-0 font-mono">{shownGroup?.models.length ?? 0} 个模型</span>
+                    </div>
+                    <div role="tabpanel" aria-label={shownGroup?.label} className="min-w-0 flex-1 overflow-y-auto py-1">
+                      {shownGroup?.models.map((model) => {
+                        const isCurrent = model.id === value.model;
+                        const effortSummary = formatEffortSummary(model.reasoningEfforts);
+                        return (
+                          <button
+                            key={model.id}
+                            type="button"
+                            onClick={() => handleSelect(model.id)}
+                            className={cn(
+                              "flex w-full flex-col gap-0.5 px-2.5 py-1.5 text-left text-xs hover:bg-bg-elevated",
+                              isCurrent ? "text-accent" : "text-text-secondary",
                             )}
-                            {model.isDefault && (
-                              <span className="rounded bg-accent/10 px-1 py-0.5 text-[10px] text-accent">默认</span>
-                            )}
-                            {topEffort && (
-                              <span
-                                title={model.reasoningEfforts.map(formatEffortLabel).join(" / ")}
-                                className="rounded bg-accent/10 px-1 py-0.5 text-[10px] text-accent"
-                              >
-                                推理·{formatEffortLabel(topEffort)}
+                          >
+                            <div className="flex w-full items-center justify-between gap-2">
+                              <span className="min-w-0 truncate font-medium">{model.label}</span>
+                              <span className="flex shrink-0 items-center gap-1">
+                                {model.fastTier && (
+                                  <span
+                                    title={model.fastTier.description || "支持 Fast 模式"}
+                                    className="inline-flex items-center gap-0.5 rounded bg-accent/10 px-1 py-0.5 text-[10px] text-accent"
+                                  >
+                                    <Zap className="h-2.5 w-2.5" />
+                                    Fast
+                                  </span>
+                                )}
+                                {model.isDefault && (
+                                  <span className="rounded bg-accent/10 px-1 py-0.5 text-[10px] text-accent">默认</span>
+                                )}
+                                {isCurrent && <Check className="h-3 w-3" />}
                               </span>
-                            )}
-                            {isCurrent && <Check className="h-3 w-3" />}
-                          </span>
-                        </button>
-                      );
-                    })}
+                            </div>
+                            <div className="flex w-full items-center justify-between gap-2">
+                              <span className="min-w-0 truncate font-mono text-[10px] text-text-tertiary">
+                                {model.id}
+                              </span>
+                              {effortSummary && (
+                                <span
+                                  title={`推理强度: ${effortSummary}`}
+                                  className="inline-flex shrink-0 items-center gap-0.5 rounded bg-accent/10 px-1 py-0.5 text-[10px] text-accent"
+                                >
+                                  <Brain className="h-2.5 w-2.5" />
+                                  推理·{effortSummary}
+                                </span>
+                              )}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                 </div>
               )}

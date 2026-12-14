@@ -16,6 +16,9 @@ import type { ConfigIntentService } from "./config-intent-service.d.mts";
 import type { AiMemoryBridge } from "./ai-memory-bridge.d.mts";
 import type { ModelQuotaGuard } from "./model-quota-guard.d.mts";
 
+export const DEFAULT_NEW_THREAD_MODEL: string;
+export function resolveDefaultNewThreadModel(env?: NodeJS.ProcessEnv): string;
+
 export class CodexGateway {
   engine: AgentEnginePort;
   store: GatewayStore;
@@ -28,6 +31,7 @@ export class CodexGateway {
   budgetGuard: BudgetGuard;
   modelQuotaGuard: ModelQuotaGuard;
   defaultConfiguredModel: string | null;
+  defaultNewThreadModel: string;
   fastModes: { getIndex(): Map<string, unknown> };
   applyLogicalFastTier(method: string, params?: Record<string, unknown> | null): Record<string, unknown> | null | undefined;
   triggerEngine: TriggerEngine;

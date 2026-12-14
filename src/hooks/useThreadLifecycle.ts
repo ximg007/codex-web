@@ -56,6 +56,7 @@ export function useThreadLifecycle({
   newChatKey,
   newChatNonce,
   threadModel,
+  newThreadModel,
   state,
   setState,
   generationRef,
@@ -80,6 +81,7 @@ export function useThreadLifecycle({
   newChatKey: number;
   newChatNonce: number;
   threadModel: ThreadModel;
+  newThreadModel?: ThreadModel;
   state: ThreadViewState;
   setState: Dispatch<SetStateAction<ThreadViewState>>;
   generationRef: MutableRefObject<number>;
@@ -98,6 +100,8 @@ export function useThreadLifecycle({
   const lastReconnectEpochRef = useRef(reconnectEpoch);
   const threadModelRef = useRef(threadModel);
   threadModelRef.current = threadModel;
+  const newThreadModelRef = useRef(newThreadModel ?? threadModel);
+  newThreadModelRef.current = newThreadModel ?? threadModel;
   const onBeforeLoadResetRef = useRef(onBeforeLoadReset);
   onBeforeLoadResetRef.current = onBeforeLoadReset;
   const onSyncThreadUrlRef = useRef(onSyncThreadUrl);
@@ -212,7 +216,12 @@ export function useThreadLifecycle({
             );
             onSyncThreadUrlRef.current?.(resumed.thread.id);
           } catch {
-            const started = await client.startThread();
+            const freshModel = newThreadModelRef.current;
+            const started = await client.startThread(
+              freshModel.model
+                ? { model: freshModel.model, modelProvider: freshModel.modelProvider }
+                : undefined,
+            );
             if (cancelled) return;
             loadedThreadIdRef.current = started.thread.id;
             upsertRecentThreadRef.current(started.thread);
@@ -231,7 +240,7 @@ export function useThreadLifecycle({
             onSyncThreadUrlRef.current?.(started.thread.id);
           }
         } else {
-          const currentModel = threadModelRef.current;
+          const currentModel = newThreadModelRef.current;
           const started = await client.startThread(
             currentModel.model
               ? { model: currentModel.model, modelProvider: currentModel.modelProvider }

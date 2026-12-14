@@ -24,13 +24,14 @@ export interface MagpieGroupEntry {
   label: string;
 }
 
-export const MAGPIE_MODELS_SYNCED_AT = "2026-12-13T16:51:13.089Z";
+export const MAGPIE_MODELS_SYNCED_AT = "2026-12-14T02:15:15.965Z";
 
 export const MAGPIE_GROUPS: MagpieGroupEntry[] = [
   {"id":"auto","label":"Magpie 路由组"},
   {"id":"cursor","label":"Cursor"},
   {"id":"aws-quick","label":"AWS Quick"},
   {"id":"vertex-ai","label":"Google Vertex AI"},
+  {"id":"gemini-web","label":"Gemini 网页版"},
 ];
 
 export const MAGPIE_MODELS: MagpieModelEntry[] = [
@@ -38,6 +39,7 @@ export const MAGPIE_MODELS: MagpieModelEntry[] = [
   {"id":"auto/gemini-4-neon","label":"Gemini 4 Neon","group":"auto","reasoning":true,"efforts":["low","medium","high","xhigh"],"fastTier":null,"contextWindow":1000000,"inputModalities":["text","image"]},
   {"id":"auto/gpt-6-luna","label":"GPT-6 Luna","group":"auto","reasoning":true,"efforts":["low","medium","high","xhigh","max"],"fastTier":{"id":"priority","name":"Fast","description":"1.5x speed, increased usage"},"contextWindow":1000000,"inputModalities":["text","image"]},
   {"id":"auto/gpt-5.6-luna","label":"GPT-5.6 Luna","group":"auto","reasoning":true,"efforts":["low","medium","high","xhigh","max"],"fastTier":{"id":"priority","name":"Fast","description":"1.5x speed, increased usage"},"contextWindow":1000000,"inputModalities":["text","image"]},
+  {"id":"auto/gemini-4-hydrogen","label":"Gemini 4 Hydrogen","group":"auto","reasoning":true,"efforts":["low","medium","high","xhigh"],"fastTier":null,"contextWindow":1000000,"inputModalities":["text","image"]},
   {"id":"auto/gemini-3.5-flash","label":"Gemini 3.5 Flash","group":"auto","reasoning":true,"efforts":["low","medium","high"],"fastTier":null,"contextWindow":1048576,"inputModalities":["text","image","audio","video","pdf"]},
   {"id":"cursor/auto","label":"Auto","group":"cursor","reasoning":false,"efforts":[],"fastTier":null,"contextWindow":200000,"inputModalities":["text","image"]},
   {"id":"cursor/grok-4.7@256k","label":"Grok 4.7 @ 256k","group":"cursor","reasoning":true,"efforts":["low","medium","high","xhigh"],"fastTier":{"id":"priority","name":"Fast","description":"1.5x speed, increased usage"},"contextWindow":256000,"inputModalities":["text","image"]},
@@ -122,4 +124,5 @@ export const MAGPIE_MODELS: MagpieModelEntry[] = [
   {"id":"vertex-ai/deepseek-v4.1-flash-maas","label":"DeepSeek V4.1 Flash","group":"vertex-ai","reasoning":true,"efforts":[],"fastTier":null,"contextWindow":131072,"inputModalities":["text"]},
   {"id":"vertex-ai/deepseek-v4.1-flash-1017-maas","label":"DeepSeek V4.1 Flash 1017","group":"vertex-ai","reasoning":true,"efforts":[],"fastTier":null,"contextWindow":131072,"inputModalities":["text"]},
   {"id":"vertex-ai/grok-4.20-reasoning","label":"Grok 4.20 Reasoning","group":"vertex-ai","reasoning":true,"efforts":["low","medium","high"],"fastTier":null,"contextWindow":131072,"inputModalities":["text"]},
+  {"id":"gemini-web/gemini-4-hydrogen","label":"Gemini 4 Hydrogen","group":"gemini-web","reasoning":true,"efforts":["low","medium","high","xhigh"],"fastTier":null,"contextWindow":128000,"inputModalities":["text"]},
 ];

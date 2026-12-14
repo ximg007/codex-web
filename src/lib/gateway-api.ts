@@ -21,6 +21,7 @@ export interface GatewayStatusResponse {
     pendingQueueCount?: number;
     pendingApprovalsCount?: number;
   };
+  defaultNewThreadModel?: string;
 }
 
 export interface GatewayCapabilitiesResponse {

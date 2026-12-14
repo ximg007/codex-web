@@ -208,6 +208,7 @@ export class ChannelHub {
     if (!route) {
       const started = await this.gateway.engine.request("thread/start", {
         ...(cwd ? { cwd } : {}),
+        ...(this.gateway.defaultNewThreadModel ? { model: this.gateway.defaultNewThreadModel } : {}),
         sandbox: "workspace-write",
         approvalPolicy: "on-request",
       });

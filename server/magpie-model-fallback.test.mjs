@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { MAGPIE_MODELS } from "../src/lib/magpie-models.generated";
+import { DEFAULT_NEW_THREAD_MODEL as UI_DEFAULT_NEW_THREAD_MODEL } from "../src/lib/models";
 import { ConfigIntentService, DEFAULT_INTENT_MODELS } from "./config-intent-service.mjs";
+import {
+  CodexGateway,
+  DEFAULT_NEW_THREAD_MODEL as SERVER_DEFAULT_NEW_THREAD_MODEL,
+  resolveDefaultNewThreadModel,
+} from "./gateway.mjs";
+import { GatewayStore } from "./store.mjs";
 import { createModelAvailability, resolveModelCandidates } from "./magpie-model-fallback.mjs";
 import { DEFAULT_AI_COMPLETE_MODELS, PromptSuggestService } from "./prompt-suggest-service.mjs";
 
@@ -157,5 +164,61 @@ describe("Magpie side-task models", () => {
     const result = await service.parseIntent({ target: "policy", text: "禁止执行 rm -rf" });
     expect(result.source).toBe("llm");
     expect(bodies.map((body) => body.model)).toEqual([first.model, second.model]);
+  });
+});
+
+describe("Default new-thread model consistency", () => {
+  it("keeps server and UI default new-thread models identical and served by Magpie", () => {
+    expect(SERVER_DEFAULT_NEW_THREAD_MODEL).toBe("gemini-web/gemini-4-hydrogen");
+    expect(UI_DEFAULT_NEW_THREAD_MODEL).toBe(SERVER_DEFAULT_NEW_THREAD_MODEL);
+    const entry = catalog.get(SERVER_DEFAULT_NEW_THREAD_MODEL);
+    expect(entry, `${SERVER_DEFAULT_NEW_THREAD_MODEL} must exist in magpie-models.generated.ts`).toBeDefined();
+    expect(entry.efforts.length).toBeGreaterThan(0);
+  });
+
+  it("supports CODEX_WEB_DEFAULT_MODEL override and falls back when unset or blank", () => {
+    expect(resolveDefaultNewThreadModel({})).toBe(SERVER_DEFAULT_NEW_THREAD_MODEL);
+    expect(resolveDefaultNewThreadModel({ CODEX_WEB_DEFAULT_MODEL: "   " })).toBe(SERVER_DEFAULT_NEW_THREAD_MODEL);
+    expect(resolveDefaultNewThreadModel({ CODEX_WEB_DEFAULT_MODEL: " auto/gpt-6-luna " })).toBe("auto/gpt-6-luna");
+  });
+
+  it("injects defaultNewThreadModel on thread/start when model is omitted and preserves explicit model", async () => {
+    const requests = [];
+    const engine = {
+      async start() {},
+      async stop() {},
+      getStatus() {
+        return { state: "ready", runtime: null, initResult: null, capabilities: null, reconnectAttempts: 0, lastError: null };
+      },
+      getCapabilities() {
+        return null;
+      },
+      async request(method, params) {
+        requests.push({ method, params });
+        return { thread: { id: `thread-${requests.length}` }, model: params?.model ?? null };
+      },
+      notify() {},
+      respondToServerRequest() {},
+      onNotification() { return () => {}; },
+      onServerRequest() { return () => {}; },
+      onStatusChange() { return () => {}; },
+    };
+    const store = new GatewayStore(":memory:");
+    const gateway = new CodexGateway({ engine, store, env: {}, enableDesktopNotifications: false });
+    try {
+      await gateway.executeTrackedClientRequest("thread/start", {});
+      await gateway.executeTrackedClientRequest("thread/start", { model: "auto/gpt-6-luna" });
+      expect(requests[0]).toEqual({
+        method: "thread/start",
+        params: { model: SERVER_DEFAULT_NEW_THREAD_MODEL },
+      });
+      expect(requests[1]).toEqual({
+        method: "thread/start",
+        params: { model: "auto/gpt-6-luna" },
+      });
+      expect(gateway.getStatusSummary().defaultNewThreadModel).toBe(SERVER_DEFAULT_NEW_THREAD_MODEL);
+    } finally {
+      await gateway.stop();
+    }
   });
 });

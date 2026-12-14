@@ -94,7 +94,7 @@ import {
   type TimelineSegment,
 } from "@/lib/process-visibility";
 import ModelSelector from "@/components/ModelSelector";
-import { isHiddenModel } from "@/lib/models";
+import { resolveNewThreadModel, resolveThreadDefaultModel } from "@/lib/models";
 import {
   ChatComposer,
   type SlashCommandId,
@@ -230,19 +230,27 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
   const consumedPendingResendNonceRef = useRef(0);
   const consumedSeedDraftNonceRef = useRef(0);
 
-  const defaultModel: ThreadModel = useMemo(() => {
-    const visible = models.filter((entry) => !isHiddenModel(entry.model));
-    const serverDefault = visible.find((entry) => entry.isDefault) ?? visible[0];
-    const configuredModel = typeof config?.model === "string" ? config.model : "";
-    const configuredProvider =
-      typeof config?.model_provider === "string" ? config.model_provider : "openai";
-    // Delisted models (stored thread state or config) fall through to the next candidate.
-    const candidates = [state.model, configuredModel, serverDefault?.model];
-    return {
-      model: candidates.find((id) => Boolean(id) && !isHiddenModel(id)) || "",
-      modelProvider: state.modelProvider || configuredProvider,
-    };
-  }, [config, models, state.model, state.modelProvider]);
+  const newThreadModel: ThreadModel = useMemo(
+    () =>
+      resolveNewThreadModel({
+        serverModels: models,
+        configuredModel: typeof config?.model === "string" ? config.model : "",
+        configuredProvider: typeof config?.model_provider === "string" ? config.model_provider : "openai",
+      }),
+    [config, models],
+  );
+
+  const defaultModel: ThreadModel = useMemo(
+    () =>
+      resolveThreadDefaultModel({
+        stateModel: state.model,
+        stateModelProvider: state.modelProvider,
+        serverModels: models,
+        configuredModel: typeof config?.model === "string" ? config.model : "",
+        configuredProvider: typeof config?.model_provider === "string" ? config.model_provider : "openai",
+      }),
+    [config, models, state.model, state.modelProvider],
+  );
 
   const { selected: threadModel, setSelected: setThreadModel } = useThreadModel(
     state.threadId,
@@ -550,6 +558,7 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
     newChatKey,
     newChatNonce: isActive ? newChatNonce : 0,
     threadModel,
+    newThreadModel,
     state,
     setState,
     generationRef,

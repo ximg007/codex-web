@@ -29,6 +29,7 @@ export class TriggerEngine {
       payload: unknown;
     }) => void;
     tickIntervalMs?: number;
+    defaultModel?: string | null;
   });
   start(): void;
   stop(): void;

@@ -321,6 +321,8 @@ flowchart LR
 
 前端类型在 `src/lib/protocol/generated/`，由已安装的 Codex 生成，不手写。
 
+新建会话默认模型统一为 `gemini-web/gemini-4-hydrogen`：前端 `resolveNewThreadModel`（支持 `VITE_DEFAULT_MODEL` 覆盖）在新建会话时显式传入该模型，网关 `executeTrackedClientRequest("thread/start")`、触发器与渠道入站在未传 `model` 时自动回填 `CODEX_WEB_DEFAULT_MODEL`（默认同样为 `gemini-web/gemini-4-hydrogen`），并在 `/api/gateway/status` 暴露 `defaultNewThreadModel`。
+
 ## 7. 与 README 不一致的地方
 
 这些是当前代码的行为，README 还停在更早的描述。

@@ -4,6 +4,7 @@ import { render, waitFor, act, fireEvent } from "@testing-library/react";
 import { MemoryRouter, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useThreadLifecycle } from "./useThreadLifecycle";
 import { createInitialThreadState } from "@/lib/thread-reducer";
+import { DEFAULT_NEW_THREAD_MODEL } from "@/lib/models";
 import type { CodexClient, ConnectionState } from "@/lib/codex-client";
 import type { Thread } from "@/lib/types";
 
@@ -274,6 +275,7 @@ describe("useThreadLifecycle", () => {
         newChatKey: 0,
         newChatNonce,
         threadModel: { model: "gpt-5", modelProvider: "openai" },
+        newThreadModel: { model: DEFAULT_NEW_THREAD_MODEL, modelProvider: "openai" },
         state,
         setState,
         generationRef,
@@ -323,6 +325,62 @@ describe("useThreadLifecycle", () => {
       expect(getByTestId("current-url").textContent).toBe("/chat?thread=thread-brand-new"),
     );
     expect(spies.startThread).toHaveBeenCalledTimes(1);
+    expect(spies.startThread).toHaveBeenCalledWith({
+      model: DEFAULT_NEW_THREAD_MODEL,
+      modelProvider: "openai",
+    });
+  });
+
+  it("uses newThreadModel when falling back to startThread after active thread resume fails", async () => {
+    const { client, spies } = createMockClient();
+    spies.resumeThread.mockRejectedValue(new Error("missing"));
+    spies.startThread.mockResolvedValue({
+      thread: makeThread("thread-fallback"),
+      model: DEFAULT_NEW_THREAD_MODEL,
+      modelProvider: "openai",
+    });
+
+    function FallbackHarness() {
+      const [state, setState] = useState(() => createInitialThreadState());
+      const [, setError] = useState<string | null>(null);
+      const [, setThreadNotFound] = useState(false);
+      const [, setReadOnlyMode] = useState(false);
+      const [, setConnectionLost] = useState(false);
+      const generationRef = useRef(0);
+      const activeThreadIdRef = useRef<string | null>("thread-gone");
+
+      useThreadLifecycle({
+        client,
+        initialized: true,
+        isActive: true,
+        connectionState: "open",
+        reconnectEpoch: 0,
+        resumeThreadId: null,
+        newChatKey: 0,
+        newChatNonce: 0,
+        threadModel: { model: "gpt-5", modelProvider: "openai" },
+        newThreadModel: { model: DEFAULT_NEW_THREAD_MODEL, modelProvider: "openai" },
+        state,
+        setState,
+        generationRef,
+        activeThreadIdRef,
+        upsertRecentThread: noop,
+        onBeforeLoadReset: noop,
+        setError,
+        setThreadNotFound,
+        setReadOnlyMode,
+        setConnectionLost,
+      });
+
+      return <span data-testid="thread-id">{state.threadId ?? ""}</span>;
+    }
+
+    const { getByTestId } = render(<FallbackHarness />);
+    await waitFor(() => expect(getByTestId("thread-id").textContent).toBe("thread-fallback"));
+    expect(spies.startThread).toHaveBeenCalledWith({
+      model: DEFAULT_NEW_THREAD_MODEL,
+      modelProvider: "openai",
+    });
   });
 
   it("hydrates turns via listThreadTurns when resumeThread returns metadata without turns", async () => {

@@ -26,6 +26,13 @@ import {
   shouldMapFastMethod,
 } from "./fast-mode-map.mjs";
 
+export const DEFAULT_NEW_THREAD_MODEL = "gemini-web/gemini-4-hydrogen";
+
+export function resolveDefaultNewThreadModel(env = process.env) {
+  const explicit = typeof env?.CODEX_WEB_DEFAULT_MODEL === "string" ? env.CODEX_WEB_DEFAULT_MODEL.trim() : "";
+  return explicit || DEFAULT_NEW_THREAD_MODEL;
+}
+
 function extractThreadId(params) {
   if (!params || typeof params !== "object") return null;
   if (typeof params.threadId === "string" && params.threadId) return params.threadId;
@@ -88,6 +95,7 @@ export class CodexGateway {
     this.threadCwds = typeof store.loadThreadCwds === "function" ? store.loadThreadCwds() : new Map();
     this.threadModels = new Map();
     this.defaultConfiguredModel = null;
+    this.defaultNewThreadModel = resolveDefaultNewThreadModel(env);
     this.modelQuotaGuard =
       modelQuotaGuard ??
       new ModelQuotaGuard({
@@ -156,6 +164,7 @@ export class CodexGateway {
       budgetGuard: this.budgetGuard,
       tickIntervalMs: triggerTickIntervalMs,
       admitTurn: (input) => this.admitTurn(input),
+      defaultModel: this.defaultNewThreadModel,
       onEvent: (ev) => {
         const event = this.store.appendEvent({
           threadId: ev.threadId,
@@ -441,6 +450,7 @@ export class CodexGateway {
         gw: this.gwClients.size,
       },
       store: dbStats,
+      defaultNewThreadModel: this.defaultNewThreadModel,
     };
   }
 
@@ -1064,6 +1074,15 @@ export class CodexGateway {
   }
 
   async executeTrackedClientRequest(method, params) {
+    if (method === "thread/start") {
+      const explicitModel = typeof params?.model === "string" ? params.model.trim() : "";
+      if (!explicitModel && this.defaultNewThreadModel) {
+        params = {
+          ...(params && typeof params === "object" ? params : {}),
+          model: this.defaultNewThreadModel,
+        };
+      }
+    }
     params = this.applyLogicalFastTier(method, params);
     let trackedRun = null;
     let preTurnCkpt = null;

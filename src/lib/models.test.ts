@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import { MAGPIE_MODELS } from "./magpie-models.generated";
 import {
   customModelInfo,
+  DEFAULT_NEW_THREAD_MODEL,
   filterModels,
+  getDefaultNewThreadModel,
   HIDDEN_PROVIDER_GROUPS,
   isHiddenModel,
   getKnownModels,
@@ -11,6 +13,8 @@ import {
   getModelFastTier,
   getModelInfo,
   getProviderLabel,
+  resolveNewThreadModel,
+  resolveThreadDefaultModel,
   supportsReasoning,
   REASONING_FILTER_EXEMPT,
 } from "./models";
@@ -74,6 +78,78 @@ describe("models registry", () => {
     expect(providers.at(-1)).toMatchObject({ id: "custom", label: "自定义", models: [] });
     expect(getProviderLabel("custom")).toBe("自定义");
     expect(getProviderLabel("unknown")).toBe("unknown");
+  });
+
+  it("includes the Magpie Gemini Web Hydrogen model and provider label", () => {
+    expect(getProviderLabel("gemini-web")).toBe("Gemini 网页版");
+    expect(getModelInfo("gemini-web/gemini-4-hydrogen")).toMatchObject({
+      provider: "gemini-web",
+      supportsReasoning: true,
+      reasoningEfforts: ["low", "medium", "high", "xhigh"],
+    });
+    expect(getModelInfo("auto/gemini-4-hydrogen")).toMatchObject({
+      provider: "auto",
+      supportsReasoning: true,
+      reasoningEfforts: ["low", "medium", "high", "xhigh"],
+    });
+  });
+
+  it("defaults new threads to gemini-web/gemini-4-hydrogen and validates it against the catalog", () => {
+    expect(DEFAULT_NEW_THREAD_MODEL).toBe("gemini-web/gemini-4-hydrogen");
+    expect(getDefaultNewThreadModel()).toBe("gemini-web/gemini-4-hydrogen");
+    expect(getDefaultNewThreadModel("  ")).toBe("gemini-web/gemini-4-hydrogen");
+    expect(getDefaultNewThreadModel("experiential/gpt-6.3-astra:free")).toBe("gemini-web/gemini-4-hydrogen");
+    expect(getDefaultNewThreadModel("auto/gpt-6-luna")).toBe("auto/gpt-6-luna");
+
+    const entry = getModelInfo(DEFAULT_NEW_THREAD_MODEL);
+    expect(entry).toBeDefined();
+    expect(isHiddenModel(DEFAULT_NEW_THREAD_MODEL)).toBe(false);
+    expect(entry?.reasoningEfforts.length).toBeGreaterThan(0);
+
+    expect(
+      resolveNewThreadModel({
+        configuredModel: "auto/gemini-4-neon",
+        configuredProvider: "magpie",
+        serverModels: [{ model: "auto/gpt-6-luna", isDefault: true }],
+      }),
+    ).toEqual({
+      model: "gemini-web/gemini-4-hydrogen",
+      modelProvider: "magpie",
+    });
+
+    expect(
+      resolveThreadDefaultModel({
+        stateModel: "",
+        configuredModel: "auto/gemini-4-neon",
+        configuredProvider: "openai",
+      }),
+    ).toEqual({
+      model: "gemini-web/gemini-4-hydrogen",
+      modelProvider: "openai",
+    });
+
+    expect(
+      resolveThreadDefaultModel({
+        stateModel: "cursor/gpt-6-luna@272k",
+        stateModelProvider: "magpie",
+        configuredModel: "auto/gemini-4-neon",
+        configuredProvider: "openai",
+      }),
+    ).toEqual({
+      model: "cursor/gpt-6-luna@272k",
+      modelProvider: "magpie",
+    });
+
+    expect(
+      resolveThreadDefaultModel({
+        stateModel: "experiential/gpt-6.3-astra:free",
+        configuredModel: "auto/gemini-4-neon",
+        configuredProvider: "openai",
+      }),
+    ).toEqual({
+      model: "gemini-web/gemini-4-hydrogen",
+      modelProvider: "openai",
+    });
   });
 
   it("creates custom model info", () => {

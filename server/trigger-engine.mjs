@@ -108,12 +108,21 @@ function renderPromptTemplate(template, context) {
  * local filesystem watchers, or HMAC-SHA256 signed webhooks — with 0 browsers open.
  */
 export class TriggerEngine {
-  constructor({ engine, store, budgetGuard, onEvent = null, tickIntervalMs = 15_000, admitTurn = null }) {
+  constructor({
+    engine,
+    store,
+    budgetGuard,
+    onEvent = null,
+    tickIntervalMs = 15_000,
+    admitTurn = null,
+    defaultModel = null,
+  }) {
     this.engine = engine;
     this.store = store;
     this.budgetGuard = budgetGuard;
     this.onEvent = onEvent;
     this.admitTurn = typeof admitTurn === "function" ? admitTurn : null;
+    this.defaultModel = typeof defaultModel === "string" && defaultModel.trim() ? defaultModel.trim() : null;
     this.tickIntervalMs = tickIntervalMs;
     this.timer = null;
     this.fsWatchers = new Map();
@@ -266,6 +275,7 @@ export class TriggerEngine {
       } else {
         const started = await this.engine.request("thread/start", {
           ...(trigger.cwd ? { cwd: trigger.cwd } : {}),
+          ...(this.defaultModel ? { model: this.defaultModel } : {}),
           sandbox: trigger.sandboxProfile || "read-only",
           approvalPolicy: "on-request",
         });

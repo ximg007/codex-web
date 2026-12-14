@@ -173,4 +173,21 @@ describe("ModelSelector provider cascade", () => {
     expect(screen.getByRole("tab", { name: /Google Vertex AI/ })).toHaveAttribute("aria-selected", "true");
     for (const id of REASONING_FILTER_EXEMPT) expect(screen.getByText(id)).toBeInTheDocument();
   });
+
+  it("displays level-1 provider count, level-2 model count, Fast badges, and full reasoning efforts", () => {
+    openSelector(groups[0].models[0].id);
+    expect(screen.getByTestId("provider-level-header")).toHaveTextContent(`一级·供应商${groups.length}`);
+    expect(screen.getByTestId("model-level-header")).toHaveTextContent(
+      `二级·${groups[0].label}${groups[0].models.length} 个模型`,
+    );
+
+    const geminiWebGroup = groups.find((group) => group.id === "gemini-web");
+    expect(geminiWebGroup).toBeDefined();
+    fireEvent.click(screen.getByRole("tab", { name: /Gemini 网页版/ }));
+    expect(screen.getByTestId("model-level-header")).toHaveTextContent(
+      `二级·Gemini 网页版${geminiWebGroup!.models.length} 个模型`,
+    );
+    const hydrogenButton = screen.getByRole("button", { name: /gemini-web\/gemini-4-hydrogen/ });
+    expect(hydrogenButton).toHaveTextContent("推理·低/中/高/极高");
+  });
 });

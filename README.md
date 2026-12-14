@@ -106,6 +106,18 @@ npm start
 - Serves the built SPA from `dist/` with path-traversal protection
 - Exposes `/ws`, `/gw?afterSeq=N`, `/api/gateway/*`, `/mcp`, and `/healthz` with strict loopback `Origin` verification
 
+## Default Model & Environment Variables
+
+New conversations default to **`gemini-web/gemini-4-hydrogen`** (Magpie's Gemini Web Hydrogen model) across both the web UI and headless gateway thread creation (`thread/start`, triggers, and inbound channels).
+
+| Environment Variable | Default | Purpose |
+| --- | --- | --- |
+| `CODEX_WEB_DEFAULT_MODEL` | `gemini-web/gemini-4-hydrogen` | Gateway default model injected when `thread/start` omits `model` |
+| `VITE_DEFAULT_MODEL` | `gemini-web/gemini-4-hydrogen` | Build-time override for the web UI's new-thread default model |
+| `CODEX_AUTOCOMPLETE_MODEL` | `vertex-ai/deepseek-v4.1-flash-1017-maas,...` | Comma-separated fallback list for Tab prompt autocomplete |
+| `CODEX_INTENT_MODEL` | `vertex-ai/deepseek-v4.1-flash-1017-maas,...` | Comma-separated fallback list for config intent parsing |
+| `MAGPIE_GATEWAY_URL` | auto from `~/.config/magpie/gateway.json` | Gateway base URL used by `npm run models:sync` |
+
 ## Testing & Protocol Sync
 
 ```bash

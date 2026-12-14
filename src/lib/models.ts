@@ -35,6 +35,24 @@ export interface ProviderInfo {
 /** When the synced catalog was last regenerated from Magpie. */
 export const KNOWN_MODELS_SYNCED_AT = MAGPIE_MODELS_SYNCED_AT;
 
+/** Default model id used when starting a brand-new conversation thread. */
+export const DEFAULT_NEW_THREAD_MODEL = "gemini-web/gemini-4-hydrogen";
+
+function readViteDefaultModel(): string {
+  const env = (import.meta as ImportMeta & { env?: Record<string, string | undefined> }).env;
+  return typeof env?.VITE_DEFAULT_MODEL === "string" ? env.VITE_DEFAULT_MODEL.trim() : "";
+}
+
+/**
+ * Resolve the preferred default model for new threads, honoring VITE_DEFAULT_MODEL
+ * (or an explicit override) when non-empty and not hidden.
+ */
+export function getDefaultNewThreadModel(override?: string | null): string {
+  const candidate = (override ?? readViteDefaultModel()).trim();
+  if (candidate && !isHiddenModel(candidate)) return candidate;
+  return DEFAULT_NEW_THREAD_MODEL;
+}
+
 /**
  * Models kept in the picker although Magpie reports no reasoning levels for
  * them. Both were verified to work end to end (3/3 calls, continuation OK).
@@ -153,6 +171,56 @@ export function isHiddenModel(modelId: string | null | undefined): boolean {
   const slash = id.indexOf("/");
   if (slash > 0 && HIDDEN_PROVIDER_GROUPS.has(id.slice(0, slash))) return true;
   return HIDDEN_MODEL_IDS.has(id);
+}
+
+export interface ResolveDefaultModelOptions {
+  serverModels?: ReadonlyArray<{ model: string; isDefault?: boolean }>;
+  configuredModel?: string | null;
+  configuredProvider?: string | null;
+  preferredModel?: string | null;
+}
+
+/**
+ * Resolve the model and provider to use when creating a brand-new thread.
+ * Prefers DEFAULT_NEW_THREAD_MODEL (or VITE_DEFAULT_MODEL override), then falls
+ * back to configured config.model and the live server default.
+ */
+export function resolveNewThreadModel(options: ResolveDefaultModelOptions = {}): {
+  model: string;
+  modelProvider: string;
+} {
+  const visible = (options.serverModels ?? []).filter((entry) => !isHiddenModel(entry.model));
+  const serverDefault = visible.find((entry) => entry.isDefault) ?? visible[0];
+  const preferred = getDefaultNewThreadModel(options.preferredModel);
+  const candidates = [preferred, options.configuredModel ?? "", serverDefault?.model ?? ""];
+  return {
+    model: candidates.find((id) => Boolean(id) && !isHiddenModel(id)) || DEFAULT_NEW_THREAD_MODEL,
+    modelProvider: options.configuredProvider?.trim() || "openai",
+  };
+}
+
+/**
+ * Resolve the fallback model for the active thread view: keep the current thread's
+ * own model when present and visible, otherwise use resolveNewThreadModel.
+ */
+export function resolveThreadDefaultModel(
+  options: ResolveDefaultModelOptions & {
+    stateModel?: string | null;
+    stateModelProvider?: string | null;
+  } = {},
+): { model: string; modelProvider: string } {
+  const newThread = resolveNewThreadModel(options);
+  const current = options.stateModel?.trim() || "";
+  if (current && !isHiddenModel(current)) {
+    return {
+      model: current,
+      modelProvider: options.stateModelProvider?.trim() || newThread.modelProvider,
+    };
+  }
+  return {
+    model: newThread.model,
+    modelProvider: options.stateModelProvider?.trim() || newThread.modelProvider,
+  };
 }
 
 /**
