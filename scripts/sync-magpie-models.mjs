@@ -7,104 +7,22 @@
  *   node scripts/sync-magpie-models.mjs --input ./models.json
  *   MAGPIE_GATEWAY_URL=http://127.0.0.1:3425 npm run models:sync
  *
- * Only chat models are kept: anything whose output includes image, video or
- * audio (image/video generators) is dropped. The `experiential` group is omitted. Reasoning efforts come from
- * `supported_reasoning_levels` (falling back to `reasoning_levels`); the Fast
- * tier comes from `service_tiers` (`priority` / `fast`).
+ * The catalog rules (chat models only, reasoning efforts, Fast tier) live in
+ * server/magpie-catalog.mjs, shared with the gateway's runtime sync
+ * (配置 → Magpie 模型同步). This file is the bundled offline snapshot.
  */
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { buildCatalog } from "../server/magpie-catalog.mjs";
+
+export { buildCatalog, isChatModel, modelEfforts, modelFastTier } from "../server/magpie-catalog.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const OUTPUT_PATH = join(ROOT, "src", "lib", "magpie-models.generated.ts");
 
-const NON_CHAT_OUTPUTS = new Set(["image", "video", "audio"]);
-const FAST_TIER_IDS = new Set(["fast", "priority"]);
-const GROUP_LABEL_OVERRIDES = {
-  auto: "Magpie 路由组",
-};
-/** Provider groups omitted from the picker. Experiential only served the delisted free Astra model. */
-const EXCLUDED_GROUPS = new Set(["experiential"]);
 const SYNCED_AT_LINE = /^export const MAGPIE_MODELS_SYNCED_AT = .*$/m;
-
-function strings(value) {
-  return Array.isArray(value) ? value.filter((item) => typeof item === "string" && item.length > 0) : [];
-}
-
-function text(value) {
-  return typeof value === "string" ? value.trim() : "";
-}
-
-export function isChatModel(model) {
-  if (!model || typeof model.id !== "string" || !model.id) return false;
-  return !strings(model.modalities?.output).some((kind) => NON_CHAT_OUTPUTS.has(kind));
-}
-
-export function modelEfforts(model) {
-  const levels = Array.isArray(model?.supported_reasoning_levels)
-    ? strings(model.supported_reasoning_levels.map((level) => level?.effort))
-    : [];
-  return [...new Set(levels.length > 0 ? levels : strings(model?.reasoning_levels))];
-}
-
-export function modelFastTier(model) {
-  const tiers = Array.isArray(model?.service_tiers) ? model.service_tiers : [];
-  const tier = tiers.find(
-    (entry) =>
-      entry &&
-      typeof entry.id === "string" &&
-      (FAST_TIER_IDS.has(entry.id) || text(entry.name).toLowerCase() === "fast"),
-  );
-  if (!tier) return null;
-  return { id: tier.id, name: text(tier.name) || "Fast", description: text(tier.description) };
-}
-
-function groupOf(model) {
-  const slash = model.id.indexOf("/");
-  if (slash > 0) return model.id.slice(0, slash);
-  return text(model.owned_by) || "magpie";
-}
-
-function groupLabel(group, model) {
-  if (GROUP_LABEL_OVERRIDES[group]) return GROUP_LABEL_OVERRIDES[group];
-  const label = text(model.magpie_label);
-  const sep = label.lastIndexOf(" · ");
-  return (sep >= 0 && label.slice(sep + 3).trim()) || group;
-}
-
-export function buildCatalog(body) {
-  const data = Array.isArray(body?.data) ? body.data : null;
-  if (!data) throw new Error("expected an OpenAI-style { data: [...] } model list");
-  const models = [];
-  const groups = new Map();
-  const skipped = [];
-  const seen = new Set();
-  for (const raw of data) {
-    if (!isChatModel(raw)) {
-      if (typeof raw?.id === "string") skipped.push(raw.id);
-      continue;
-    }
-    if (seen.has(raw.id)) continue;
-    seen.add(raw.id);
-    const group = groupOf(raw);
-    if (EXCLUDED_GROUPS.has(group)) continue;
-    if (!groups.has(group)) groups.set(group, { id: group, label: groupLabel(group, raw) });
-    const efforts = modelEfforts(raw);
-    models.push({
-      id: raw.id,
-      label: text(raw.display_name) || raw.id,
-      group,
-      reasoning: raw.reasoning === true || efforts.length > 0,
-      efforts,
-      fastTier: modelFastTier(raw),
-      contextWindow: typeof raw.context_window === "number" ? raw.context_window : null,
-      inputModalities: strings(raw.modalities?.input),
-    });
-  }
-  return { models, groups: [...groups.values()], skipped };
-}
 
 export function renderCatalog({ models, groups }, syncedAt) {
   return [

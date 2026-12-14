@@ -33,15 +33,6 @@ const listing = {
       display_name: "Gemini 2.5 Flash Image",
       modalities: { output: ["text", "image"] },
     },
-    {
-      id: "experiential/gpt-6.3-astra:free",
-      display_name: "GPT-6.3 Astra",
-      magpie_label: "GPT-6.3 Astra · Experiential",
-      reasoning: true,
-      reasoning_levels: ["low", "ultra"],
-      service_tiers: [FAST],
-      modalities: { input: ["text"] },
-    },
     { id: "cursor/auto", display_name: "Duplicate", modalities: { output: ["text"] } },
   ],
 };
@@ -53,7 +44,6 @@ describe("sync-magpie-models", () => {
       "auto/gpt-6-luna",
       "cursor/auto",
     ]);
-    expect(models.some((model) => model.group === "experiential")).toBe(false);
     expect(skipped).toEqual(["vertex-ai/veo-3.1-generate-001", "vertex-ai/gemini-2.5-flash-image"]);
   });
 

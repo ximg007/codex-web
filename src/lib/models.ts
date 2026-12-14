@@ -8,7 +8,13 @@
  */
 import type { ModelServiceTier } from "./protocol/generated/v2/ModelServiceTier";
 import type { ReasoningEffortOption } from "./protocol/generated/v2/ReasoningEffortOption";
-import { MAGPIE_GROUPS, MAGPIE_MODELS, MAGPIE_MODELS_SYNCED_AT } from "./magpie-models.generated";
+import {
+  MAGPIE_GROUPS,
+  MAGPIE_MODELS,
+  MAGPIE_MODELS_SYNCED_AT,
+  type MagpieGroupEntry,
+  type MagpieModelEntry,
+} from "./magpie-models.generated";
 
 export interface ModelInfo {
   id: string;
@@ -48,7 +54,7 @@ function readViteDefaultModel(): string {
  * (or an explicit override) when non-empty and not hidden.
  */
 export function getDefaultNewThreadModel(override?: string | null): string {
-  const candidate = (override ?? readViteDefaultModel()).trim();
+  const candidate = (override ?? (runtimeDefaultModel || readViteDefaultModel())).trim();
   if (candidate && !isHiddenModel(candidate)) return candidate;
   return DEFAULT_NEW_THREAD_MODEL;
 }
@@ -62,28 +68,69 @@ export const REASONING_FILTER_EXEMPT: ReadonlySet<string> = new Set([
   "vertex-ai/deepseek-v4.1-flash-maas",
 ]);
 
-const KNOWN_MODELS: ModelInfo[] = MAGPIE_MODELS.map((entry) => ({
-  id: entry.id,
-  label: entry.label,
-  provider: entry.group,
-  supportsReasoning: entry.reasoning,
-  reasoningEfforts: [...entry.efforts],
-  fastTier: entry.fastTier ? { ...entry.fastTier } : null,
-  contextWindow: entry.contextWindow,
-}));
+function toModelInfo(entry: MagpieModelEntry): ModelInfo {
+  return {
+    id: entry.id,
+    label: entry.label,
+    provider: entry.group,
+    supportsReasoning: entry.reasoning,
+    reasoningEfforts: [...entry.efforts],
+    fastTier: entry.fastTier ? { ...entry.fastTier } : null,
+    contextWindow: entry.contextWindow,
+  };
+}
 
-const MODEL_INDEX = new Map<string, ModelInfo>(KNOWN_MODELS.map((model) => [model.id, model]));
+// The bundled snapshot, replaced at runtime by 配置 → Magpie 模型同步 (see applyRuntimeCatalog).
+let KNOWN_MODELS: ModelInfo[] = [];
+let MODEL_INDEX = new Map<string, ModelInfo>();
+let PROVIDERS: ProviderInfo[] = [];
+let PROVIDER_ORDER = new Map<string, number>();
+let runtimeDefaultModel = "";
+let catalogVersion = 0;
+const catalogListeners = new Set<() => void>();
 
-const PROVIDERS: ProviderInfo[] = [
-  ...MAGPIE_GROUPS.map((group) => ({
-    id: group.id,
-    label: group.label,
-    models: KNOWN_MODELS.filter((model) => model.provider === group.id),
-  })),
-  { id: "custom", label: "自定义", models: [] },
-];
+function installCatalog(models: readonly MagpieModelEntry[], groups: readonly MagpieGroupEntry[]) {
+  KNOWN_MODELS = models.map(toModelInfo);
+  MODEL_INDEX = new Map(KNOWN_MODELS.map((model) => [model.id, model]));
+  PROVIDERS = [
+    ...groups.map((group) => ({
+      id: group.id,
+      label: group.label,
+      models: KNOWN_MODELS.filter((model) => model.provider === group.id),
+    })),
+    { id: "custom", label: "自定义", models: [] },
+  ];
+  PROVIDER_ORDER = new Map(PROVIDERS.map((provider, index) => [provider.id, index]));
+}
 
-const PROVIDER_ORDER = new Map<string, number>(PROVIDERS.map((provider, index) => [provider.id, index]));
+installCatalog(MAGPIE_MODELS, MAGPIE_GROUPS);
+
+/**
+ * Swap in the catalog the gateway synced from Magpie, or go back to the
+ * bundled snapshot when `catalog` is null/empty (sync off, Magpie unreachable).
+ * `defaultModel` is the gateway's new-thread default; it wins over VITE_DEFAULT_MODEL.
+ */
+export function applyRuntimeCatalog(
+  catalog: { models: readonly MagpieModelEntry[]; groups: readonly MagpieGroupEntry[] } | null,
+  defaultModel?: string | null,
+): void {
+  const runtime = catalog && catalog.models.length > 0 ? catalog : null;
+  installCatalog(runtime?.models ?? MAGPIE_MODELS, runtime?.groups ?? MAGPIE_GROUPS);
+  runtimeDefaultModel = defaultModel?.trim() ?? "";
+  catalogVersion += 1;
+  for (const listener of catalogListeners) listener();
+}
+
+export function subscribeModelCatalog(listener: () => void): () => void {
+  catalogListeners.add(listener);
+  return () => {
+    catalogListeners.delete(listener);
+  };
+}
+
+export function getModelCatalogVersion(): number {
+  return catalogVersion;
+}
 
 /**
  * Return all known provider groups.

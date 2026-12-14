@@ -95,6 +95,7 @@ import {
 } from "@/lib/process-visibility";
 import ModelSelector from "@/components/ModelSelector";
 import { resolveNewThreadModel, resolveThreadDefaultModel } from "@/lib/models";
+import { useModelCatalogVersion } from "@/lib/magpie-sync";
 import {
   ChatComposer,
   type SlashCommandId,
@@ -230,6 +231,9 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
   const consumedPendingResendNonceRef = useRef(0);
   const consumedSeedDraftNonceRef = useRef(0);
 
+  // Bumps when 配置 → Magpie 模型同步 saves a new default model or catalog.
+  const catalogVersion = useModelCatalogVersion();
+
   const newThreadModel: ThreadModel = useMemo(
     () =>
       resolveNewThreadModel({
@@ -237,7 +241,8 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
         configuredModel: typeof config?.model === "string" ? config.model : "",
         configuredProvider: typeof config?.model_provider === "string" ? config.model_provider : "openai",
       }),
-    [config, models],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [config, models, catalogVersion],
   );
 
   const defaultModel: ThreadModel = useMemo(
@@ -249,7 +254,8 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
         configuredModel: typeof config?.model === "string" ? config.model : "",
         configuredProvider: typeof config?.model_provider === "string" ? config.model_provider : "openai",
       }),
-    [config, models, state.model, state.modelProvider],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [config, models, state.model, state.modelProvider, catalogVersion],
   );
 
   const { selected: threadModel, setSelected: setThreadModel } = useThreadModel(

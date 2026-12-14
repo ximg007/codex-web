@@ -3,20 +3,26 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import {
   createModelAvailability,
+  hasExplicitModels,
   isModelUnavailableStatus,
+  isReasoningExhausted,
   isTimeoutError,
+  REASONING_EXHAUSTED_TTL_MS,
+  resolveLiveCandidates,
   resolveModelCandidates,
 } from "./magpie-model-fallback.mjs";
 
 // Config intent models, tried in order (a delisted model falls through).
-// Vertex DeepSeek V4.1 Flash parsed 18/18 policy/trigger/channel prompts
-// correctly at ~1.0-1.4s median vs ~4.4s for glm-5p3-flash (2026-12-14).
+// Same replacement as Tab completion after Magpie delisted the Vertex
+// DeepSeek / Cursor GLM models (2026-12-14); narrowed to the live synced
+// catalog at request time (resolveLiveCandidates).
 // Override with CODEX_INTENT_MODEL (comma-separated) and
-// CODEX_INTENT_REASONING_EFFORT.
+// CODEX_INTENT_REASONING_EFFORT; an override skips catalog filtering.
 export const DEFAULT_INTENT_MODELS = Object.freeze([
-  Object.freeze({ model: "vertex-ai/deepseek-v4.1-flash-1017-maas", reasoningEffort: null, timeoutMs: 6000 }),
-  Object.freeze({ model: "vertex-ai/deepseek-v4.1-flash-maas", reasoningEffort: null, timeoutMs: 6000 }),
-  Object.freeze({ model: "cursor/glm-5p3-flash", reasoningEffort: "low", timeoutMs: 12000 }),
+  Object.freeze({ model: "gcp-ai/gemini-3.5-flash-lite", reasoningEffort: null, timeoutMs: 6000 }),
+  Object.freeze({ model: "gcp-ai/gemini-3.1-flash-lite", reasoningEffort: null, timeoutMs: 6000 }),
+  Object.freeze({ model: "codearts/deepseek-v4.1-flash-1017", reasoningEffort: "none", timeoutMs: 6000 }),
+  Object.freeze({ model: "auto/glm-5.3-flash", reasoningEffort: "low", timeoutMs: 12000 }),
 ]);
 // Used for env-provided models, which carry no timeout of their own.
 const DEFAULT_TIMEOUT_MS = 12000;
@@ -310,11 +316,36 @@ function parseChannelByRules(text) {
 }
 
 export class ConfigIntentService {
-  constructor({ env = process.env, homeDir = homedir(), fetchImpl = globalThis.fetch, telemetry = null } = {}) {
+  constructor({
+    env = process.env,
+    homeDir = homedir(),
+    fetchImpl = globalThis.fetch,
+    telemetry = null,
+    getCatalogModels = null,
+  } = {}) {
     this.telemetry = telemetry;
     this.env = env;
     this.homeDir = homeDir;
     this.fetchImpl = fetchImpl;
+    // Lazily reads the live Magpie catalog (the sync service is built later).
+    this.getCatalogModels = typeof getCatalogModels === "function" ? getCatalogModels : null;
+  }
+
+  /** Model ids this service falls back through by default (watched by the Magpie sync log). */
+  sideTaskModelIds() {
+    return intentModels(this.env).map((candidate) => candidate.model);
+  }
+
+  /** Candidates narrowed to the live Magpie catalog; an env override is used as is. */
+  candidateModels(endpoint) {
+    if (hasExplicitModels(this.env?.CODEX_INTENT_MODEL)) return endpoint.models;
+    let catalogModels = null;
+    try {
+      catalogModels = this.getCatalogModels?.() ?? null;
+    } catch {
+      catalogModels = null;
+    }
+    return resolveLiveCandidates(endpoint.models, catalogModels);
   }
 
   async parseIntent({ target, text, defaultCwd = null } = {}) {
@@ -376,7 +407,7 @@ export class ConfigIntentService {
     let attempts = 0;
     let model = null;
     let reason = "unavailable";
-    for (const candidate of this.modelAvailability.pick(endpoint.models)) {
+    for (const candidate of this.modelAvailability.pick(this.candidateModels(endpoint))) {
       const remaining = deadline - Date.now();
       if (attempts > 0 && remaining < MIN_INTENT_ATTEMPT_MS) break;
       attempts += 1;
@@ -410,6 +441,11 @@ export class ConfigIntentService {
         }
         if (!resp.ok) return fail("http_error");
         const data = await resp.json();
+        if (isReasoningExhausted(data)) {
+          this.modelAvailability.markUnavailable(candidate.model, REASONING_EXHAUSTED_TTL_MS);
+          reason = "empty";
+          continue;
+        }
         content = data?.choices?.[0]?.message?.content;
       } catch (error) {
         if (isTimeoutError(error)) {

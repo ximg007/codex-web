@@ -1,0 +1,249 @@
+{
+ "source": "Magpie /v1/models via buildCatalog, 2026-12-14T08:44Z (after the Vertex DeepSeek / Cursor GLM delisting)",
+ "models": [
+  {
+   "id": "auto/glm-5.3-flash",
+   "group": "auto",
+   "reasoning": true,
+   "efforts": [
+    "low",
+    "high",
+    "max"
+   ]
+  },
+  {
+   "id": "zcode/GLM-5.4",
+   "group": "zcode",
+   "reasoning": true,
+   "efforts": [
+    "low",
+    "high",
+    "max"
+   ]
+  },
+  {
+   "id": "zcode/GLM-5.3-Flash",
+   "group": "zcode",
+   "reasoning": true,
+   "efforts": [
+    "low",
+    "high",
+    "max"
+   ]
+  },
+  {
+   "id": "zcode/GLM-5.4-Trial",
+   "group": "zcode",
+   "reasoning": true,
+   "efforts": [
+    "low",
+    "high",
+    "max"
+   ]
+  },
+  {
+   "id": "zcode/GLM-5.3-Flash-Trial",
+   "group": "zcode",
+   "reasoning": true,
+   "efforts": [
+    "low",
+    "high",
+    "max"
+   ]
+  },
+  {
+   "id": "aws-quick/smart",
+   "group": "aws-quick",
+   "reasoning": true,
+   "efforts": []
+  },
+  {
+   "id": "gcp-ai/gemini-4-neon",
+   "group": "gcp-ai",
+   "reasoning": true,
+   "efforts": [
+    "low",
+    "medium",
+    "high",
+    "xhigh"
+   ]
+  },
+  {
+   "id": "gcp-ai/gemini-4-hydrogen",
+   "group": "gcp-ai",
+   "reasoning": true,
+   "efforts": [
+    "low",
+    "medium",
+    "high",
+    "xhigh"
+   ]
+  },
+  {
+   "id": "gcp-ai/gemini-4-carbon",
+   "group": "gcp-ai",
+   "reasoning": true,
+   "efforts": [
+    "low",
+    "medium",
+    "high"
+   ]
+  },
+  {
+   "id": "gcp-ai/gemini-4-argon",
+   "group": "gcp-ai",
+   "reasoning": true,
+   "efforts": [
+    "low",
+    "medium",
+    "high"
+   ]
+  },
+  {
+   "id": "gcp-ai/gemini-3.8-flash",
+   "group": "gcp-ai",
+   "reasoning": true,
+   "efforts": [
+    "low",
+    "medium",
+    "high"
+   ]
+  },
+  {
+   "id": "gcp-ai/gemini-3.7-flash",
+   "group": "gcp-ai",
+   "reasoning": true,
+   "efforts": [
+    "low",
+    "medium",
+    "high"
+   ]
+  },
+  {
+   "id": "gcp-ai/gemini-3.5-flash-lite",
+   "group": "gcp-ai",
+   "reasoning": true,
+   "efforts": [
+    "minimal",
+    "low",
+    "medium",
+    "high"
+   ]
+  },
+  {
+   "id": "gcp-ai/gemini-3.5-flash",
+   "group": "gcp-ai",
+   "reasoning": true,
+   "efforts": [
+    "minimal",
+    "low",
+    "medium",
+    "high"
+   ]
+  },
+  {
+   "id": "gcp-ai/gemini-3.1-flash-lite",
+   "group": "gcp-ai",
+   "reasoning": true,
+   "efforts": [
+    "minimal",
+    "low",
+    "medium",
+    "high"
+   ]
+  },
+  {
+   "id": "gcp-ai/gemini-3.1-pro-preview",
+   "group": "gcp-ai",
+   "reasoning": true,
+   "efforts": [
+    "low",
+    "medium",
+    "high"
+   ]
+  },
+  {
+   "id": "gcp-ai/gemini-3-flash-preview",
+   "group": "gcp-ai",
+   "reasoning": true,
+   "efforts": [
+    "minimal",
+    "low",
+    "medium",
+    "high"
+   ]
+  },
+  {
+   "id": "codearts/glm-5.3",
+   "group": "codearts",
+   "reasoning": true,
+   "efforts": [
+    "none",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max"
+   ]
+  },
+  {
+   "id": "codearts/glm-5.3-flash",
+   "group": "codearts",
+   "reasoning": true,
+   "efforts": [
+    "low",
+    "high",
+    "max"
+   ]
+  },
+  {
+   "id": "codearts/deepseek-v4.1-flash-1017",
+   "group": "codearts",
+   "reasoning": true,
+   "efforts": [
+    "none",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max"
+   ]
+  },
+  {
+   "id": "codearts/kimi-k3.1-pro",
+   "group": "codearts",
+   "reasoning": true,
+   "efforts": [
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max"
+   ]
+  },
+  {
+   "id": "deepseek-web/deepseek-chat",
+   "group": "deepseek-web",
+   "reasoning": false,
+   "efforts": []
+  },
+  {
+   "id": "deepseek-web/deepseek-reasoner",
+   "group": "deepseek-web",
+   "reasoning": true,
+   "efforts": []
+  },
+  {
+   "id": "kimi-chat/kimi-fast",
+   "group": "kimi-chat",
+   "reasoning": false,
+   "efforts": []
+  },
+  {
+   "id": "kimi-chat/kimi-k28-instant",
+   "group": "kimi-chat",
+   "reasoning": false,
+   "efforts": []
+  }
+ ]
+}

@@ -148,6 +148,7 @@ const gateway = new CodexGateway({
       fallbackPort: FALLBACK_APP_SERVER_PORT,
     }),
   enableDesktopNotifications: process.env.CODEX_WEB_DESKTOP_NOTIFICATIONS !== "0",
+  enableMagpieSync: true,
 });
 
 // Serve static files with SPA fallback

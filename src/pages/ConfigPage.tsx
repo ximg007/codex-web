@@ -27,6 +27,7 @@ import type { GetAccountTokenUsageResponse } from "@/lib/protocol/generated/v2/G
 import type { ExperimentalFeature } from "@/lib/protocol/generated/v2/ExperimentalFeature";
 import type { ExperimentalFeatureStage } from "@/lib/protocol/generated/v2/ExperimentalFeatureStage";
 import { cn } from "@/lib/utils";
+import MagpieSyncSection from "@/components/MagpieSyncSection";
 
 type StageFilter = "beta" | "all" | "stable" | "underDevelopment";
 
@@ -788,6 +789,8 @@ export default function ConfigPage() {
               </div>
             )}
           </section>
+
+          <MagpieSyncSection />
 
           <form
             onSubmit={handleWriteKey}

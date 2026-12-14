@@ -14,6 +14,8 @@ import { createSideTaskTelemetry } from "./side-task-telemetry.mjs";
 import { OpsService } from "./ops-service.mjs";
 import { ConfigIntentService } from "./config-intent-service.mjs";
 import { AiMemoryBridge } from "./ai-memory-bridge.mjs";
+import { MagpieSyncService } from "./magpie-sync-service.mjs";
+import { DEFAULT_NEW_THREAD_MODEL } from "./magpie-sync-config.mjs";
 import {
   ENGINE_CONFIG_SETTING_KEY,
   normalizeEngineConfig,
@@ -26,7 +28,7 @@ import {
   shouldMapFastMethod,
 } from "./fast-mode-map.mjs";
 
-export const DEFAULT_NEW_THREAD_MODEL = "gemini-web/gemini-4-hydrogen";
+export { DEFAULT_NEW_THREAD_MODEL };
 
 export function resolveDefaultNewThreadModel(env = process.env) {
   const explicit = typeof env?.CODEX_WEB_DEFAULT_MODEL === "string" ? env.CODEX_WEB_DEFAULT_MODEL.trim() : "";
@@ -77,6 +79,8 @@ export class CodexGateway {
     aiMemoryBridge,
     modelQuotaGuard,
     usageLogPath,
+    magpieSyncService,
+    enableMagpieSync = false,
   }) {
     this.engine = engine;
     this.store = store;
@@ -86,16 +90,37 @@ export class CodexGateway {
     this.sttService = sttService ?? new SttService();
     this.checkpointService = checkpointService ?? new CheckpointService({ store });
     this.sideTaskTelemetry = createSideTaskTelemetry();
+    // Side tasks read the live synced catalog lazily: magpieSync is built below.
+    const getCatalogModels = () => this.magpieSync?.catalog?.models ?? null;
     this.promptSuggestService =
-      promptSuggestService ?? new PromptSuggestService({ store, telemetry: this.sideTaskTelemetry });
+      promptSuggestService ??
+      new PromptSuggestService({ store, telemetry: this.sideTaskTelemetry, getCatalogModels });
     this.configIntentService =
       configIntentService ??
-      new ConfigIntentService({ ...(fetchImpl ? { fetchImpl } : {}), telemetry: this.sideTaskTelemetry });
+      new ConfigIntentService({
+        ...(fetchImpl ? { fetchImpl } : {}),
+        telemetry: this.sideTaskTelemetry,
+        getCatalogModels,
+      });
     this.aiMemoryBridge = aiMemoryBridge ?? new AiMemoryBridge({ ...(fetchImpl ? { fetchImpl } : {}) });
     this.threadCwds = typeof store.loadThreadCwds === "function" ? store.loadThreadCwds() : new Map();
     this.threadModels = new Map();
     this.defaultConfiguredModel = null;
-    this.defaultNewThreadModel = resolveDefaultNewThreadModel(env);
+    this.enableMagpieSync = Boolean(enableMagpieSync);
+    this.magpieSync =
+      magpieSyncService ??
+      new MagpieSyncService({
+        store,
+        env,
+        ...(fetchImpl ? { fetchImpl } : {}),
+        sideTaskModels: () => [
+          ...(this.promptSuggestService?.sideTaskModelIds?.() ?? []),
+          ...(this.configIntentService?.sideTaskModelIds?.() ?? []),
+        ],
+      });
+    this.magpieSync.onChange = (config) => this.applyMagpieSyncConfig(config);
+    // Owned by 配置 → Magpie 模型同步; CODEX_WEB_DEFAULT_MODEL only seeds it on first boot.
+    this.defaultNewThreadModel = this.magpieSync.getConfig().defaultModel;
     this.modelQuotaGuard =
       modelQuotaGuard ??
       new ModelQuotaGuard({
@@ -193,9 +218,16 @@ export class CodexGateway {
   }
 
   async start() {
+    if (this.enableMagpieSync) this.magpieSync.start();
     this.bindEngineListeners(this.engine);
     await this.engine.start();
     this.triggerEngine.start();
+  }
+
+  /** Settings saved in 配置 → Magpie 模型同步 apply to the next thread/start. */
+  applyMagpieSyncConfig(config) {
+    this.defaultNewThreadModel = config.defaultModel;
+    this.triggerEngine.defaultModel = config.defaultModel;
   }
 
   bindEngineListeners(targetEngine) {
@@ -410,6 +442,7 @@ export class CodexGateway {
   }
 
   async stop() {
+    this.magpieSync.stop();
     this.triggerEngine.stop();
     this.budgetGuard.stop();
     for (const unsub of this.unsubs) unsub();
@@ -1372,6 +1405,19 @@ export class CodexGateway {
         const body = await this.readJsonBody(req);
         const result = await this.updateEngineConfig(body);
         sendJson(200, result);
+        return true;
+      }
+      if (req.method === "GET" && pathname === "/api/gateway/magpie-sync") {
+        sendJson(200, this.magpieSync.getState());
+        return true;
+      }
+      if (req.method === "PUT" && pathname === "/api/gateway/magpie-sync") {
+        const body = await this.readJsonBody(req);
+        sendJson(200, await this.magpieSync.update(body));
+        return true;
+      }
+      if (req.method === "POST" && pathname === "/api/gateway/magpie-sync/run") {
+        sendJson(200, await this.magpieSync.syncNow({ actor: "manual" }));
         return true;
       }
       if (req.method === "GET" && pathname === "/api/gateway/telemetry") {

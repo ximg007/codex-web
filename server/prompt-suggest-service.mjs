@@ -3,8 +3,12 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import {
   createModelAvailability,
+  hasExplicitModels,
   isModelUnavailableStatus,
+  isReasoningExhausted,
   isTimeoutError,
+  REASONING_EXHAUSTED_TTL_MS,
+  resolveLiveCandidates,
   resolveModelCandidates,
 } from "./magpie-model-fallback.mjs";
 
@@ -26,15 +30,20 @@ const MIN_PROMPT_LENGTH = 4;
 const MAX_PROMPT_LENGTH = 240;
 const MAX_HISTORY_BYTES = 2 * 1024 * 1024;
 // Tab completion models, tried in order, each with its own timeout.
-// Benchmarked on the real completion prompt across all 89 Magpie chat models
-// (2026-12-14): Vertex DeepSeek V4.1 Flash 1017 ~0.75s, Vertex DeepSeek V4.1
-// Flash ~1.2s; every Cursor-routed model took 3.5s+ (glm-5p3-flash ~3.9s).
+// Magpie delisted the Vertex DeepSeek / Cursor GLM models on 2026-12-14; the
+// replacement was benchmarked on the live 25-model list the same day
+// (max_tokens 80, 3 runs): Gemini 3.5 Flash Lite 0.6-1.4s, Gemini 3.1 Flash
+// Lite ~1.0s, CodeArts DeepSeek V4.1 Flash 1017 1.3-1.6s (needs effort
+// "none": without it the whole budget goes to reasoning), GLM 5.3 Flash 2-3s.
+// At request time the list is narrowed to the live synced catalog and topped
+// up with fast models from it (resolveLiveCandidates).
 // Override with CODEX_AUTOCOMPLETE_MODEL (comma-separated) and
-// CODEX_AUTOCOMPLETE_REASONING_EFFORT.
+// CODEX_AUTOCOMPLETE_REASONING_EFFORT; an override skips catalog filtering.
 export const DEFAULT_AI_COMPLETE_MODELS = Object.freeze([
-  Object.freeze({ model: "vertex-ai/deepseek-v4.1-flash-1017-maas", reasoningEffort: null, timeoutMs: 3000 }),
-  Object.freeze({ model: "vertex-ai/deepseek-v4.1-flash-maas", reasoningEffort: null, timeoutMs: 3000 }),
-  Object.freeze({ model: "cursor/glm-5p3-flash", reasoningEffort: "low", timeoutMs: 8000 }),
+  Object.freeze({ model: "gcp-ai/gemini-3.5-flash-lite", reasoningEffort: null, timeoutMs: 2500 }),
+  Object.freeze({ model: "gcp-ai/gemini-3.1-flash-lite", reasoningEffort: null, timeoutMs: 2500 }),
+  Object.freeze({ model: "codearts/deepseek-v4.1-flash-1017", reasoningEffort: "none", timeoutMs: 3000 }),
+  Object.freeze({ model: "auto/glm-5.3-flash", reasoningEffort: "low", timeoutMs: 5000 }),
 ]);
 // Used for env-provided models, which carry no timeout of their own.
 const DEFAULT_AI_TIMEOUT_MS = 8000;
@@ -231,6 +240,7 @@ export class PromptSuggestService {
     aiBudgetMs = DEFAULT_AI_BUDGET_MS,
     aiMaxConcurrent = null,
     telemetry = null,
+    getCatalogModels = null,
   } = {}) {
     this.store = store;
     this.historyPath = historyPath || resolveDefaultHistoryPath();
@@ -240,6 +250,8 @@ export class PromptSuggestService {
     this.aiTimeoutMs = aiTimeoutMs;
     this.aiBudgetMs = aiBudgetMs;
     this.telemetry = telemetry;
+    // Lazily reads the live Magpie catalog (the sync service is built later).
+    this.getCatalogModels = typeof getCatalogModels === "function" ? getCatalogModels : null;
     this.modelAvailability = createModelAvailability();
     this.aiCache = new Map();
     this.aiInflight = new Map();
@@ -474,6 +486,23 @@ export class PromptSuggestService {
     this.telemetry?.record("completion", { ...entry, success: entry.outcome === "ok" });
   }
 
+  /** Model ids this service falls back through by default (watched by the Magpie sync log). */
+  sideTaskModelIds() {
+    return autocompleteModels(this.env).map((candidate) => candidate.model);
+  }
+
+  /** Candidates narrowed to the live Magpie catalog; an env override is used as is. */
+  candidateModels(endpoint) {
+    if (hasExplicitModels(this.env?.CODEX_AUTOCOMPLETE_MODEL)) return endpoint.models;
+    let catalogModels = null;
+    try {
+      catalogModels = this.getCatalogModels?.() ?? null;
+    } catch {
+      catalogModels = null;
+    }
+    return resolveLiveCandidates(endpoint.models, catalogModels);
+  }
+
   async requestCompletion({ endpoint, rawPrefix, cwd, contextSummary, cacheKey, startedAt }) {
     const userPromptLines = [];
     if (cwd) userPromptLines.push(`工作目录: ${cwd}`);
@@ -508,13 +537,14 @@ export class PromptSuggestService {
       },
     });
 
-    // A delisted/forbidden model (403/404) or a timeout falls through to the
-    // next candidate while the budget lasts; any other failure ends the try.
+    // A delisted/rejected model (400/403/404/405/422), a timeout or an answer
+    // that is all reasoning falls through to the next candidate while the
+    // budget lasts; any other failure ends the try.
     const deadline = startedAt + this.aiBudgetMs;
     let attempts = 0;
     let lastModel = null;
     let outcome = "unavailable";
-    for (const candidate of this.modelAvailability.pick(endpoint.models)) {
+    for (const candidate of this.modelAvailability.pick(this.candidateModels(endpoint))) {
       const remaining = deadline - Date.now();
       if (attempts > 0 && remaining < MIN_ATTEMPT_MS) break;
       attempts += 1;
@@ -544,6 +574,11 @@ export class PromptSuggestService {
         }
         if (!res.ok) return finish("error", "", candidate.model, attempts);
         const payload = await res.json();
+        if (isReasoningExhausted(payload)) {
+          this.modelAvailability.markUnavailable(candidate.model, REASONING_EXHAUSTED_TTL_MS);
+          outcome = "empty";
+          continue;
+        }
         const rawContent = payload?.choices?.[0]?.message?.content;
         const contentText =
           typeof rawContent === "string"

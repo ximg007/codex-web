@@ -9,6 +9,8 @@ import {
   type ReactNode,
 } from "react";
 import { CodexClient, type ConnectionState } from "@/lib/codex-client";
+import { subscribeModelCatalog } from "@/lib/models";
+import { loadMagpieSync } from "@/lib/magpie-sync";
 import {
   mergeRecentThreads,
   patchThreadInList,
@@ -589,6 +591,7 @@ export function CodexProvider({ children }: { children: ReactNode }) {
       }
       if (hiddenAtMs !== null && Date.now() - hiddenAtMs >= 30_000) {
         void client.verifyAliveOrReconnect();
+        void loadMagpieSync();
       }
       hiddenAtMs = null;
     };
@@ -602,6 +605,27 @@ export function CodexProvider({ children }: { children: ReactNode }) {
       window.removeEventListener("online", onOnline);
     };
   }, [client]);
+
+  // 配置 → Magpie 模型同步 (manual or the gateway's interval) swaps the runtime
+  // catalog; re-read model/list so the composer picker drops stale entries.
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const unsub = subscribeModelCatalog(() => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        void refreshModels();
+      }, 300);
+    });
+    const poll = setInterval(() => {
+      if (document.visibilityState === "visible") void loadMagpieSync();
+    }, 60_000);
+    return () => {
+      unsub();
+      clearInterval(poll);
+      if (timer) clearTimeout(timer);
+    };
+  }, [refreshModels]);
 
   const actionsValue = useMemo<CodexActionsContextValue>(
     () => ({

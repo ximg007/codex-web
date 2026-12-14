@@ -321,7 +321,7 @@ flowchart LR
 
 前端类型在 `src/lib/protocol/generated/`，由已安装的 Codex 生成，不手写。
 
-新建会话默认模型统一为 `gemini-web/gemini-4-hydrogen`：前端 `resolveNewThreadModel`（支持 `VITE_DEFAULT_MODEL` 覆盖）在新建会话时显式传入该模型，网关 `executeTrackedClientRequest("thread/start")`、触发器与渠道入站在未传 `model` 时自动回填 `CODEX_WEB_DEFAULT_MODEL`（默认同样为 `gemini-web/gemini-4-hydrogen`），并在 `/api/gateway/status` 暴露 `defaultNewThreadModel`。
+新建会话默认模型默认为 `gemini-web/gemini-4-hydrogen`，由「配置 → Magpie 模型同步」管理（`MagpieSyncService`，存 `gateway_settings`：`magpie_sync_config` / `magpie_sync_catalog` / `magpie_sync_log`）。首次启动时用 `CODEX_WEB_DEFAULT_MODEL`、`MAGPIE_GATEWAY_URL` 迁移出初始配置，之后以界面为准。保存即生效：网关 `thread/start`、触发器与渠道入站在未传 `model` 时回填新默认模型，同步定时器按新间隔重排；前端经 `GET /api/gateway/magpie-sync` 加载运行时模型目录与默认模型（`applyRuntimeCatalog`），同步关闭或失败时回退到内置的 `magpie-models.generated.ts`。`/v1/models` 的解析规则在 `server/magpie-catalog.mjs`，`npm run models:sync` 与运行时同步共用。`/api/gateway/status` 仍暴露 `defaultNewThreadModel`。
 
 ## 7. 与 README 不一致的地方
 

@@ -110,13 +110,15 @@ npm start
 
 New conversations default to **`gemini-web/gemini-4-hydrogen`** (Magpie's Gemini Web Hydrogen model) across both the web UI and headless gateway thread creation (`thread/start`, triggers, and inbound channels).
 
+The default model and the Magpie model sync are set in **配置 → Magpie 模型同步**: an on/off switch, the gateway address (blank = auto-detect), the sync interval (minutes, 0 = manual only, default 30), the new-thread default model, 立即同步, 恢复默认 and a 50-entry change log. Settings are validated, stored in `gateway.db` (`gateway_settings`) and apply at once without a rebuild. When sync is off or Magpie is unreachable, the UI falls back to the bundled `magpie-models.generated.ts` snapshot (`npm run models:sync`).
+
 | Environment Variable | Default | Purpose |
 | --- | --- | --- |
-| `CODEX_WEB_DEFAULT_MODEL` | `gemini-web/gemini-4-hydrogen` | Gateway default model injected when `thread/start` omits `model` |
-| `VITE_DEFAULT_MODEL` | `gemini-web/gemini-4-hydrogen` | Build-time override for the web UI's new-thread default model |
+| `CODEX_WEB_DEFAULT_MODEL` | `gemini-web/gemini-4-hydrogen` | Seeds the 配置 → Magpie 模型同步 default model on first boot only; the UI setting wins afterwards |
+| `VITE_DEFAULT_MODEL` | `gemini-web/gemini-4-hydrogen` | Build-time fallback for the web UI until the gateway setting has loaded |
 | `CODEX_AUTOCOMPLETE_MODEL` | `vertex-ai/deepseek-v4.1-flash-1017-maas,...` | Comma-separated fallback list for Tab prompt autocomplete |
 | `CODEX_INTENT_MODEL` | `vertex-ai/deepseek-v4.1-flash-1017-maas,...` | Comma-separated fallback list for config intent parsing |
-| `MAGPIE_GATEWAY_URL` | auto from `~/.config/magpie/gateway.json` | Gateway base URL used by `npm run models:sync` |
+| `MAGPIE_GATEWAY_URL` | auto from `~/.config/magpie/gateway.json` | Gateway base URL for `npm run models:sync`; also seeds the sync gateway address on first boot |
 
 ## Testing & Protocol Sync
 

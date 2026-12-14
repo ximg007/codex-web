@@ -55,7 +55,11 @@ export class PromptSuggestService {
     /** Upstream completion requests allowed at once (default 2). */
     aiMaxConcurrent?: number;
     telemetry?: { record(kind: string, entry: Record<string, unknown>): void } | null;
+    /** Live synced Magpie catalog; defaults are narrowed to it and topped up with fast models. */
+    getCatalogModels?: (() => readonly { id: string; efforts?: readonly string[] }[] | null) | null;
   });
+  /** Default fallback model ids (watched by the Magpie sync log). */
+  sideTaskModelIds(): string[];
   getSuggestions(opts?: {
     cwd?: string | null;
     prefix?: string;

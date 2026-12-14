@@ -89,8 +89,25 @@ describe("ModelSelector Fast mode", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: /GPT-5/ }));
     fireEvent.click(screen.getByRole("tab", { name: /Cursor/ }));
-    const fastModel = screen.getByRole("button", { name: /Grok 4.7/ });
+    const fastModel = screen.getByRole("button", { name: /Grok 4\.7 @ 500k/ });
     expect(fastModel).toHaveTextContent("Fast");
+  });
+
+  it("also lists synced Magpie models the server catalog does not have yet", () => {
+    const known = getKnownModels();
+    const pickable = filterModels(known).flatMap((group) => group.models);
+    const extra = pickable.find((model) => model.id !== grok.model);
+    expect(extra).toBeDefined();
+    render(
+      <ModelSelector
+        value={{ model: grok.model, modelProvider: "openai" }}
+        onChange={vi.fn()}
+        serverModels={[grok]}
+      />,
+    );
+    fireEvent.click(screen.getAllByRole("button")[0]);
+    fireEvent.change(screen.getByPlaceholderText(/搜索 \d+ 个模型/), { target: { value: extra!.id } });
+    expect(screen.getAllByText(extra!.id).length).toBeGreaterThan(0);
   });
 });
 

@@ -1,4 +1,5 @@
 import type { TurnCheckpoint } from "@/lib/checkpoints";
+import type { MagpieGroupEntry, MagpieModelEntry } from "@/lib/magpie-models.generated";
 
 export interface GatewayStatusResponse {
   status: string;
@@ -271,6 +272,69 @@ export function updateGatewayEngine(payload: EngineConfigUpdatePayload) {
     method: "PUT",
     body: payload,
   });
+}
+
+export interface MagpieSyncConfig {
+  version: number;
+  enabled: boolean;
+  /** Empty = auto-detect from ~/.config/magpie/gateway.json. */
+  gatewayUrl: string;
+  /** 0 = manual only. */
+  intervalMinutes: number;
+  defaultModel: string;
+}
+
+export interface MagpieSyncCatalog {
+  models: MagpieModelEntry[];
+  groups: MagpieGroupEntry[];
+  syncedAt: number | null;
+  added: string[];
+  removed: string[];
+}
+
+export interface MagpieSyncLogEntry {
+  at: number;
+  kind: "migrate" | "config" | "sync" | "side_task";
+  actor?: string;
+  from?: string;
+  changes?: { field: string; from: unknown; to: unknown }[];
+  modelCount?: number;
+  initial?: boolean;
+  added?: string[];
+  removed?: string[];
+  /** side_task: default Tab completion / config intent models the catalog no longer lists. */
+  missing?: string[];
+  error?: string;
+}
+
+export interface MagpieSyncState {
+  config: MagpieSyncConfig;
+  defaults: MagpieSyncConfig;
+  /** Address actually used (configured or auto-detected); "" when none. */
+  gatewayUrl: string;
+  catalog: MagpieSyncCatalog | null;
+  status: {
+    syncing: boolean;
+    lastError: string | null;
+    lastSyncAt: number | null;
+    modelCount: number;
+    defaultModelMissing: boolean;
+  };
+  log: MagpieSyncLogEntry[];
+}
+
+export type MagpieSyncUpdatePayload = Partial<Omit<MagpieSyncConfig, "version">>;
+
+export function fetchMagpieSync(signal?: AbortSignal) {
+  return requestJson<MagpieSyncState>("/api/gateway/magpie-sync", { signal });
+}
+
+export function updateMagpieSync(payload: MagpieSyncUpdatePayload) {
+  return requestJson<MagpieSyncState>("/api/gateway/magpie-sync", { method: "PUT", body: payload });
+}
+
+export function runMagpieSync() {
+  return requestJson<MagpieSyncState>("/api/gateway/magpie-sync/run", { method: "POST" });
 }
 
 export function fetchGatewayTelemetry(signal?: AbortSignal) {

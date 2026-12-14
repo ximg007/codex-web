@@ -51,6 +51,9 @@ vi.mock("@/contexts/CodexContext", () => {
 vi.mock("@/lib/gateway-api", () => ({
   fetchGatewayEngine: (...args: unknown[]) => mockFetchGatewayEngine(...args),
   updateGatewayEngine: (...args: unknown[]) => mockUpdateGatewayEngine(...args),
+  fetchMagpieSync: () => new Promise(() => {}),
+  updateMagpieSync: () => new Promise(() => {}),
+  runMagpieSync: () => new Promise(() => {}),
 }));
 
 describe("ConfigPage P18 account usage, experimental features & engine switch", () => {

@@ -12,6 +12,7 @@ import {
   type ModelInfo,
 } from "@/lib/models";
 import { fastServiceTier, isFastTierId, LOGICAL_FAST_TIER } from "@/lib/service-tier";
+import { useModelCatalogVersion } from "@/lib/magpie-sync";
 import type { Model } from "@/lib/types";
 import type { ThreadModel } from "@/hooks/useThreadModel";
 
@@ -62,7 +63,7 @@ function serverModelInfo(entry: Model): ModelInfo {
     fastServiceTier(entry) ?? (hasServerTierFields ? null : (catalog?.fastTier ?? null));
   return {
     id,
-    label: entry.displayName || id,
+    label: entry.displayName || catalog?.label || id,
     provider: providerOfModelId(id),
     supportsReasoning: reasoningEfforts.length > 0 || Boolean(catalog?.supportsReasoning),
     reasoningEfforts,
@@ -96,12 +97,18 @@ export default function ModelSelector({
     [serverModels, value.model],
   );
 
-  // The live app-server catalog wins. The synced Magpie catalog covers the
-  // offline case.
-  const catalog = useMemo<ModelInfo[]>(
-    () => (hasServerCatalog ? serverModels.map(serverModelInfo) : getKnownModels()),
-    [hasServerCatalog, serverModels],
-  );
+  // Live app-server entries win for the models they list; models that only the
+  // synced Magpie catalog knows (just added upstream, app-server list not yet
+  // refreshed) are appended so a sync shows up in the picker right away.
+  const catalogVersion = useModelCatalogVersion();
+  const catalog = useMemo<ModelInfo[]>(() => {
+    void catalogVersion;
+    const synced = getKnownModels();
+    if (!hasServerCatalog) return synced;
+    const fromServer = serverModels.map(serverModelInfo);
+    const seen = new Set(fromServer.map((model) => model.id));
+    return [...fromServer, ...synced.filter((model) => !seen.has(model.id))];
+  }, [hasServerCatalog, serverModels, catalogVersion]);
 
   // Provider -> models tree, without models that have no reasoning levels.
   const pickable = useMemo(() => filterModels(catalog), [catalog]);

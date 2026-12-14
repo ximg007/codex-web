@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import LIVE_CATALOG from "./fixtures/magpie-catalog-2026-12-14.json";
 import { MAGPIE_MODELS } from "../src/lib/magpie-models.generated";
 import { DEFAULT_NEW_THREAD_MODEL as UI_DEFAULT_NEW_THREAD_MODEL } from "../src/lib/models";
 import { ConfigIntentService, DEFAULT_INTENT_MODELS } from "./config-intent-service.mjs";
@@ -8,11 +9,21 @@ import {
   resolveDefaultNewThreadModel,
 } from "./gateway.mjs";
 import { GatewayStore } from "./store.mjs";
-import { createModelAvailability, resolveModelCandidates } from "./magpie-model-fallback.mjs";
+import {
+  createModelAvailability,
+  isReasoningExhausted,
+  resolveLiveCandidates,
+  resolveModelCandidates,
+} from "./magpie-model-fallback.mjs";
+import { MagpieSyncService } from "./magpie-sync-service.mjs";
 import { DEFAULT_AI_COMPLETE_MODELS, PromptSuggestService } from "./prompt-suggest-service.mjs";
 
 const API_URL = "http://127.0.0.1:3425/v1/chat/completions";
 const catalog = new Map(MAGPIE_MODELS.map((entry) => [entry.id, entry]));
+// Live Magpie catalog right after the 2026-12-14 delisting. The bundled
+// snapshot still lists the delisted models, and the live list changed between
+// reads minutes apart, so side-task defaults are pinned to this recording.
+const liveCatalog = new Map(LIVE_CATALOG.models.map((entry) => [entry.id, entry]));
 
 function recordingFetch(respond) {
   const bodies = [];
@@ -35,11 +46,11 @@ describe("Magpie side-task models", () => {
   it.each([
     ["Tab completion", DEFAULT_AI_COMPLETE_MODELS],
     ["config intent", DEFAULT_INTENT_MODELS],
-  ])("%s defaults are served by Magpie with a supported effort", (_name, defaults) => {
+  ])("%s defaults are served by the live Magpie catalog with a supported effort", (_name, defaults) => {
     expect(defaults.length).toBeGreaterThan(1);
     for (const candidate of defaults) {
-      const entry = catalog.get(candidate.model);
-      expect(entry, `${candidate.model} is not in magpie-models.generated.ts; pick another default`).toBeDefined();
+      const entry = liveCatalog.get(candidate.model);
+      expect(entry, `${candidate.model} is not in the live catalog fixture; pick another default`).toBeDefined();
       if (candidate.reasoningEffort) expect(entry.efforts).toContain(candidate.reasoningEffort);
     }
   });
@@ -164,6 +175,153 @@ describe("Magpie side-task models", () => {
     const result = await service.parseIntent({ target: "policy", text: "禁止执行 rm -rf" });
     expect(result.source).toBe("llm");
     expect(bodies.map((body) => body.model)).toEqual([first.model, second.model]);
+  });
+});
+
+const exhausted = () => ({
+  ok: true,
+  status: 200,
+  json: async () => ({
+    choices: [{ finish_reason: "length", message: { content: null, reasoning_content: "我们需要回答用户" } }],
+    usage: { completion_tokens_details: { reasoning_tokens: 80 } },
+  }),
+});
+
+describe("Live catalog candidates", () => {
+  const defaults = [
+    { model: "a/gone-flash", reasoningEffort: null, timeoutMs: 1000 },
+    { model: "b/kept-flash-lite", reasoningEffort: "none", timeoutMs: 1000 },
+    { model: "c/kept-glm", reasoningEffort: "low", timeoutMs: 2000 },
+  ];
+
+  it("passes the defaults through without a catalog", () => {
+    expect(resolveLiveCandidates(defaults, null)).toBe(defaults);
+    expect(resolveLiveCandidates(defaults, [])).toBe(defaults);
+  });
+
+  it("drops delisted defaults and fits efforts to what the catalog accepts", () => {
+    const live = resolveLiveCandidates(defaults, [
+      { id: "b/kept-flash-lite", efforts: ["minimal", "low"] },
+      { id: "c/kept-glm", efforts: ["low", "high"] },
+      { id: "d/other-flash", efforts: [] },
+    ]);
+    expect(live).toEqual([
+      { model: "b/kept-flash-lite", reasoningEffort: "minimal", timeoutMs: 1000 },
+      { model: "c/kept-glm", reasoningEffort: "low", timeoutMs: 2000 },
+    ]);
+  });
+
+  it("auto-picks fast catalog models when every default is delisted", () => {
+    const live = resolveLiveCandidates(defaults, [
+      { id: "x/big-pro", efforts: ["high"] },
+      { id: "x/thing-flash-trial", efforts: [] },
+      { id: "x/thing-fast", efforts: [] },
+      { id: "x/thing-flash", efforts: ["low", "high"] },
+      { id: "x/thing-flash-lite", efforts: ["none", "low"] },
+    ]);
+    expect(live.map((c) => [c.model, c.reasoningEffort])).toEqual([
+      ["x/thing-flash-lite", "none"],
+      ["x/thing-flash", "low"],
+      ["x/thing-fast", null],
+    ]);
+  });
+
+  it("tops up a lone surviving default with auto-picked models", () => {
+    const live = resolveLiveCandidates(defaults, [
+      { id: "c/kept-glm", efforts: ["low"] },
+      { id: "x/thing-flash-lite", efforts: [] },
+    ]);
+    expect(live.map((c) => c.model)).toEqual(["c/kept-glm", "x/thing-flash-lite"]);
+  });
+
+  it("recognises an answer that is all reasoning", () => {
+    expect(isReasoningExhausted({ choices: [{ finish_reason: "length", message: { content: null, reasoning_content: "x" } }] })).toBe(true);
+    expect(isReasoningExhausted({ choices: [{ finish_reason: "length", message: { content: "补充" } }] })).toBe(false);
+    expect(isReasoningExhausted({ choices: [{ finish_reason: "stop", message: { content: null, reasoning_content: "x" } }] })).toBe(false);
+  });
+
+  it("Tab completion only calls models the live catalog lists", async () => {
+    const { bodies, fetchImpl } = recordingFetch(() => ok("补充单元测试"));
+    const catalogModels = [
+      { id: "x/thing-flash-lite", efforts: ["minimal"] },
+      { id: "x/thing-fast", efforts: [] },
+    ];
+    const service = new PromptSuggestService({
+      env: { CODEX_AUTOCOMPLETE_API_URL: API_URL },
+      fetchImpl,
+      getCatalogModels: () => catalogModels,
+    });
+    const result = await service.completePrompt({ prefix: "给这个模块" });
+    expect(result).toMatchObject({ suffix: "补充单元测试", model: "x/thing-flash-lite" });
+    expect(bodies[0]).toMatchObject({ model: "x/thing-flash-lite", reasoning_effort: "minimal" });
+  });
+
+  it("an env override skips catalog filtering", async () => {
+    const { bodies, fetchImpl } = recordingFetch(() => ok("补充单元测试"));
+    const service = new PromptSuggestService({
+      env: { CODEX_AUTOCOMPLETE_API_URL: API_URL, CODEX_AUTOCOMPLETE_MODEL: "y/custom" },
+      fetchImpl,
+      getCatalogModels: () => [{ id: "x/thing-flash-lite", efforts: [] }],
+    });
+    await service.completePrompt({ prefix: "给这个模块" });
+    expect(bodies.map((body) => body.model)).toEqual(["y/custom"]);
+  });
+
+  it.each([400, 405, 422])("Tab completion falls through HTTP %i", async (status) => {
+    const [first, second] = DEFAULT_AI_COMPLETE_MODELS;
+    const { bodies, fetchImpl } = recordingFetch((body) => (body.model === first.model ? fail(status) : ok("补充单元测试")));
+    const service = new PromptSuggestService({ env: { CODEX_AUTOCOMPLETE_API_URL: API_URL }, fetchImpl });
+    expect(await service.completePrompt({ prefix: "给这个模块" })).toMatchObject({ model: second.model });
+    expect(bodies.map((body) => body.model)).toEqual([first.model, second.model]);
+  });
+
+  it("Tab completion falls through an answer that is all reasoning and parks the model", async () => {
+    const [first, second] = DEFAULT_AI_COMPLETE_MODELS;
+    const { bodies, fetchImpl } = recordingFetch((body) => (body.model === first.model ? exhausted() : ok("补充单元测试")));
+    const service = new PromptSuggestService({ env: { CODEX_AUTOCOMPLETE_API_URL: API_URL }, fetchImpl });
+    expect(await service.completePrompt({ prefix: "给这个模块" })).toMatchObject({ suffix: "补充单元测试", model: second.model });
+    await service.completePrompt({ prefix: "帮我把这个函数" });
+    expect(bodies.map((body) => body.model)).toEqual([first.model, second.model, second.model]);
+  });
+
+  it("config intent falls through HTTP 405 and an all-reasoning answer", async () => {
+    const [first, second, third] = DEFAULT_INTENT_MODELS;
+    const reply = JSON.stringify({
+      summary: "禁止执行 rm -rf",
+      config: { name: "禁止 rm -rf", scope: "all", method: "*", commandRegex: "rm -rf", cwdPrefix: null, action: "deny", priority: 10 },
+    });
+    const { bodies, fetchImpl } = recordingFetch((body) =>
+      body.model === first.model ? fail(405) : body.model === second.model ? exhausted() : ok(reply),
+    );
+    const service = new ConfigIntentService({ env: { CODEX_INTENT_API_URL: API_URL }, fetchImpl });
+    const result = await service.parseIntent({ target: "policy", text: "禁止执行 rm -rf" });
+    expect(result.source).toBe("llm");
+    expect(bodies.map((body) => body.model)).toEqual([first.model, second.model, third.model]);
+  });
+});
+
+describe("Magpie sync side-task watch", () => {
+  it("logs delisted side-task defaults once per change", async () => {
+    let ids = ["a/one", "b/two"];
+    const fetchImpl = async () => ({ ok: true, status: 200, json: async () => ({ data: ids.map((id) => ({ id })) }) });
+    const sync = new MagpieSyncService({
+      env: {},
+      fetchImpl,
+      homeDir: "/nonexistent",
+      sideTaskModels: () => ["a/one", "c/three"],
+    });
+    sync.config = { ...sync.config, enabled: true, gatewayUrl: "http://127.0.0.1:9" };
+    const sideLogs = () => sync.getLog().filter((entry) => entry.kind === "side_task");
+
+    await sync.syncNow({ actor: "manual" });
+    await sync.syncNow({ actor: "manual" });
+    expect(sideLogs()).toHaveLength(1);
+    expect(sideLogs()[0]).toMatchObject({ missing: ["c/three"] });
+
+    ids = ["b/two"];
+    await sync.syncNow({ actor: "manual" });
+    expect(sideLogs()).toHaveLength(2);
+    expect(sideLogs()[0]).toMatchObject({ missing: ["a/one", "c/three"] });
   });
 });
 
