@@ -42,8 +42,9 @@ describe("theme", () => {
     delete document.documentElement.dataset.themeMode;
   });
 
-  it("exposes the 4 Chinese aesthetic themes and 4 classic themes with warm-charcoal as default", () => {
+  it("exposes the 5 Chinese aesthetic themes and 4 classic themes with ink-wash-paper as default", () => {
     expect(THEMES.map((item) => item.id)).toEqual([
+      "ink-wash-paper",
       "celadon-jade",
       "azurite-mist",
       "cinnabar-blossom",
@@ -54,12 +55,13 @@ describe("theme", () => {
       "warm-paper",
     ]);
     expect(THEME_GROUPS.map((group) => group.id)).toEqual(["chinese", "classic"]);
-    expect(THEMES.filter((item) => item.group === "chinese")).toHaveLength(4);
-    expect(DEFAULT_THEME).toBe("warm-charcoal");
-    expect(getStoredTheme()).toBe("warm-charcoal");
+    expect(THEMES.filter((item) => item.group === "chinese")).toHaveLength(5);
+    expect(DEFAULT_THEME).toBe("ink-wash-paper");
+    expect(getStoredTheme()).toBe("ink-wash-paper");
   });
 
   it("validates theme ids and falls back on invalid storage values", () => {
+    expect(isThemeId("ink-wash-paper")).toBe(true);
     expect(isThemeId("celadon-jade")).toBe(true);
     expect(isThemeId("azurite-mist")).toBe(true);
     expect(isThemeId("cinnabar-blossom")).toBe(true);
@@ -82,7 +84,8 @@ describe("theme", () => {
     expect(document.documentElement.dataset.themeMode).toBe("dark");
   });
 
-  it("cycles cleanly through all 8 themes", () => {
+  it("cycles cleanly through all 9 themes", () => {
+    expect(nextTheme("ink-wash-paper")).toBe("celadon-jade");
     expect(nextTheme("celadon-jade")).toBe("azurite-mist");
     expect(nextTheme("azurite-mist")).toBe("cinnabar-blossom");
     expect(nextTheme("cinnabar-blossom")).toBe("pine-ink-celadon");
@@ -90,6 +93,6 @@ describe("theme", () => {
     expect(nextTheme("warm-charcoal")).toBe("obsidian-teal");
     expect(nextTheme("obsidian-teal")).toBe("amber-espresso");
     expect(nextTheme("amber-espresso")).toBe("warm-paper");
-    expect(nextTheme("warm-paper")).toBe("celadon-jade");
+    expect(nextTheme("warm-paper")).toBe("ink-wash-paper");
   });
 });

@@ -1,4 +1,5 @@
 export type ThemeId =
+  | "ink-wash-paper"
   | "celadon-jade"
   | "azurite-mist"
   | "cinnabar-blossom"
@@ -27,9 +28,19 @@ export const THEME_GROUPS: readonly { id: ThemeGroup; label: string }[] = [
 ] as const;
 
 export const THEME_STORAGE_KEY = "codex-theme";
-export const DEFAULT_THEME: ThemeId = "warm-charcoal";
+export const DEFAULT_THEME: ThemeId = "ink-wash-paper";
 
 export const THEMES: readonly ThemeOption[] = [
+  {
+    id: "ink-wash-paper",
+    label: "水墨丹青",
+    group: "chinese",
+    elements: "宣纸 · 松烟 · 朱砂印",
+    mode: "light",
+    swatchBg: "#f6f4ef",
+    swatchAccent: "#b83b2a",
+    swatchSecondary: "#2c3539",
+  },
   {
     id: "celadon-jade",
     label: "青瓷玉白",

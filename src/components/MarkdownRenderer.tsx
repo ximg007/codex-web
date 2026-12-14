@@ -364,7 +364,7 @@ const markdownComponents = {
   },
   blockquote({ children }: React.ComponentPropsWithoutRef<"blockquote">) {
     return (
-      <blockquote className="my-2 border-l-2 border-accent/30 pl-3 text-text-secondary italic">
+      <blockquote className="my-2 border-l-2 border-accent/55 bg-bg-surface/45 py-1 pl-3 pr-2 rounded-r text-text-secondary">
         {children}
       </blockquote>
     );
@@ -387,13 +387,13 @@ const markdownComponents = {
     );
   },
   h1({ children }: React.ComponentPropsWithoutRef<"h1">) {
-    return <h1 className="mb-2 mt-3 text-base font-semibold text-text-primary">{children}</h1>;
+    return <h1 className="font-oriental-serif mb-2 mt-3 border-b border-border-subtle pb-1 text-base font-semibold text-text-primary">{children}</h1>;
   },
   h2({ children }: React.ComponentPropsWithoutRef<"h2">) {
-    return <h2 className="mb-2 mt-3 text-sm font-semibold text-text-primary">{children}</h2>;
+    return <h2 className="font-oriental-serif mb-2 mt-3 text-sm font-semibold text-text-primary">{children}</h2>;
   },
   h3({ children }: React.ComponentPropsWithoutRef<"h3">) {
-    return <h3 className="mb-1 mt-2 text-sm font-medium text-text-primary">{children}</h3>;
+    return <h3 className="font-oriental-serif mb-1 mt-2 text-sm font-semibold text-text-primary">{children}</h3>;
   },
   p({ children }: React.ComponentPropsWithoutRef<"p">) {
     return <p className="my-1 leading-relaxed">{children}</p>;

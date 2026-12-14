@@ -1,6 +1,32 @@
 @import "tailwindcss";
 
 @theme {
+  --color-bg-base: #f6f4ef;
+  --color-bg-surface: #ede9e0;
+  --color-bg-elevated: #fcfbf8;
+  --color-bg-overlay: #1f232655;
+  --color-border-default: #cfc7b8;
+  --color-border-subtle: #e2dcd0;
+  --color-text-primary: #1f2326;
+  --color-text-secondary: #4c5257;
+  --color-text-tertiary: #757a7e;
+  --color-accent: #b83b2a;
+  --color-accent-dim: #b83b2a14;
+  --color-accent-glow: #b83b2a33;
+  --color-warning: #a66a1e;
+  --color-danger: #b83b2a;
+  --color-success: #2c6e58;
+  --color-info: #345b7d;
+  --font-serif: "Songti SC", "Noto Serif SC", "Source Han Serif SC", "STSong", "SimSun", Georgia, serif;
+  --font-mono: "SF Mono", "Cascadia Code", "Fira Code", "JetBrains Mono", monospace;
+}
+
+:root {
+  color-scheme: light;
+}
+
+:root[data-theme="warm-charcoal"] {
+  color-scheme: dark;
   --color-bg-base: #141311;
   --color-bg-surface: #1b1916;
   --color-bg-elevated: #25221e;
@@ -17,11 +43,6 @@
   --color-danger: #e06c75;
   --color-success: #63b385;
   --color-info: #8ab4d8;
-  --font-mono: "SF Mono", "Cascadia Code", "Fira Code", "JetBrains Mono", monospace;
-}
-
-:root {
-  color-scheme: dark;
 }
 
 :root[data-theme="obsidian-teal"] {
@@ -85,6 +106,26 @@
 }
 
 /* ── Chinese Aesthetic High-Contrast Themes (国风雅韵) ─────────────── */
+
+:root[data-theme="ink-wash-paper"] {
+  color-scheme: light;
+  --color-bg-base: #f6f4ef;
+  --color-bg-surface: #ede9e0;
+  --color-bg-elevated: #fcfbf8;
+  --color-bg-overlay: #1f232655;
+  --color-border-default: #cfc7b8;
+  --color-border-subtle: #e2dcd0;
+  --color-text-primary: #1f2326;
+  --color-text-secondary: #4c5257;
+  --color-text-tertiary: #757a7e;
+  --color-accent: #b83b2a;
+  --color-accent-dim: #b83b2a14;
+  --color-accent-glow: #b83b2a33;
+  --color-warning: #a66a1e;
+  --color-danger: #b83b2a;
+  --color-success: #2c6e58;
+  --color-info: #345b7d;
+}
 
 :root[data-theme="celadon-jade"] {
   color-scheme: light;
@@ -176,6 +217,42 @@ body {
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+}
+
+/* 国风宣纸肌理与水墨山水远景渐变（极低对比度，不干扰代码阅读） */
+:root:is(
+  [data-theme="ink-wash-paper"],
+  [data-theme="celadon-jade"],
+  [data-theme="azurite-mist"],
+  [data-theme="cinnabar-blossom"]
+) body {
+  background-image:
+    radial-gradient(ellipse 80% 50% at 88% 8%, color-mix(in srgb, var(--color-accent) 4.5%, transparent), transparent 65%),
+    radial-gradient(ellipse 70% 55% at 12% 94%, color-mix(in srgb, var(--color-text-primary) 3.5%, transparent), transparent 70%);
+}
+
+.font-oriental-serif {
+  font-family: var(--font-serif);
+  letter-spacing: 0.03em;
+}
+
+.oriental-seal {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid color-mix(in srgb, var(--color-accent) 75%, transparent);
+  background-color: color-mix(in srgb, var(--color-accent) 10%, transparent);
+  color: var(--color-accent);
+  font-family: var(--font-serif);
+  font-weight: 700;
+  line-height: 1;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-accent) 20%, transparent);
+}
+
+.oriental-vertical-tag {
+  writing-mode: vertical-rl;
+  text-orientation: upright;
+  letter-spacing: 0.18em;
 }
 
 ::-webkit-scrollbar {
@@ -321,6 +398,7 @@ body {
 }
 
 :root:is(
+  [data-theme="ink-wash-paper"],
   [data-theme="warm-paper"],
   [data-theme="celadon-jade"],
   [data-theme="azurite-mist"],
@@ -330,6 +408,7 @@ body {
 }
 
 :root:is(
+  [data-theme="ink-wash-paper"],
   [data-theme="warm-paper"],
   [data-theme="celadon-jade"],
   [data-theme="azurite-mist"],
@@ -339,6 +418,7 @@ body {
 }
 
 :root:is(
+  [data-theme="ink-wash-paper"],
   [data-theme="warm-paper"],
   [data-theme="celadon-jade"],
   [data-theme="azurite-mist"],
