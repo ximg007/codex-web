@@ -19,8 +19,9 @@ import {
 // Override with CODEX_INTENT_MODEL (comma-separated) and
 // CODEX_INTENT_REASONING_EFFORT; an override skips catalog filtering.
 export const DEFAULT_INTENT_MODELS = Object.freeze([
-  Object.freeze({ model: "gcp-ai/gemini-3.5-flash-lite", reasoningEffort: null, timeoutMs: 6000 }),
+  // 3.1 first, same order as Tab completion: it answered faster and more steadily live (2026-12-14).
   Object.freeze({ model: "gcp-ai/gemini-3.1-flash-lite", reasoningEffort: null, timeoutMs: 6000 }),
+  Object.freeze({ model: "gcp-ai/gemini-3.5-flash-lite", reasoningEffort: null, timeoutMs: 6000 }),
   Object.freeze({ model: "codearts/deepseek-v4.1-flash-1017", reasoningEffort: "none", timeoutMs: 6000 }),
   Object.freeze({ model: "auto/glm-5.3-flash", reasoningEffort: "low", timeoutMs: 12000 }),
 ]);
