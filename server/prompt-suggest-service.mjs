@@ -203,7 +203,7 @@ export function isEligiblePromptCandidate(raw) {
   if (text.length < MIN_PROMPT_LENGTH || text.length > MAX_PROMPT_LENGTH) return false;
   if (text.startsWith("/") || text.startsWith("!")) return false;
   if (SYNTHETIC_RUN_RE.test(text)) return false;
-  if (/^[\[{]/.test(text) && /[\]}]$/.test(text)) return false;
+  if (/^[[{]/.test(text) && /[\]}]$/.test(text)) return false;
   if (containsSensitiveSecret(text)) return false;
   return true;
 }
@@ -282,7 +282,7 @@ export class PromptSuggestService {
     ) {
       return this.historyCache.entries;
     }
-    let rawContent = "";
+    let rawContent;
     try {
       if (stat.size > MAX_HISTORY_BYTES) {
         const buf = readFileSync(targetPath);
@@ -495,7 +495,7 @@ export class PromptSuggestService {
   /** Candidates narrowed to the live Magpie catalog; an env override is used as is. */
   candidateModels(endpoint) {
     if (hasExplicitModels(this.env?.CODEX_AUTOCOMPLETE_MODEL)) return endpoint.models;
-    let catalogModels = null;
+    let catalogModels;
     try {
       catalogModels = this.getCatalogModels?.() ?? null;
     } catch {

@@ -14,10 +14,11 @@
     "gateway": "node server.mjs",
     "test": "vitest run",
     "test:e2e:smoke": "node scripts/e2e-smoke.mjs",
-    "check": "npm run typecheck && npm test",
+    "check": "npm run typecheck && npm run lint && npm test",
     "verify:contract": "node server/verify-contract.mjs",
     "protocol:sync": "codex app-server generate-ts --out src/lib/protocol/generated",
-    "models:sync": "node scripts/sync-magpie-models.mjs"
+    "models:sync": "node scripts/sync-magpie-models.mjs",
+    "lint": "eslint ."
   },
   "dependencies": {
     "@tanstack/react-virtual": "^3.14.34",
@@ -34,6 +35,7 @@
     "ws": "^8.21.1"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
     "@tailwindcss/vite": "^4.0.0",
     "@testing-library/jest-dom": "^6.9.1",
     "@testing-library/react": "^16.3.2",
@@ -41,10 +43,15 @@
     "@types/react-dom": "^19.0.0",
     "@types/ws": "^8.18.1",
     "@vitejs/plugin-react": "^4.3.0",
+    "eslint": "^10.17.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "eslint-plugin-react-refresh": "^0.5.8",
+    "globals": "^17.15.0",
     "jsdom": "^29.1.1",
     "playwright-core": "^1.66.0",
     "tailwindcss": "^4.0.0",
     "typescript": "^5.7.0",
+    "typescript-eslint": "^8.76.0",
     "vite": "^6.0.0",
     "vitest": "^4.1.10"
   }

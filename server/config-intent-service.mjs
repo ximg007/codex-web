@@ -206,7 +206,6 @@ function sanitizeChannelConfig(raw, fallbackText) {
 }
 
 function parsePolicyByRules(text) {
-  const lower = text.toLowerCase();
   const cwdPrefix = extractPathFromText(text);
   const isDeny = /(禁止|拦截|阻止|拒绝|不许|不要|deny|block|forbid)/i.test(text);
   const isAllow = !isDeny && /(允许|放行|免审批|自动通过|allow|auto)/i.test(text);
@@ -340,7 +339,7 @@ export class ConfigIntentService {
   /** Candidates narrowed to the live Magpie catalog; an env override is used as is. */
   candidateModels(endpoint) {
     if (hasExplicitModels(this.env?.CODEX_INTENT_MODEL)) return endpoint.models;
-    let catalogModels = null;
+    let catalogModels;
     try {
       catalogModels = this.getCatalogModels?.() ?? null;
     } catch {

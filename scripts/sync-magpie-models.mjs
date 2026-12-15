@@ -95,7 +95,7 @@ async function loadModelList() {
 function modelIds(source) {
   const start = source.indexOf("export const MAGPIE_MODELS:");
   if (start < 0) return new Set();
-  return new Set([...source.slice(start).matchAll(/^  \{"id":"([^"]+)"/gm)].map((match) => match[1]));
+  return new Set([...source.slice(start).matchAll(/^ {2}\{"id":"([^"]+)"/gm)].map((match) => match[1]));
 }
 
 async function main() {

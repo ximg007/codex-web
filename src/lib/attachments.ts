@@ -34,6 +34,7 @@ export function formatFileSize(bytes: number): string {
 export function sanitizeFilename(name: string): string {
   const base = name.split(/[/\\]/).pop()?.trim() || "attachment";
   const cleaned = base
+    // eslint-disable-next-line no-control-regex
     .replace(/[\x00-\x1f\x7f]/g, "")
     .replace(/\.\.+/g, ".")
     .replace(/[^a-zA-Z0-9._\-\u4e00-\u9fff]+/g, "_")

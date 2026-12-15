@@ -96,7 +96,7 @@ export function resolveChromiumExecutable({
   ];
   for (const root of cacheRoots) {
     if (!existsSyncImpl(root)) continue;
-    let entries = [];
+    let entries;
     try {
       entries = readdirSyncImpl(root);
     } catch {

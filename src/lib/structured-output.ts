@@ -434,7 +434,7 @@ export function parseStructuredConclusion(markdown: string): StructuredConclusio
   if (rawSections.length < 2) return null;
 
   let conclusionTitle = "核心结论";
-  let conclusion = "";
+  let conclusion: string;
   let remaining = rawSections;
 
   const explicitIdx = rawSections.findIndex((sec) => CONCLUSION_HEADING_RE.test(sec.title));
@@ -492,6 +492,7 @@ function renderInlineMarkdownToHtml(raw: string): string {
   text = text.replace(/~~([^~]+)~~/g, "<del>$1</del>");
   text = text.replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
 
+  // eslint-disable-next-line no-control-regex
   return text.replace(/\u0000CODE(\d+)\u0000/g, (_, idx: string) => codeSpans[Number(idx)] ?? "");
 }
 

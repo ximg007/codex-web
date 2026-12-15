@@ -52,7 +52,7 @@ describe("GatewayStore (SQLite WAL Control Plane persistence)", () => {
   it("persists monotonic events and replays incrementally by afterSeq and threadId", () => {
     const { dbPath, store } = createTempStore();
     const e1 = store.appendEvent({ threadId: "t1", kind: "turn/started", payload: { turnId: "u1" } });
-    const e2 = store.appendEvent({ threadId: "t2", kind: "item/agentMessage/delta", payload: { delta: "x" } });
+    store.appendEvent({ threadId: "t2", kind: "item/agentMessage/delta", payload: { delta: "x" } });
     const e3 = store.appendEvent({ threadId: "t1", kind: "item/agentMessage/delta", payload: { delta: "hi" } });
     store.close();
 

@@ -213,7 +213,7 @@ export class MagpieSyncService {
    * they auto-pick fast models from the catalog.
    */
   checkSideTaskModels(liveIds, actor) {
-    let watched = [];
+    let watched;
     try {
       watched = typeof this.sideTaskModels === "function" ? (this.sideTaskModels() ?? []) : [];
     } catch {

@@ -406,7 +406,7 @@ export class EvolutionDistiller {
     const baselineFrictionScore =
       baselineTotalApprovals + baselineTotalRetries * 2 + baselineCompactions * 3;
 
-    let matchedEpisodes = 0;
+    let matchedEpisodes;
     let estimatedApprovalsSaved = 0;
     let estimatedRetriesAddressed = 0;
     let estimatedCompactionsAddressed = 0;
