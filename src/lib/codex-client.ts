@@ -451,6 +451,17 @@ export class CodexClient {
     });
   }
 
+  /** 列出当前加载在引擎内存中的会话 id（thread/loaded/list）。 */
+  async listLoadedThreads(
+    cursor?: string | null,
+    limit?: number | null,
+  ): Promise<{ data: string[]; nextCursor: string | null }> {
+    return this.request<{ data: string[]; nextCursor: string | null }>("thread/loaded/list", {
+      cursor: cursor ?? null,
+      limit: limit ?? null,
+    });
+  }
+
   async startTurn(
     threadId: string,
     text: string,

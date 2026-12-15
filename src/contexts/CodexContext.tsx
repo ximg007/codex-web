@@ -16,6 +16,11 @@ import {
   patchThreadInList,
   upsertThreadInList,
 } from "@/lib/recent-threads";
+import {
+  fetchLoadedThreadIds,
+  readStoredEmptyDrafts,
+  writeStoredEmptyDrafts,
+} from "@/lib/empty-draft-threads";
 import type {
   ConfigReadResponse,
   GetAccountRateLimitsResponse,
@@ -146,7 +151,11 @@ export function CodexProvider({ children }: { children: ReactNode }) {
   );
   const [threadsLoading, setThreadsLoading] = useState(false);
   const refreshDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const localThreadsRef = useRef<Map<string, Thread>>(new Map());
+  // 空白草稿不在 thread/list 里：从 sessionStorage 恢复，再由 refreshRecentThreads 按引擎内存校验。
+  const [initialLocalThreads] = useState<Map<string, Thread>>(
+    () => new Map(readStoredEmptyDrafts().map((entry) => [entry.id, entry])),
+  );
+  const localThreadsRef = useRef<Map<string, Thread>>(initialLocalThreads);
   const forkParentCacheRef = useRef<Map<string, string | null>>(new Map());
   const forkProbeInFlightRef = useRef<Set<string>>(new Set());
   const threadSectionsRef = useRef<ThreadSection[]>([]);
@@ -255,10 +264,13 @@ export function CodexProvider({ children }: { children: ReactNode }) {
   const refreshRecentThreads = useCallback(async () => {
     setThreadsLoading(true);
     try {
-      const resp = await client.listThreads(30, null, {
-        archived: false,
-        sortKey: "updated_at",
-      });
+      const [resp, loadedIds] = await Promise.all([
+        client.listThreads(30, null, {
+          archived: false,
+          sortKey: "updated_at",
+        }),
+        fetchLoadedThreadIds(client),
+      ]);
       const serverData = resp?.data ?? [];
       const serverIds = new Set(serverData.map((entry) => entry.id));
       for (const [tid, entry] of localThreadsRef.current.entries()) {
@@ -266,7 +278,9 @@ export function CodexProvider({ children }: { children: ReactNode }) {
           !serverIds.has(tid) &&
           tid !== activeThreadIdRef.current &&
           !entry.name?.trim() &&
-          !entry.preview?.trim()
+          !entry.preview?.trim() &&
+          // 仍加载在引擎内存里的空白草稿是可写的，保留；引擎重启等原因不在了才清掉
+          !loadedIds?.has(tid)
         ) {
           localThreadsRef.current.delete(tid);
         }
@@ -279,6 +293,7 @@ export function CodexProvider({ children }: { children: ReactNode }) {
         const cachedParent = forkParentCacheRef.current.get(entry.id);
         return cachedParent !== undefined ? { ...entry, forkedFromId: cachedParent } : entry;
       });
+      writeStoredEmptyDrafts(localThreadsRef.current.values());
       setRecentThreads(merged);
 
       // `thread/list` returns `forkedFromId: null` on persisted threads; hydrate once via lightweight `thread/read(includeTurns: false)`
@@ -379,6 +394,7 @@ export function CodexProvider({ children }: { children: ReactNode }) {
       const existingLocal = localThreadsRef.current.get(threadId);
       if (existingLocal) {
         localThreadsRef.current.set(threadId, { ...existingLocal, section: targetSection });
+        writeStoredEmptyDrafts(localThreadsRef.current.values());
       }
       setRecentThreads((prev) =>
         prev.map((t) => (t.id === threadId ? { ...t, section: targetSection } : t)),
@@ -401,6 +417,7 @@ export function CodexProvider({ children }: { children: ReactNode }) {
       forkedFromId: thread.forkedFromId ?? existing?.forkedFromId ?? null,
       updatedAt: Math.max(thread.updatedAt, existing?.updatedAt ?? 0),
     });
+    writeStoredEmptyDrafts(localThreadsRef.current.values());
     setRecentThreads((prev) => upsertThreadInList(prev, thread, 30));
   }, []);
 
@@ -429,6 +446,7 @@ export function CodexProvider({ children }: { children: ReactNode }) {
           preview: existingLocal.preview || patch.preview || "",
           updatedAt: Math.max(existingLocal.updatedAt, patch.updatedAt ?? existingLocal.updatedAt),
         });
+        writeStoredEmptyDrafts(localThreadsRef.current.values());
       }
       setRecentThreads((prev) => patchThreadInList(prev, threadId, patch));
     },
@@ -538,6 +556,7 @@ export function CodexProvider({ children }: { children: ReactNode }) {
         const targetId = typeof payload.threadId === "string" ? payload.threadId : null;
         if (targetId) {
           localThreadsRef.current.delete(targetId);
+          writeStoredEmptyDrafts(localThreadsRef.current.values());
           setRecentThreads((prev) => prev.filter((item) => item.id !== targetId));
           if (activeThreadIdRef.current === targetId) {
             setActiveThreadIdState(null);

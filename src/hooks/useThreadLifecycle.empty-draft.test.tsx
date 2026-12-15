@@ -1,7 +1,8 @@
 import { useRef, useState } from "react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, waitFor } from "@testing-library/react";
-import { isEmptyDraftThread, useThreadLifecycle } from "./useThreadLifecycle";
+import { useThreadLifecycle } from "./useThreadLifecycle";
+import { isEmptyDraftThread } from "@/lib/empty-draft-threads";
 import { createInitialThreadState } from "@/lib/thread-reducer";
 import type { CodexClient } from "@/lib/codex-client";
 import type { Thread } from "@/lib/types";
@@ -47,6 +48,7 @@ function createClient() {
     readThread: vi.fn(),
     getThreadGoal: vi.fn().mockResolvedValue({ goal: null }),
     listThreadTurns: vi.fn().mockResolvedValue({ data: [], nextCursor: null }),
+    listLoadedThreads: vi.fn().mockResolvedValue({ data: [], nextCursor: null }),
     unsubscribeThread: vi.fn().mockResolvedValue(undefined),
     onNotification: vi.fn(() => () => {}),
     onServerRequest: vi.fn(() => () => {}),
@@ -58,10 +60,12 @@ function Harness({
   client,
   resumeThreadId,
   onReplaceEmptyThread,
+  onUpsert,
 }: {
   client: CodexClient;
   resumeThreadId: string;
   onReplaceEmptyThread?: (staleThreadId: string, freshThread: Thread) => void;
+  onUpsert?: (thread: Thread) => void;
 }) {
   const [state, setState] = useState(() => createInitialThreadState());
   const [, setError] = useState<string | null>(null);
@@ -85,7 +89,7 @@ function Harness({
     setState,
     generationRef,
     activeThreadIdRef,
-    upsertRecentThread: () => {},
+    upsertRecentThread: onUpsert ?? (() => {}),
     onReplaceEmptyThread,
     onBeforeLoadReset: () => {},
     setError,
@@ -111,7 +115,34 @@ describe("empty draft thread recovery", () => {
     expect(isEmptyDraftThread(makeThread("c", { name: "重命名过" }))).toBe(false);
   });
 
-  it("replaces an unrecoverable empty draft with a fresh writable thread instead of read-only", async () => {
+  it("keeps a still-loaded empty draft on the same id and writable (no id churn)", async () => {
+    const { client, spies } = createClient();
+    spies.resumeThread.mockRejectedValue(new Error("no rollout found"));
+    spies.readThread.mockResolvedValue({ thread: makeThread("draft-a") });
+    spies.listLoadedThreads.mockResolvedValue({ data: ["other", "draft-a"], nextCursor: null });
+    sessionStorage.setItem("codex-web-draft:draft-a", "半截草稿");
+    const onReplace = vi.fn();
+    const onUpsert = vi.fn();
+
+    const { getByTestId } = render(
+      <Harness
+        client={client}
+        resumeThreadId="draft-a"
+        onReplaceEmptyThread={onReplace}
+        onUpsert={onUpsert}
+      />,
+    );
+
+    await waitFor(() => expect(getByTestId("thread-id").textContent).toBe("draft-a"));
+    expect(getByTestId("read-only").textContent).toBe("false");
+    expect(spies.startThread).not.toHaveBeenCalled();
+    expect(onReplace).not.toHaveBeenCalled();
+    // 刷新页面后侧边栏（来自 thread/list，不含未落盘草稿）也要能看到当前草稿
+    expect(onUpsert).toHaveBeenCalledWith(expect.objectContaining({ id: "draft-a" }));
+    expect(sessionStorage.getItem("codex-web-draft:draft-a")).toBe("半截草稿");
+  });
+
+  it("replaces an empty draft that is no longer loaded with a fresh writable thread", async () => {
     const { client, spies } = createClient();
     spies.resumeThread.mockRejectedValue(new Error("no rollout found"));
     spies.readThread.mockResolvedValue({ thread: makeThread("draft-a") });

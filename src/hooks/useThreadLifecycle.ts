@@ -12,6 +12,7 @@ import {
 import type { Thread } from "@/lib/types";
 import type { ThreadModel } from "@/hooks/useThreadModel";
 import { moveStoredDraft } from "@/lib/draft-storage";
+import { isEmptyDraftThread, isThreadLoaded } from "@/lib/empty-draft-threads";
 import {
   createAtomicNotificationBatcher,
   isCoalescableDeltaNotification,
@@ -45,17 +46,6 @@ async function hydrateThreadTurnsPage(
   } catch {
     return { thread, earlierTurnsCursor: null };
   }
-}
-
-/**
- * 空白草稿会话：从未发送过任何消息、也没被命名过。
- * 这类会话在引擎侧还没有落盘的 rollout，切走后再 resume 必然失败；
- * 但它没有任何历史需要保护，所以不应降级成只读快照。
- * preview / name 双重兜底，避免 listThreadTurns 偶发失败时把有历史的会话误判为空。
- */
-export function isEmptyDraftThread(thread: Thread): boolean {
-  const turns = Array.isArray(thread.turns) ? thread.turns : [];
-  return turns.length === 0 && !(thread.preview ?? "").trim() && !(thread.name ?? "").trim();
 }
 
 export function useThreadLifecycle({
@@ -198,10 +188,30 @@ export function useThreadLifecycle({
             const hydrated = await hydrateThreadTurnsPage(client, readResp.thread);
             if (cancelled) return;
             if (isEmptyDraftThread(hydrated.thread)) {
-              // 空白草稿（从未发送过消息）在引擎侧没有可恢复的 rollout，resume 必然失败。
-              // 它没有任何需要保护的历史，降级成只读快照毫无意义：直接换一个全新的可写会话。
-              // 有历史的会话（例如 30 分钟无操作被回收）仍走下面的只读快照逻辑。
               const staleThreadId = readResp.thread.id;
+              // 空白草稿（从未发送过消息）在引擎侧还没有落盘 rollout，resume 一律报 "no rollout found"。
+              // 但只要它仍加载在内存里，就是完整可写的：直接沿用原会话，避免每次切回都换编号、
+              // 在侧边栏堆出一串残留的「新对话」。
+              const stillLoaded = await isThreadLoaded(client, staleThreadId);
+              if (cancelled) return;
+              if (stillLoaded) {
+                loadedThreadIdRef.current = staleThreadId;
+                // 侧边栏数据来自 thread/list，不包含尚未落盘的草稿；刷新页面后需要补回当前草稿。
+                upsertRecentThreadRef.current(hydrated.thread);
+                setState((prev) =>
+                  hydrateThread(prev, nextGen, {
+                    thread: hydrated.thread,
+                    earlierTurnsCursor: hydrated.earlierTurnsCursor,
+                    model: hydrated.thread.model,
+                    modelProvider: hydrated.thread.modelProvider,
+                    cwd: hydrated.thread.cwd,
+                  }),
+                );
+                onSyncThreadUrlRef.current?.(staleThreadId);
+                return;
+              }
+              // 已不在内存中（例如服务重启后）且没有任何历史：降级成只读快照毫无意义，
+              // 换一个全新的可写会话。有历史的会话（例如 30 分钟无操作被回收）仍走下面的只读快照逻辑。
               const staleModel = readResp.thread.model
                 ? { model: readResp.thread.model, modelProvider: readResp.thread.modelProvider }
                 : newThreadModelRef.current;
