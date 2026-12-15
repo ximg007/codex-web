@@ -1072,7 +1072,6 @@ export const FileChangeItem = memo(function FileChangeItem({
 }) {
   const [expanded, setExpanded] = useState(false);
   const [openDiffs, setOpenDiffs] = useState<Record<number, boolean>>({});
-  if (!changes.length) return null;
   const isRunning = status === "inProgress";
   const durationMs =
     !isRunning && startedAtMs !== null && completedAtMs !== null
@@ -1093,6 +1092,8 @@ export const FileChangeItem = memo(function FileChangeItem({
     }
     return { added, removed };
   }, [changes]);
+  // early return 必须放在所有 Hook 之后，否则 changes 由空变非空时 Hook 数量不一致
+  if (!changes.length) return null;
 
   return (
     <div className="fade-in py-1.5">

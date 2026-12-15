@@ -137,6 +137,8 @@ describe("empty draft thread recovery", () => {
     expect(getByTestId("read-only").textContent).toBe("false");
     expect(spies.startThread).not.toHaveBeenCalled();
     expect(onReplace).not.toHaveBeenCalled();
+    // resume 报 "no rollout found"：磁盘上没有 rollout，不应再请求 thread/turns/list（引擎必然报 not materialized）
+    expect(spies.listThreadTurns).not.toHaveBeenCalled();
     // 刷新页面后侧边栏（来自 thread/list，不含未落盘草稿）也要能看到当前草稿
     expect(onUpsert).toHaveBeenCalledWith(expect.objectContaining({ id: "draft-a" }));
     expect(sessionStorage.getItem("codex-web-draft:draft-a")).toBe("半截草稿");

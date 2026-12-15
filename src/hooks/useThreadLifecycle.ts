@@ -48,6 +48,12 @@ async function hydrateThreadTurnsPage(
   }
 }
 
+/** resume 报 "no rollout found"：磁盘上还没有 rollout（空白草稿），thread/turns/list 必然失败，不必再请求。 */
+function isNoRolloutError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? "");
+  return /no rollout found/i.test(message);
+}
+
 export function useThreadLifecycle({
   client,
   initialized,
@@ -182,10 +188,12 @@ export function useThreadLifecycle({
               }),
             );
             onSyncThreadUrlRef.current?.(resumed.thread.id);
-          } catch {
+          } catch (resumeError) {
             const readResp = await client.readThread(resumeThreadId, false);
             if (cancelled) return;
-            const hydrated = await hydrateThreadTurnsPage(client, readResp.thread);
+            const hydrated = isNoRolloutError(resumeError)
+              ? { thread: readResp.thread, earlierTurnsCursor: null }
+              : await hydrateThreadTurnsPage(client, readResp.thread);
             if (cancelled) return;
             if (isEmptyDraftThread(hydrated.thread)) {
               const staleThreadId = readResp.thread.id;
@@ -405,9 +413,10 @@ export function useThreadLifecycle({
         );
         return hydrated.thread;
       })
-      .catch(async () => {
+      .catch(async (resumeError) => {
         const resp = await client.readThread(tid, false);
         if (!resp?.thread) return null;
+        if (isNoRolloutError(resumeError)) return resp.thread;
         const hydrated = await hydrateThreadTurnsPage(client, resp.thread);
         return hydrated.thread;
       })
