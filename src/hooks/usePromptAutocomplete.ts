@@ -143,7 +143,9 @@ export function usePromptAutocomplete({
       }));
     const localEntries = readLocalAcceptedPrompts();
     return [...threadEntries, ...localEntries, ...serverCorpus];
-    // localRevision triggers refresh after prompt accept/send
+    // localRevision is not read here, but it is the refresh signal for localStorage-backed
+    // accepted prompts (bumped after prompt accept/send), so it must stay in the deps.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [recentUserPrompts, cwd, serverCorpus, localRevision]);
 
   const candidates = useMemo<PromptSuggestionCandidate[]>(

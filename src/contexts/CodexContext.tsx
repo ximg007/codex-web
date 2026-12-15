@@ -1,3 +1,4 @@
+/* eslint-disable react-refresh/only-export-components -- Provider 与配套 hooks 按惯例放在同一模块；多个测试整体 mock 本模块，拆分收益小、风险大 */
 import {
   createContext,
   useCallback,

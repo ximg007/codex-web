@@ -68,7 +68,7 @@ function getIdleSnapshot(): number {
   return 0;
 }
 
-export function useLiveNowMs(active: boolean): number {
+function useLiveNowMs(active: boolean): number {
   const subscribedNow = useSyncExternalStore(
     active ? subscribeClock : subscribeNoop,
     active ? getClockSnapshot : getIdleSnapshot,
@@ -183,6 +183,8 @@ export const ActiveWorkStrip = memo(function ActiveWorkStrip({
 }: {
   state: ThreadViewState;
 }) {
+  // 只依赖实际读取的字段：state 每次流式更新都是新对象，依赖整个 state 会让 memo 失效
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   const activeTasks = useMemo(() => extractActiveTasks(state), [
     state.items,
     state.itemTurnIds,
@@ -199,6 +201,7 @@ export const ActiveWorkStrip = memo(function ActiveWorkStrip({
   ]);
   const turnStartedAtMs = useMemo(
     () => resolveActiveTurnStartedAtMs(state),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 同上，只依赖实际读取的字段
     [
       state.turnActive,
       state.activeTurnId,

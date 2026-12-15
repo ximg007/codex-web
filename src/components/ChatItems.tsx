@@ -68,6 +68,7 @@ import type {
   UserInput,
 } from "@/lib/types";
 import type { TurnCacheMetrics } from "@/lib/cache-telemetry";
+import { countDiffLines } from "@/lib/diff-stats";
 
 // ── Message bubble ───────────────────────────────────────────────────
 
@@ -990,16 +991,6 @@ export const CommandItem = memo(function CommandItem({
 });
 
 // ── Unified Diff viewer ───────────────────────────────────────────────
-
-export function countDiffLines(diff: string): { added: number; removed: number } {
-  let added = 0;
-  let removed = 0;
-  for (const line of diff.split("\n")) {
-    if (line.startsWith("+") && !line.startsWith("+++")) added++;
-    else if (line.startsWith("-") && !line.startsWith("---")) removed++;
-  }
-  return { added, removed };
-}
 
 export const UnifiedDiffView = memo(function UnifiedDiffView({ diff }: { diff: string }) {
   const lines = useMemo(() => diff.split("\n"), [diff]);

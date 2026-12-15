@@ -70,7 +70,7 @@ export interface SlashCommandDef {
   description: string;
 }
 
-export const SLASH_COMMANDS: SlashCommandDef[] = [
+const SLASH_COMMANDS: SlashCommandDef[] = [
   { id: "new", label: "/new", description: "开启全新会话" },
   { id: "review", label: "/review", description: "审查未提交的 Git 变更" },
   { id: "compact", label: "/compact", description: "压缩当前上下文窗口" },
@@ -106,7 +106,7 @@ interface TriggerMatch {
   end: number;
 }
 
-export function detectTrigger(value: string, cursor: number): TriggerMatch | null {
+function detectTrigger(value: string, cursor: number): TriggerMatch | null {
   const prefix = value.slice(0, cursor);
 
   const slashMatch = prefix.match(/^\/([a-zA-Z0-9_-]*)$/);
@@ -656,7 +656,7 @@ export function ChatComposer({
         }
       });
     },
-    [attachUploadedFiles, text],
+    [attachUploadedFiles, text, textareaRef],
   );
 
   const handleDragEnter = useCallback((e: DragEvent<HTMLDivElement>) => {

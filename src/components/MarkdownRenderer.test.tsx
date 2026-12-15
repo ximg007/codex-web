@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import "@testing-library/jest-dom/vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
-import { MarkdownRenderer, extractNodeText } from "./MarkdownRenderer";
+import { MarkdownRenderer } from "./MarkdownRenderer";
+import { extractNodeText } from "@/lib/react-node-text";
 import { StructuredConclusionView } from "./StructuredConclusionView";
 
 const writeTextMock = vi.fn().mockResolvedValue(undefined);

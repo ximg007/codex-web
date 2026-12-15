@@ -139,10 +139,13 @@ export function SidebarSessions({ collapsed }: { collapsed: boolean }) {
   }, [creatingSection]);
 
   const handleNewChat = () => navigate("/chat", { state: { newChat: Date.now() } });
-  const handleResume = (threadId: string) => {
-    markThreadRead?.(threadId);
-    navigate(`/chat?thread=${threadId}`);
-  };
+  const handleResume = useCallback(
+    (threadId: string) => {
+      markThreadRead?.(threadId);
+      navigate(`/chat?thread=${threadId}`);
+    },
+    [markThreadRead, navigate],
+  );
 
   const handleCreateSection = useCallback(async () => {
     const trimmed = newSectionName.trim();
@@ -380,7 +383,7 @@ export function SidebarSessions({ collapsed }: { collapsed: boolean }) {
 
       setContextMenu({ x: e.clientX, y: e.clientY, items });
     },
-    [handleArchiveThread, handleForkThread, moveThreadToSection, threadSections],
+    [handleArchiveThread, handleForkThread, handleResume, moveThreadToSection, threadSections],
   );
 
   // Active route check (non-chat pages highlight nothing in sessions list)

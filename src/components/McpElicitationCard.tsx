@@ -68,7 +68,7 @@ function extractMultiChoices(schema: Record<string, unknown>): EnumChoice[] | nu
   return null;
 }
 
-export function normalizeElicitationFields(requestedSchema: unknown): NormalizedField[] {
+function normalizeElicitationFields(requestedSchema: unknown): NormalizedField[] {
   if (!requestedSchema || typeof requestedSchema !== "object") return [];
   const record = requestedSchema as Record<string, unknown>;
   const properties = (record.properties ?? {}) as Record<string, Record<string, unknown>>;
@@ -183,7 +183,10 @@ export function McpElicitationCard({
   request: PendingServerRequest;
   onRespond: (req: PendingServerRequest, result: McpServerElicitationRequestResponse) => void;
 }) {
-  const params = (request.params ?? {}) as Partial<McpServerElicitationRequestParams>;
+  const params = useMemo(
+    () => (request.params ?? {}) as Partial<McpServerElicitationRequestParams>,
+    [request.params],
+  );
   const serverName = params.serverName || "MCP 服务";
   const message = params.message || "需要补充输入信息";
   const mode = params.mode;

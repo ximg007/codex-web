@@ -68,7 +68,7 @@ function standInModel(state: {
   return effective && effective !== state.config.defaultModel ? effective : null;
 }
 
-export function describeLogEntry(entry: MagpieSyncLogEntry): string {
+function describeLogEntry(entry: MagpieSyncLogEntry): string {
   const actor = ACTOR_LABELS[entry.actor ?? ""] ?? "";
   if (entry.kind === "migrate") {
     return entry.from === "env" ? "首次启用：已从环境变量迁移旧配置" : "已升级旧版配置格式";

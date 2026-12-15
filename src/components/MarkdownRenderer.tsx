@@ -5,7 +5,6 @@ import {
   useEffect,
   useMemo,
   useRef,
-  isValidElement,
   type ReactNode,
 } from "react";
 import ReactMarkdown from "react-markdown";
@@ -21,6 +20,7 @@ import {
   splitMarkdownBlocks,
 } from "@/lib/structured-output";
 import { copySanitizedText } from "@/lib/text-encoding";
+import { extractNodeText } from "@/lib/react-node-text";
 
 const REMARK_PLUGINS = [remarkGfm];
 
@@ -48,19 +48,6 @@ const REHYPE_PLUGINS = [
   [rehypeSanitize, SANITIZE_SCHEMA] as const,
   [rehypeHighlight, { detect: false, ignoreMissing: true }] as const,
 ];
-
-export function extractNodeText(node: ReactNode): string {
-  if (typeof node === "string" || typeof node === "number") {
-    return String(node);
-  }
-  if (Array.isArray(node)) {
-    return node.map((child) => extractNodeText(child)).join("");
-  }
-  if (isValidElement<{ children?: ReactNode }>(node)) {
-    return extractNodeText(node.props.children);
-  }
-  return "";
-}
 
 function formatCsvCell(value: string): string {
   const clean = value.replace(/\r?\n/g, " ").trim();

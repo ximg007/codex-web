@@ -44,16 +44,20 @@ export function useThreadModel(
 } {
   const [selected, setSelectedState] = useState<ThreadModel>(defaultModel);
 
+  // Depend on the primitive fields so a new-but-equal defaultModel object does not re-run the effect
+  const { model: defaultModelId, modelProvider: defaultModelProvider } = defaultModel;
+
   // Load stored preference when threadId changes
   useEffect(() => {
+    const fallback: ThreadModel = { model: defaultModelId, modelProvider: defaultModelProvider };
     if (!threadId) {
-      setSelectedState(defaultModel);
+      setSelectedState(fallback);
       return;
     }
     const map = readMap();
     const stored = map[threadId];
-    setSelectedState(stored ?? defaultModel);
-  }, [threadId, defaultModel.model, defaultModel.modelProvider]);
+    setSelectedState(stored ?? fallback);
+  }, [threadId, defaultModelId, defaultModelProvider]);
 
   const setSelected = useCallback((model: ThreadModel) => {
     if (isHiddenModel(model.model)) return;

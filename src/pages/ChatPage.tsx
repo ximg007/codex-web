@@ -69,7 +69,7 @@ import {
 } from "@/components/ChatItems";
 import { ThreadTimelineItem } from "@/components/ThreadTimelineItem";
 import { CodeReviewModal, type ReviewMode } from "@/components/CodeReviewModal";
-import { countDiffLines } from "@/components/ChatItems";
+import { countDiffLines } from "@/lib/diff-stats";
 import type { TurnFileChangeSummary } from "@/lib/structured-output";
 import type { ReviewTarget } from "@/lib/protocol/generated/v2/ReviewTarget";
 import { ActiveWorkStrip, LiveElapsed } from "@/components/ChatTiming";
@@ -343,7 +343,7 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
         serviceTier: enabled ? LOGICAL_FAST_TIER : null,
       }));
     },
-    [threadModel.model, state.threadId, selectedFastTier],
+    [threadModel.model, state.threadId],
   );
 
   useEffect(() => {
@@ -1741,7 +1741,6 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
       readOnlyMode,
       handleCancelEditMessage,
       handleSubmitEditMessage,
-      previewWorkspaceCheckpoint,
       handleJumpToTimelineItem,
       handleTogglePinItem,
       handleRevertBeforeTurn,
