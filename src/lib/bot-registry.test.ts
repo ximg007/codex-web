@@ -276,3 +276,26 @@ describe("helpers", () => {
     expect(findCredentialSuspects(["api", "_key"].join("") + " = abcdefghijklmnop")).toBe(true);
   });
 });
+
+describe("validateBotDir: paths must be absolute (M-8)", () => {
+  it("rejects a relative cwd", () => {
+    expect(errorsOf(validate(makeBot({ patch: (b) => (b.cwd = "relative/work") })))).toContain("invalid_cwd");
+  });
+  it("rejects a relative writable root", () => {
+    expect(errorsOf(validate(makeBot({ patch: (b) => (b.writableRoots = ["reports"]) })))).toContain("invalid_writableRoots");
+  });
+  it("accepts ~ paths", () => {
+    const errs = errorsOf(
+      validate(
+        makeBot({
+          patch: (b) => {
+            b.cwd = "~/work";
+            b.writableRoots = ["~/work/reports"];
+          },
+        }),
+      ),
+    );
+    expect(errs).not.toContain("invalid_cwd");
+    expect(errs).not.toContain("invalid_writableRoots");
+  });
+});

@@ -762,6 +762,10 @@ export class CodexGateway {
     if (!threadId || typeof threadId !== "string") {
       throw new Error("threadId is required");
     }
+    // Steering a blocked bot thread is refused outright; queued input waits for a good resume instead (M-6, M-1).
+    if (mode === "steer" && this.botRuntime.isThreadBlocked(threadId)) {
+      throw new Error("bot_thread_blocked: resume the thread to re-verify its sandbox");
+    }
     const capabilities = this.engine.getCapabilities();
     const activeRun = this.store.getActiveRunForThread(threadId);
 
@@ -1072,6 +1076,9 @@ export class CodexGateway {
       case "gateway/triggers/fire":
         return this.triggerEngine.fireTrigger(params?.triggerId, params?.event || {});
       case "gateway/triggers/delete": {
+        if (parseBotTriggerId(params?.triggerId)) {
+          throw new Error("bot_trigger_definition_readonly: remove the automation from bot.json and reload bot definitions");
+        }
         const deleted = this.store.deleteTrigger(params?.triggerId);
         this.triggerEngine.reconcileAll();
         return { deleted };
@@ -1916,6 +1923,11 @@ export class CodexGateway {
           return true;
         }
         if (req.method === "DELETE") {
+          // Deleting a bot trigger would silently reset the user's enabled switch on the next reload (M-9).
+          if (parseBotTriggerId(triggerId)) {
+            sendJson(409, { error: "bot_trigger_definition_readonly", hint: "remove the automation from bot.json and reload bot definitions" });
+            return true;
+          }
           const deleted = this.store.deleteTrigger(triggerId);
           this.triggerEngine.reconcileAll();
           sendJson(deleted ? 200 : 404, { deleted });

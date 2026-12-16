@@ -418,6 +418,24 @@ describe("bot thread guard on the client path", () => {
     expect(gateway.botRuntime.getThreadBot(threadId)).toBe("demo-bot");
   });
 
+  it("M-6 refuses steer and goal/set on a blocked bot thread", async () => {
+    const { gateway, engine, threadId } = await botThread();
+    const gw = gateway as unknown as { enqueueSubmission: (i: Record<string, unknown>) => Promise<unknown> };
+    engine.forceSandbox = { type: "dangerFullAccess" };
+    await expect(gateway.executeTrackedClientRequest("thread/resume", { threadId })).rejects.toThrow(/sandbox/);
+    await expect(gateway.executeTrackedClientRequest("turn/steer", { threadId, input: text("x"), expectedTurnId: "t" })).rejects.toThrow(/bot_thread_blocked/);
+    await expect(gateway.executeTrackedClientRequest("thread/goal/set", { threadId, objective: "x" })).rejects.toThrow(/bot_thread_blocked/);
+    await expect(gw.enqueueSubmission({ threadId, idempotencyKey: "s-1", payload: { input: text("x") }, mode: "steer" })).rejects.toThrow(/bot_thread_blocked/);
+    expect(reqs(engine, "turn/steer")).toHaveLength(0);
+    expect(reqs(engine, "thread/goal/set")).toHaveLength(0);
+  });
+
+  it("M-6 still forwards steer on a healthy bot thread", async () => {
+    const { gateway, engine, threadId } = await botThread();
+    await gateway.executeTrackedClientRequest("turn/steer", { threadId, input: text("x"), expectedTurnId: "t" });
+    expect(reqs(engine, "turn/steer")).toHaveLength(1);
+  });
+
   it("maps a forked bot thread to the same bot", async () => {
     const { gateway, threadId } = await botThread();
     const out = (await gateway.executeTrackedClientRequest("thread/fork", { threadId })) as { thread: { id: string } };
@@ -487,6 +505,31 @@ describe("bot thread guard on the client path", () => {
 describe("bot trigger path and thread hardening", () => {
   const reqs = (engine: MockBotEngine, m: string) => engine.requests.filter((r) => r.method === m);
   const triggerPath = `/api/gateway/triggers/${encodeURIComponent(TRIGGER_ID)}`;
+
+  it("M-9 refuses to delete a bot trigger over WS and MCP", async () => {
+    const { gateway, store } = await startBotHarness();
+    const gw = gateway as unknown as {
+      handleGatewayControlMethod: (m: string, p: unknown) => Promise<unknown>;
+      mcpServer: { handleRpcMessage: (m: unknown) => Promise<unknown> };
+    };
+    await expect(gw.handleGatewayControlMethod("gateway/triggers/delete", { triggerId: TRIGGER_ID })).rejects.toThrow(/bot_trigger_definition_readonly/);
+    const out = await gw.mcpServer.handleRpcMessage({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: "gateway_schedule_task", arguments: { action: "delete", triggerId: TRIGGER_ID } },
+    });
+    expect(JSON.stringify(out)).toMatch(/bot_trigger_definition_readonly/);
+    expect(store.getTrigger(TRIGGER_ID)).not.toBeNull();
+  });
+
+  it("M-9 refuses to delete a bot trigger over HTTP", async () => {
+    const { api, store } = await startBotHarness();
+    const res = await api("DELETE", triggerPath);
+    expect(res.status).toBe(409);
+    expect(res.body.error).toBe("bot_trigger_definition_readonly");
+    expect(store.getTrigger(TRIGGER_ID)).not.toBeNull();
+  });
 
   it("PATCH can only toggle a bot trigger; definition fields are refused", async () => {
     const { store, api } = await startBotHarness();

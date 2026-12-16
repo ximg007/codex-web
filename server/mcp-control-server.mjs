@@ -210,6 +210,9 @@ export class McpControlServer {
         }
         if (action === "delete") {
           if (!args.triggerId) throw new Error("delete requires triggerId");
+          if (String(args.triggerId).startsWith("bot:")) {
+            throw new Error("bot_trigger_definition_readonly: remove the automation from bot.json and reload bot definitions");
+          }
           const deleted = this.store.deleteTrigger(args.triggerId);
           this.triggerEngine.reconcileAll();
           return { deleted };

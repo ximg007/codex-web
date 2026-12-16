@@ -225,6 +225,11 @@ export function validateBotDir(dir, { localTimeZone = defaultLocalTimeZone(), ho
     else writableRoots = bot.writableRoots;
   }
   if (writableRoots.length > 0 && bot.sandbox === "read-only") errors.push("writable_roots_require_workspace_write");
+  // Relative paths would be resolved by the daemon against its own cwd (M-8).
+  if (nonEmptyString(bot.cwd) && !isAbsolute(expandHome(bot.cwd.trim(), homeDir))) errors.push("invalid_cwd");
+  if (writableRoots.some((p) => !isAbsolute(expandHome(p.trim(), homeDir))) && !errors.includes("invalid_writableRoots")) {
+    errors.push("invalid_writableRoots");
+  }
 
   // Network stays off unless the bot asks for it; only a workspace-write sandbox can carry the flag.
   let network = false;

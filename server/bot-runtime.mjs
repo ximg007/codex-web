@@ -30,7 +30,7 @@ const GUARDED_CLIENT_METHODS = new Set(["thread/resume", "thread/fork", "turn/st
 // Methods that execute on a thread but whose params cannot carry the bot sandbox: refused on bot threads.
 const REFUSED_CLIENT_METHODS = new Set(["review/start", "thread/shellCommand"]);
 // Methods that only require the thread not to be blocked.
-const BLOCK_CHECKED_CLIENT_METHODS = new Set(["thread/compact/start"]);
+const BLOCK_CHECKED_CLIENT_METHODS = new Set(["thread/compact/start", "turn/steer", "thread/goal/set"]);
 // Client config keys (including dotted paths) that could widen a bot thread's sandbox or approvals.
 const CLIENT_POLICY_CONFIG_KEY = /^(sandbox|approval_policy|approvals_reviewer|permissions|default_permissions)/;
 
