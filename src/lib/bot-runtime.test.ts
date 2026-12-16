@@ -658,3 +658,41 @@ describe("network access (bot.json network)", () => {
     expect(JSON.stringify(res)).toContain("\"network_access\":true");
   });
 });
+
+describe("quiet message contract (quietWhen)", () => {
+  const Q = { kind: "message", mustContain: ["研究辅助，不构成投资建议"], quietWhen: "NO_SIGNAL" };
+  function runWith(text: string) {
+    const created = store.createRun({ threadId: "t-1", triggerId: ID, status: "completed", startedAt: Date.now() - 1000 });
+    const runId = String((created as { runId: string }).runId);
+    store.appendEvent({
+      threadId: "t-1",
+      runId,
+      source: "upstream",
+      kind: "item/completed",
+      payload: { threadId: "t-1", item: { type: "agentMessage", id: "i1", text } },
+    });
+    return store.getRun(runId)!;
+  }
+
+  it("records a quiet pass as an event without notifying", async () => {
+    patchBot((b) => (b.automations[0].deliverable = Q));
+    const rec = await make().onRunCompleted(runWith("NO_SIGNAL"));
+    expect(rec).toMatchObject({ status: "pass", quiet: true });
+    expect(emit).toHaveBeenCalledWith("gateway/botVerified", expect.objectContaining({ payload: expect.objectContaining({ quiet: true }) }));
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it("notifies a signal with the reply excerpt as the body", async () => {
+    patchBot((b) => (b.automations[0].deliverable = Q));
+    await make().onRunCompleted(runWith("新奥股份 600803 跌破止损 17.9。研究辅助，不构成投资建议"));
+    expect(notify).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "通过 · 示例 bot · 示例日报", message: expect.stringContaining("新奥股份 600803 跌破止损") }),
+    );
+  });
+
+  it("notifies 未通过 when the reply is neither quiet nor a complete signal", async () => {
+    patchBot((b) => (b.automations[0].deliverable = Q));
+    await make().onRunCompleted(runWith("今天看了一下，没什么"));
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ title: "未通过 · 示例 bot · 示例日报" }));
+  });
+});

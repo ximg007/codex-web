@@ -55,13 +55,17 @@ export function checkDependencies(input: {
 
 export type BotDeliverable =
   | { kind: "file"; dir: string; glob?: string; mustContain?: string[] }
-  | { kind: "message"; mustContain?: string[] }
+  | { kind: "message"; mustContain?: string[]; quietWhen?: string }
   | { kind: "manual" };
 
 export interface DeliverableResult {
   status: "pass" | "fail" | "skipped";
   reasons: string[];
   file: string | null;
+  /** Present on message contracts with quietWhen: true when the reply was exactly the marker. */
+  quiet?: boolean;
+  /** First 500 characters of the reply for quietWhen contracts that were not quiet. */
+  excerpt?: string;
 }
 
 export function checkDeliverable(input: {

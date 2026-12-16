@@ -133,6 +133,12 @@ function missingTexts(text, mustContain) {
   return (Array.isArray(mustContain) ? mustContain : []).filter((s) => !text.includes(s)).map((s) => `missing_text:${s}`);
 }
 
+const EXCERPT_CHARS = 500;
+function excerptOf(text) {
+  const chars = [...text.trim()];
+  return chars.length > EXCERPT_CHARS ? chars.slice(0, EXCERPT_CHARS).join("") + "…" : chars.join("");
+}
+
 /**
  * Verifies what a bot run produced. `file` looks only at the top level of `dir`, picks the newest file
  * matching `glob` written since the run started, and requires every `mustContain` string in it.
@@ -143,6 +149,12 @@ export function checkDeliverable({ deliverable = null, startedAtMs, lastAgentMes
   if (deliverable.kind === "message") {
     const text = typeof lastAgentMessage === "string" ? lastAgentMessage : "";
     if (!text.trim()) return { status: "fail", reasons: ["no_message"], file: null };
+    if (typeof deliverable.quietWhen === "string" && deliverable.quietWhen.trim()) {
+      // Only an exact marker is quiet; a marker mixed with other text still alerts, so a half-signal is never lost.
+      if (text.trim() === deliverable.quietWhen.trim()) return { status: "pass", reasons: [], file: null, quiet: true };
+      const reasons = missingTexts(text, deliverable.mustContain);
+      return { status: reasons.length ? "fail" : "pass", reasons, file: null, quiet: false, excerpt: excerptOf(text) };
+    }
     const reasons = missingTexts(text, deliverable.mustContain);
     return { status: reasons.length ? "fail" : "pass", reasons, file: null };
   }

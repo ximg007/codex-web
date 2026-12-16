@@ -70,7 +70,7 @@ Bot 是从 Grokbot 迁过来的轻量自动化。每个 bot 由一份人设和�
 | `automations[].promptFile` | 不能越出 bot 目录 |
 | `automations[].enabled` | 只在首次建 trigger 时生效，默认 `false`；之后以 UI 开关为准 |
 | `guards` | 只允许 `tradingDay`（市场代码）和 `maxLatenessMs`（正整数） |
-| `deliverable` | `file {dir, glob?, mustContain?}`、`message {mustContain?}`、`manual {}` 三选一 |
+| `deliverable` | `file {dir, glob?, mustContain?}`、`message {mustContain?, quietWhen?}`、`manual {}` 三选一 |
 
 ## 4. 逐字迁移的校验
 
@@ -115,10 +115,11 @@ bot 的 run 收到 turn/completed 后核验，这时不再发通用的「Autonom
 
 - `file`：在 dir 下找符合 glob、且 mtime ≥ 运行开始时间 − 2 秒的最新文件，文件里必须包含 mustContain 的全部字符串。
 - `message`：本次运行的最后一条 agent 消息必须包含 mustContain 的全部字符串。
+- `message` + `quietWhen`：最后一条消息去掉首尾空白后**恰好等于** quietWhen 标记（如 `NO_SIGNAL`）时，判为安静通过，只记事件、不发通知；标记夹带其他文字不算安静，按 mustContain 核验，宁可多报不漏报。非安静时通知正文是回复的前 500 字，用于「只在触发时提醒」的自动化。
 - `manual` 或未填：结果为待复核。
 - run 状态不是 completed 时，直接判为未通过，原因为 `run_<status>`。
 
-核验结果记为 `gateway/botVerified` 事件，并发通知，标题为「通过 / 未通过 / 待复核 · bot 名 · 自动化名」。
+核验结果记为 `gateway/botVerified` 事件，并发通知（安静通过除外），标题为「通过 / 未通过 / 待复核 · bot 名 · 自动化名」。
 
 ## 6. 线程守护
 

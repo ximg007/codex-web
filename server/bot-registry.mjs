@@ -138,10 +138,12 @@ function normalizeGuards(g) {
 function normalizeDeliverable(d) {
   if (d === undefined || d === null) return { ok: true, value: null };
   if (!isPlainObject(d)) return { ok: false };
-  const allowed = { file: ["kind", "dir", "glob", "mustContain"], message: ["kind", "mustContain"], manual: ["kind"] };
+  const allowed = { file: ["kind", "dir", "glob", "mustContain"], message: ["kind", "mustContain", "quietWhen"], manual: ["kind"] };
   const keys = allowed[d.kind];
   if (!keys || Object.keys(d).some((k) => !keys.includes(k))) return { ok: false };
   if (d.mustContain !== undefined && !isStringArray(d.mustContain)) return { ok: false };
+  // quietWhen: an exact reply marker meaning "nothing to report" (verified, but no notification).
+  if (d.quietWhen !== undefined && (typeof d.quietWhen !== "string" || !d.quietWhen.trim())) return { ok: false };
   if (d.kind === "file") {
     if (!nonEmptyString(d.dir)) return { ok: false };
     if (d.glob !== undefined && !nonEmptyString(d.glob)) return { ok: false };

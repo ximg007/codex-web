@@ -152,11 +152,15 @@ function describeSkip(reason, detail) {
 }
 
 function describeVerification(result) {
-  if (result.status === "pass") return result.file ? `交付物：${result.file}` : "交付物检查通过";
+  if (result.status === "pass") {
+    if (result.excerpt) return result.excerpt;
+    return result.file ? `交付物：${result.file}` : "交付物检查通过";
+  }
   if (result.status === "skipped") {
     return result.reasons.includes("manual_review") ? "这个自动化的交付物需要人工复核" : "未定义交付物契约";
   }
-  return `原因：${result.reasons.join("、")}`;
+  const why = `原因：${result.reasons.join("、")}`;
+  return result.excerpt ? `${why}\n回复：${result.excerpt}` : why;
 }
 
 const plainObject = (v) => (v && typeof v === "object" && !Array.isArray(v) ? v : {});
@@ -613,6 +617,8 @@ export class BotRuntime {
       ...result,
     };
     this.emit("gateway/botVerified", { threadId: run.threadId, runId: run.runId, payload: record });
+    // A quiet pass is the bot saying "nothing to report": recorded, never pushed.
+    if (result.status === "pass" && result.quiet === true) return record;
     const { botName, automationName } = this.labels(parsed);
     const label = result.status === "pass" ? "通过" : result.status === "fail" ? "未通过" : "待复核";
     await this.safeNotify({
