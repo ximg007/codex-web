@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { stripSessionRules } from "@/lib/session-rules";
 import {
   X,
   FileDiff,
@@ -628,8 +629,8 @@ export function InspectorDrawer({
                         <dd className="truncate font-mono text-accent">{summary.gitInfo.branch}</dd>
                       </div>
                     )}
-                    {summary.preview && (
-                      <p className="pt-1 text-text-secondary line-clamp-3">{summary.preview}</p>
+                    {stripSessionRules(summary.preview) && (
+                      <p className="pt-1 text-text-secondary line-clamp-3">{stripSessionRules(summary.preview)}</p>
                     )}
                   </dl>
                 )}

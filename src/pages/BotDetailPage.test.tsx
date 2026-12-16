@@ -89,7 +89,7 @@ describe("BotDetailPage (T7)", () => {
     ctx.readThread.mockReset();
     ctx.readThread.mockImplementation((id: string) => {
       if (id === "t1") return Promise.resolve({ thread: makeThread({ id: "t1", name: "早盘复盘", preview: "p1", updatedAt: 100 }) });
-      if (id === "t2") return Promise.resolve({ thread: makeThread({ id: "t2", name: null, preview: "看看今天的票", updatedAt: 200 }) });
+      if (id === "t2") return Promise.resolve({ thread: makeThread({ id: "t2", name: null, preview: "【会话规则】以下是本会话的角色设定与工作规则，整个会话都要遵守。\n\n<persona>\n虚构人设\n</persona>\n看看今天的票", updatedAt: 200 }) });
       return Promise.reject(new Error("thread not found"));
     });
     fetchMock.mockReset();
@@ -151,6 +151,8 @@ describe("BotDetailPage (T7)", () => {
     const rows = within(list).getAllByRole("listitem");
     expect(rows).toHaveLength(3);
     expect(rows[0]).toHaveTextContent("看看今天的票");
+    expect(rows[0]).not.toHaveTextContent("会话规则");
+    expect(rows[0]).not.toHaveTextContent("虚构人设");
     expect(within(rows[0]).getByRole("link")).toHaveAttribute("href", "/chat?thread=t2");
     expect(rows[0].querySelector('[data-unread="true"]')).not.toBeNull();
     expect(rows[1]).toHaveTextContent("早盘复盘");
