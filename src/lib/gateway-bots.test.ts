@@ -411,4 +411,29 @@ describe("bot thread guard on the client path", () => {
     await gateway.executeTrackedClientRequest("turn/start", { threadId: "plain-1", input: text("hi") });
     expect(reqs(engine, "turn/start").at(-1)!.params).not.toHaveProperty("sandboxPolicy");
   });
+
+  it("guards queued submissions the same way as direct turns", async () => {
+    const { engine, api, threadId, reports } = await botThread();
+    const res = await api("POST", "/api/gateway/queue", { threadId, idempotencyKey: "q-1", payload: { input: text("排队问") } });
+    expect(res.status).toBe(201);
+    await waitFor(() => reqs(engine, "turn/start").length === 1);
+    const first = reqs(engine, "turn/start")[0];
+    expect(first.params.input[0].text).toContain("【会话规则】");
+    expect(first.params.input.slice(1)).toEqual(text("排队问"));
+    expect(first.params.sandboxPolicy).toMatchObject({ type: "workspaceWrite", writableRoots: [reports] });
+    expect(first.params.approvalPolicy).toBe("on-request");
+    expect(first.params.effort).toBe("max");
+  });
+
+  it("fails a queued submission on a blocked bot thread without starting a turn or a run", async () => {
+    const { gateway, engine, store, api, threadId } = await botThread();
+    engine.forceSandbox = { type: "dangerFullAccess" };
+    await expect(gateway.executeTrackedClientRequest("thread/resume", { threadId })).rejects.toThrow(/sandbox/);
+    const res = await api("POST", "/api/gateway/queue", { threadId, idempotencyKey: "q-2", payload: { input: text("hi") } });
+    expect(res.status).toBe(201);
+    await waitFor(() => eventsOf(store, "gateway/queueFailed").length === 1);
+    expect(JSON.stringify(eventsOf(store, "gateway/queueFailed")[0])).toMatch(/bot_thread_blocked/);
+    expect(reqs(engine, "turn/start")).toHaveLength(0);
+    expect(store.getActiveRunForThread(threadId)).toBeNull();
+  });
 });

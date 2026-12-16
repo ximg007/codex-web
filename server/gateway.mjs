@@ -914,8 +914,16 @@ export class CodexGateway {
       if (!next) return;
 
       const queuedPayload = next.payload || {};
+      let turnParams = { threadId, ...queuedPayload };
+      let botPrep = null;
       let prepared;
       try {
+        // Bot threads get the same guard as the client path (blocked check, sandboxPolicy, effort, first-turn
+        // rules). It runs before prepareTurn so a blocked thread never creates a run.
+        const knownModel =
+          (typeof queuedPayload.model === "string" && queuedPayload.model.trim()) || this.threadModels.get(threadId) || null;
+        botPrep = await this.botRuntime.prepareClientRequest("turn/start", turnParams, { model: knownModel });
+        if (botPrep) turnParams = botPrep.params;
         prepared = await this.prepareTurn({
           threadId,
           model: queuedPayload.model ?? null,
@@ -938,11 +946,11 @@ export class CodexGateway {
       }
       const run = prepared.run;
       try {
-        const turnParams = { threadId, ...queuedPayload };
         const mappedTurnParams = this.applyLogicalFastTier("turn/start", turnParams);
         if (turnParams.cwd) this.rememberThreadCwd(threadId, turnParams.cwd);
         if (turnParams.model) this.rememberThreadModel(threadId, turnParams.model);
         const result = await this.engine.request("turn/start", mappedTurnParams);
+        if (botPrep) await this.botRuntime.verifyClientResult("turn/start", botPrep, result);
         const turnId = extractTurnId(result);
         this.commitTurn({ run, checkpoint: prepared.checkpoint, turnId });
         this.store.markQueuedSubmission(next.id, "dispatched");
