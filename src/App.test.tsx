@@ -54,6 +54,9 @@ describe("App sidebar navigation", () => {
     expect(within(nav).queryByRole("link", { name: "会话" })).toBeNull();
     expect(within(nav).getByRole("link", { name: "对话" })).toBeTruthy();
     expect(within(nav).getByRole("link", { name: "配置" })).toBeTruthy();
+    // 自动化 is a disclosure button (toggles its sub-menu), not a link.
+    expect(within(nav).queryByRole("link", { name: "自动化" })).toBeNull();
+    expect(within(nav).getByRole("button", { name: "自动化" }).getAttribute("aria-expanded")).toBe("false");
 
     const seeAllBtn = screen.getByRole("button", { name: "查看全部会话" });
     expect(seeAllBtn.getAttribute("aria-current")).toBeNull();
