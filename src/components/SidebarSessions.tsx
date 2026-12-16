@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { stripSessionRules } from "@/lib/session-rules";
 import { useNavigate, useLocation } from "react-router-dom";
 import {
   Plus,
@@ -50,7 +51,12 @@ function timeAgoShort(unixSeconds: number | null): string {
   return d.toLocaleDateString("zh-CN", { month: "short", day: "numeric" });
 }
 
+/** Display preview: hides the bot first-turn session rules (persona) block. */
 function getThreadPreview(thread: Thread): string {
+  return stripSessionRules(rawGetThreadPreview(thread));
+}
+
+function rawGetThreadPreview(thread: Thread): string {
   if (thread.preview) return thread.preview;
   if (thread.turns?.length) {
     for (const turn of thread.turns) {

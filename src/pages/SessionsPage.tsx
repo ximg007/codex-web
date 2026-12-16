@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { stripSessionRules } from "@/lib/session-rules";
 import { useNavigate } from "react-router-dom";
 import { MessageSquare, Trash2, Loader2, Plus, AlertTriangle, Search, X, Archive, ArchiveRestore } from "lucide-react";
 import { useCodexActions, useCodexRuntime } from "@/contexts/CodexContext";
@@ -36,7 +37,12 @@ function dateGroupLabel(unixSeconds: number | null): string {
   return "更早";
 }
 
+/** Display preview: hides the bot first-turn session rules (persona) block. */
 function getPreview(thread: Thread): string {
+  return stripSessionRules(rawGetPreview(thread));
+}
+
+function rawGetPreview(thread: Thread): string {
   if (thread.preview) return thread.preview;
   if (thread.turns?.length) {
     for (const turn of thread.turns) {

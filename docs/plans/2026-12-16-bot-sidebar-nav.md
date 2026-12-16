@@ -150,3 +150,11 @@ docs/bots.md                          # 接口文档
 | `blocked` 字段、`listEventsLatest` 按 source 过滤、共享结果没有被修改 | 核实无问题 |
 | BotDetailPage 时间单位（thread `updatedAt` 是秒，映射和触发器是毫秒） | 排序和显示都已换算 |
 | 已知限制 | 详情页按创建时间取最新 50 个会话再排序；超过 50 个时，旧会话最近更新了也可能不显示 |
+
+## T12 生产实测后的修复（2026-12-16）
+
+- 现象：生产上 travel-expert 的 2 个会话没有名称，标题显示成「【会话规则】以下是本会话的角色设定…」，露出了人设开头。
+- 原因：首轮把会话规则作为单独文本放在用户输入前面，引擎拿第一条用户消息生成 preview。
+- 修复（`b00322c`）：新增 `src/lib/session-rules.ts`（`SESSION_RULES_HEADER`、`stripSessionRules`），用于 SidebarSessions、SessionsPage、BotDetailPage 和 InspectorDrawer 摘要；只改显示，不改存储。
+- 测试：先 RED 再 GREEN；`session-rules.test.ts` 直接拿服务端 `buildSessionRules` 的输出做断言，覆盖 4 种分隔符、只有规则、被截断、普通文本和 null。
+- 验证：`check` 106 个文件、795 个用例通过；`verify:contract` 通过；`build` 通过；5181 隔离冒烟 14/14。

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { stripSessionRules } from "@/lib/session-rules";
 import { Link, useNavigate } from "react-router-dom";
 import { ChevronRight, Eye, Play, Plus, RefreshCw } from "lucide-react";
 import { useCodexActions, useCodexThreads } from "@/contexts/CodexContext";
@@ -133,7 +134,7 @@ export default function BotDetailPage({ botId }: { botId: string }) {
             next[ids[i]] = t
               ? {
                   state: "ok",
-                  title: t.name?.trim() || t.preview?.trim() || "未命名会话",
+                  title: t.name?.trim() || stripSessionRules(t.preview).trim() || "未命名会话",
                   updatedAt: typeof t.updatedAt === "number" ? t.updatedAt : null,
                 }
               : { state: "gone" };

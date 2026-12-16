@@ -69,6 +69,15 @@ const SAMPLE_THREADS = [
     updatedAt: Math.floor(Date.now() / 1000) - 10,
     status: { type: "idle" },
   },
+  {
+    id: "thread-bot-rules",
+    name: null,
+    preview: "【会话规则】以下是本会话的角色设定与工作规则，整个会话都要遵守。\n\n<persona>\n虚构人设\n</persona>\n帮我规划杭州两日游",
+    forkedFromId: null,
+    section: null,
+    updatedAt: Math.floor(Date.now() / 1000) - 5,
+    status: { type: "idle" },
+  },
 ] as unknown as Thread[];
 
 vi.mock("@/contexts/CodexContext", () => {
@@ -317,5 +326,18 @@ describe("SidebarSessions bot tags (T8)", () => {
     await waitFor(() => expect(withinEl(beta).getByText("示例 bot")).toBeTruthy());
     const alpha = screen.getByText("Alpha Session").closest("button")!;
     expect(withinEl(alpha).queryByText("示例 bot")).toBeNull();
+  });
+});
+
+describe("SidebarSessions bot session titles", () => {
+  it("hides the first-turn session rules from untitled bot sessions", () => {
+    render(
+      <MemoryRouter initialEntries={["/chat"]}>
+        <SidebarSessions collapsed={false} />
+      </MemoryRouter>,
+    );
+    expect(screen.getByText("帮我规划杭州两日游")).toBeTruthy();
+    expect(screen.queryByText(/会话规则/)).toBeNull();
+    expect(screen.queryByText(/虚构人设/)).toBeNull();
   });
 });
