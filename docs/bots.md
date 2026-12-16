@@ -163,6 +163,26 @@ bot 的 run 收到 turn/completed 后核验，这时不再发通用的「Autonom
 
 `lastResult` 取网关自己写入的最新一条 `gateway/botVerified` 或 `gateway/botSkipped` 事件（各读最近 500 条）：`{status: pass|fail|review|skipped, reason, at, runId, threadId, quiet}`，`reason` 是第一条原因；没有记录时为 `null`。
 
+### 7.1 前端入口
+
+左侧菜单「自动化」是一个只负责展开/收起的按钮（不跳转），下面两个子项：
+
+```
+自动化 ▾
+├── 全部配置   /automation/triggers   （触发器与蓝图 / 渠道与远程审批 / 后台任务队列，三个分区都高亮本项）
+├── 机器人 N   /automation/bots       （总览页；右侧数字为 bot 数，另有独立的展开按钮）
+│   ├── ● bot 名  /automation/bots/:id
+│   └── …
+```
+
+- `/automation` 和未知分区会 replace 跳到 `/automation/triggers`。
+- 展开状态记在 localStorage：`codex-nav-automation`、`codex-nav-bots`；当前地址在 `/automation/*` 下时自动展开对应层级。
+- 状态点优先级：校验失败 > 上次未通过 > 有未读会话 > 有启用的定时运行。校验失败的 bot 也会列出。
+- 侧边栏收起时，点图标弹出同样的菜单（Escape 关闭，焦点回到图标）；移动端抽屉里同样可用。
+- 导航数据只来自 `/bots/index` 与 `/bots/threads`，全页共享一份请求；新会话、运行、重载后广播 `codex:bots-changed` 触发刷新。
+- bot 详情页：「新会话」创建后直接跳进对话；会话列表最多 50 条，按最近更新时间排序，标出已封锁、未读和已不可用；依赖状态（要查 MCP）单独加载，不阻塞会话和自动化区。
+- bot 会话在侧边栏会话列表和对话页标题旁显示 bot 名小标签，标题旁的标签可点回 bot 详情页。
+
 ## 8. 休市日历
 
 `server/data/cn-a-market-closures.json`：
