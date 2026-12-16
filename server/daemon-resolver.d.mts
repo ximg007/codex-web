@@ -11,6 +11,11 @@ export function probeManagedDaemon(codexBin?: string): Promise<{
   appServerVersion: string | null;
 } | null>;
 export function probeCliVersion(codexBin?: string): Promise<string | null>;
+export function describeFallbackReason(opts?: {
+  forcedMode?: string;
+  daemon?: { status?: string | null; socketPath?: string | null } | null;
+  socketExists?: boolean;
+}): string | null;
 export function resolveUpstreamTarget(opts?: {
   codexBin?: string;
   forcedMode?: string;

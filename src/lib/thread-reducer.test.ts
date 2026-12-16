@@ -905,3 +905,121 @@ describe("thread-reducer", () => {
     expect(state.notices[0].message).toContain("观测与守卫");
   });
 });
+
+describe("item/fileChange/patchUpdated streaming (apply_patch_streaming_events)", () => {
+  const changeA = {
+    path: "/workspace/a.ts",
+    kind: { type: "update" as const, move_path: null },
+    diff: "@@ -1 +1 @@\n-const a = 1;\n+const a = 2;",
+  };
+  const changeB = {
+    path: "/workspace/b.ts",
+    kind: { type: "add" as const },
+    diff: "+export const b = true;",
+  };
+
+  function startTurn() {
+    let state = hydrateThread(beginThreadLoad(createInitialThreadState()), 1, {
+      thread: makeThread(),
+    });
+    state = applyServerNotification(state, "turn/started", {
+      threadId: "thread-1",
+      turn: { id: "turn-p", items: [], status: "inProgress" },
+    });
+    return state;
+  }
+
+  function fileChangeItem(status: string, changes: unknown[] = []) {
+    return { type: "fileChange", id: "fc-1", changes, status };
+  }
+
+  it("buffers a snapshot that arrives before item/started and merges it on start", () => {
+    let state = startTurn();
+    state = applyServerNotification(state, "item/fileChange/patchUpdated", {
+      threadId: "thread-1",
+      turnId: "turn-p",
+      itemId: "fc-1",
+      changes: [changeA],
+    });
+    expect(state.items.find((i) => i.id === "fc-1")).toBeUndefined();
+    expect(state.pendingFileChanges["fc-1"]).toEqual([changeA]);
+
+    state = applyServerNotification(state, "item/started", {
+      threadId: "thread-1",
+      turnId: "turn-p",
+      item: fileChangeItem("inProgress"),
+    });
+    expect(state.items.find((i) => i.id === "fc-1")).toMatchObject({
+      type: "fileChange",
+      changes: [changeA],
+    });
+    expect(state.pendingFileChanges["fc-1"]).toBeUndefined();
+  });
+
+  it("updates changes progressively while the item is inProgress", () => {
+    let state = startTurn();
+    state = applyServerNotification(state, "item/started", {
+      threadId: "thread-1",
+      turnId: "turn-p",
+      item: fileChangeItem("inProgress"),
+    });
+    state = applyServerNotification(state, "item/fileChange/patchUpdated", {
+      threadId: "thread-1",
+      turnId: "turn-p",
+      itemId: "fc-1",
+      changes: [changeA],
+    });
+    state = applyServerNotification(state, "item/fileChange/patchUpdated", {
+      threadId: "thread-1",
+      turnId: "turn-p",
+      itemId: "fc-1",
+      changes: [changeA, changeB],
+    });
+    expect(state.items.find((i) => i.id === "fc-1")).toMatchObject({
+      changes: [changeA, changeB],
+    });
+  });
+
+  it("ignores a late snapshot after item/completed wrote the final changes", () => {
+    let state = startTurn();
+    state = applyServerNotification(state, "item/started", {
+      threadId: "thread-1",
+      turnId: "turn-p",
+      item: fileChangeItem("inProgress"),
+    });
+    state = applyServerNotification(state, "item/completed", {
+      threadId: "thread-1",
+      turnId: "turn-p",
+      item: fileChangeItem("completed", [changeA, changeB]),
+    });
+    state = applyServerNotification(state, "item/fileChange/patchUpdated", {
+      threadId: "thread-1",
+      turnId: "turn-p",
+      itemId: "fc-1",
+      changes: [changeA],
+    });
+    expect(state.items.find((i) => i.id === "fc-1")).toMatchObject({
+      status: "completed",
+      changes: [changeA, changeB],
+    });
+  });
+
+  it("drops a buffered snapshot when the item completes without item/started", () => {
+    let state = startTurn();
+    state = applyServerNotification(state, "item/fileChange/patchUpdated", {
+      threadId: "thread-1",
+      turnId: "turn-p",
+      itemId: "fc-1",
+      changes: [changeA],
+    });
+    state = applyServerNotification(state, "item/completed", {
+      threadId: "thread-1",
+      turnId: "turn-p",
+      item: fileChangeItem("completed", [changeA, changeB]),
+    });
+    expect(state.pendingFileChanges).toEqual({});
+    expect(state.items.find((i) => i.id === "fc-1")).toMatchObject({
+      changes: [changeA, changeB],
+    });
+  });
+});

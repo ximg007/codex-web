@@ -506,6 +506,8 @@ export class CodexGateway {
         appServerVersion: status.runtime?.appServerVersion ?? null,
         cliVersion: status.runtime?.cliVersion ?? null,
         versionSkew: status.runtime?.versionSkew ?? false,
+        fallbackReason: status.runtime?.fallbackReason ?? null,
+        switchPending: status.runtime?.switchPending ?? null,
         lastError: status.lastError,
       },
     });
@@ -1369,6 +1371,10 @@ export class CodexGateway {
         appServerVersion: summary.runtime?.appServerVersion ?? null,
         cliVersion: summary.runtime?.cliVersion ?? null,
         versionSkew: summary.runtime?.versionSkew ?? false,
+        versionCheckedAt: summary.runtime?.versionCheckedAt ?? null,
+        fallbackReason: summary.runtime?.fallbackReason ?? null,
+        switchPending: summary.runtime?.switchPending ?? null,
+        lastError: summary.lastError ?? null,
         latestSeq: summary.store.latestSeq,
       });
       return true;
@@ -1936,6 +1942,7 @@ const EPHEMERAL_NOISE_NOTIFICATIONS = new Set([
   "command/exec/outputDelta",
   "process/outputDelta",
   "item/fileChange/outputDelta",
+  "item/fileChange/patchUpdated",
   "thread/sample/textDelta",
   "thread/realtime/transcript/delta",
   "thread/realtime/item/transcript/delta",

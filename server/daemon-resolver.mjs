@@ -92,6 +92,16 @@ export async function probeCliVersion(codexBin = process.env.CODEX_BIN || "codex
   }
 }
 
+/** 说明为什么没有挂到托管守护进程；能挂上时返回 null。 */
+export function describeFallbackReason({ forcedMode = "auto", daemon = null, socketExists = false } = {}) {
+  if (forcedMode === "spawn") return "CODEX_GATEWAY_MODE=spawn";
+  if (!daemon) return "managed daemon not found (daemon version probe failed, no managed binary or socket)";
+  if (daemon.status !== "running") return `managed daemon status=${daemon.status || "unknown"}`;
+  if (!daemon.socketPath) return "managed daemon socketPath missing";
+  if (!socketExists) return `managed daemon socket not found: ${daemon.socketPath}`;
+  return null;
+}
+
 /**
  * Resolves how codex-gateway connects to its upstream Codex execution kernel:
  * 1. Preferred: attach directly to the running managed `codex app-server daemon`
@@ -125,9 +135,15 @@ export async function resolveUpstreamTarget({
       appServerVersion,
       versionSkew: Boolean(cliVersion && appServerVersion && cliVersion !== appServerVersion),
       socketPath: daemon.socketPath,
+      fallbackReason: null,
     };
   }
 
+  const fallbackReason = describeFallbackReason({
+    forcedMode,
+    daemon,
+    socketExists: Boolean(daemon?.socketPath && existsSync(daemon.socketPath)),
+  });
   const preferredBin = isExecutable(daemon?.managedCodexPath) ? daemon.managedCodexPath : codexBin;
   const appServerVersion =
     preferredBin === daemon?.managedCodexPath
@@ -143,5 +159,6 @@ export async function resolveUpstreamTarget({
     versionSkew: Boolean(cliVersion && appServerVersion && cliVersion !== appServerVersion),
     socketPath: null,
     fallbackPort,
+    fallbackReason,
   };
 }

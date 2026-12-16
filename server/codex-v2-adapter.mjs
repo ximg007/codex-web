@@ -16,6 +16,13 @@ const OPT_OUT_NOTIFICATIONS = [
   "rawResponseItem/completed",
   "rawResponse/completed",
 ];
+/** 超过这个时长还没收到 turn/completed 的回合视为丢失，不再阻止切回守护进程。 */
+const ACTIVE_TURN_STALE_MS = 6 * 60 * 60 * 1000;
+
+function readIntEnv(name, fallback) {
+  const parsed = Number.parseInt(process.env[name] || "", 10);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
+}
 
 function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -35,6 +42,10 @@ export class CodexV2Adapter {
     clientName = "codex-web-gateway",
     clientVersion = "0.2.0",
     probeSchema = true,
+    resolveTarget = resolveUpstreamTarget,
+    reconnectBaseMs = 1000,
+    daemonGraceMs = readIntEnv("CODEX_GATEWAY_DAEMON_GRACE_MS", 15_000),
+    upstreamProbeIntervalMs = readIntEnv("CODEX_GATEWAY_UPSTREAM_PROBE_MS", 30_000),
   } = {}) {
     this.codexBin = codexBin;
     this.forcedMode = forcedMode;
@@ -42,6 +53,10 @@ export class CodexV2Adapter {
     this.clientName = clientName;
     this.clientVersion = clientVersion;
     this.probeSchema = probeSchema;
+    this.resolveTarget = resolveTarget;
+    this.reconnectBaseMs = reconnectBaseMs;
+    this.daemonGraceMs = daemonGraceMs;
+    this.upstreamProbeIntervalMs = upstreamProbeIntervalMs;
 
     this.ws = null;
     this.childProcess = null;
@@ -58,6 +73,14 @@ export class CodexV2Adapter {
     this.nextId = 1;
     this.pending = new Map();
     this.schemaCache = new Map();
+    /** 从托管守护进程断开后，在这个时间点之前不回退到子进程。 */
+    this.daemonGraceUntil = null;
+    this.closeReason = null;
+    this.upstreamProbeTimer = null;
+    this.probeInFlight = false;
+    /** threadId -> turn/started 的时间，用来判断能否安全切换上游。 */
+    this.activeTurns = new Map();
+    this.pendingServerRequests = new Set();
 
     this.notificationHandlers = new Set();
     this.serverRequestHandlers = new Set();
@@ -122,6 +145,7 @@ export class CodexV2Adapter {
 
   async stop() {
     this.stopped = true;
+    this.stopUpstreamProbe();
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -247,11 +271,28 @@ export class CodexV2Adapter {
     this.emitStatus(this.reconnectAttempts > 0 ? "reconnecting" : "connecting");
 
     try {
-      const target = await resolveUpstreamTarget({
+      const target = await this.resolveTarget({
         codexBin: this.codexBin,
         forcedMode: this.forcedMode,
         fallbackPort: this.fallbackPort,
       });
+      if (this.stopped) return;
+
+      if (target.mode === "spawned-fallback" && this.isWithinDaemonGrace()) {
+        // 刚从托管守护进程断开，多半是守护进程在重启：先等它恢复，不急着拉起回退子进程。
+        this.emitStatus(
+          "reconnecting",
+          `Waiting for managed daemon: ${target.fallbackReason || "unavailable"}`,
+        );
+        this.scheduleReconnect();
+        return;
+      }
+      if (target.mode === "spawned-fallback") {
+        console.error(
+          `[codex-gateway] falling back to spawned app-server: ${target.fallbackReason || "unknown reason"}`,
+        );
+      }
+
       this.runtime = {
         mode: target.mode,
         endpoint: target.endpoint,
@@ -260,10 +301,16 @@ export class CodexV2Adapter {
         appServerVersion: target.appServerVersion,
         versionSkew: target.versionSkew,
         socketPath: target.socketPath,
+        fallbackReason: target.fallbackReason ?? null,
+        switchPending: null,
+        versionCheckedAt: Date.now(),
       };
 
       if (target.mode === "spawned-fallback") {
         await this.ensureSpawnedFallback(target);
+      } else if (this.childProcess) {
+        // 已回到托管守护进程，回退子进程不再需要。
+        this.cleanupSpawnedProcess();
       }
 
       const wsOptions =
@@ -291,7 +338,11 @@ export class CodexV2Adapter {
       });
 
       ws.on("message", (raw) => this.handleMessage(raw.toString()));
-      ws.on("close", () => this.handleDisconnect("Upstream WebSocket closed"));
+      ws.on("close", () => {
+        if (this.ws !== ws) return;
+        this.handleDisconnect(this.closeReason || "Upstream WebSocket closed");
+      });
+      this.resetActivityTracking();
       ws.on("error", (err) => {
         this.lastError = err.message;
       });
@@ -307,7 +358,10 @@ export class CodexV2Adapter {
       this.initResult = initResult && typeof initResult === "object" ? initResult : {};
       this.capabilities = this.probeCapabilities(target, this.initResult);
       this.reconnectAttempts = 0;
+      this.daemonGraceUntil = null;
+      this.closeReason = null;
       this.emitStatus("ready");
+      this.startUpstreamProbe();
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       this.emitStatus("error", message);
@@ -317,9 +371,15 @@ export class CodexV2Adapter {
   }
 
   handleDisconnect(reason) {
+    const wasManaged = this.runtime?.mode === "managed-daemon";
     this.ws = null;
+    this.stopUpstreamProbe();
+    this.resetActivityTracking();
     this.rejectAllPending(reason);
     if (this.stopped) return;
+    if (wasManaged && this.forcedMode !== "spawn" && this.daemonGraceUntil === null) {
+      this.daemonGraceUntil = Date.now() + this.daemonGraceMs;
+    }
     this.emitStatus("reconnecting", reason);
     this.scheduleReconnect();
   }
@@ -327,7 +387,10 @@ export class CodexV2Adapter {
   scheduleReconnect() {
     if (this.stopped || this.reconnectTimer) return;
     this.reconnectAttempts += 1;
-    const backoffMs = Math.min(1000 * Math.pow(1.6, Math.min(this.reconnectAttempts - 1, 6)), 15_000);
+    const backoffMs = Math.min(
+      this.reconnectBaseMs * Math.pow(1.6, Math.min(this.reconnectAttempts - 1, 6)),
+      15_000,
+    );
     this.reconnectTimer = setTimeout(async () => {
       this.reconnectTimer = null;
       try {
@@ -337,6 +400,141 @@ export class CodexV2Adapter {
       }
     }, backoffMs);
     this.reconnectTimer.unref?.();
+  }
+
+  isWithinDaemonGrace(now = Date.now()) {
+    return this.daemonGraceUntil !== null && now < this.daemonGraceUntil;
+  }
+
+  resetActivityTracking() {
+    this.activeTurns.clear();
+    this.pendingServerRequests.clear();
+  }
+
+  trackTurnActivity(method, params) {
+    if (!params || typeof params !== "object") return;
+    if (method === "serverRequest/resolved") {
+      const resolvedId = params.requestId ?? params.id;
+      if (resolvedId !== undefined && resolvedId !== null) {
+        this.pendingServerRequests.delete(String(resolvedId));
+      }
+      return;
+    }
+    if (method !== "turn/started" && method !== "turn/completed") return;
+    const threadId =
+      typeof params.threadId === "string"
+        ? params.threadId
+        : typeof params.thread?.id === "string"
+          ? params.thread.id
+          : null;
+    if (!threadId) return;
+    if (method === "turn/started") this.activeTurns.set(threadId, Date.now());
+    else this.activeTurns.delete(threadId);
+  }
+
+  /** 返回阻止切换上游的原因；空闲时返回 null。 */
+  describeBusy(now = Date.now()) {
+    for (const [threadId, startedAt] of this.activeTurns) {
+      if (now - startedAt > ACTIVE_TURN_STALE_MS) this.activeTurns.delete(threadId);
+    }
+    const parts = [];
+    if (this.activeTurns.size > 0) parts.push(`${this.activeTurns.size} active turn(s)`);
+    if (this.pendingServerRequests.size > 0) {
+      parts.push(`${this.pendingServerRequests.size} pending server request(s)`);
+    }
+    if (this.pending.size > 0) parts.push(`${this.pending.size} in-flight RPC(s)`);
+    return parts.length > 0 ? parts.join(", ") : null;
+  }
+
+  startUpstreamProbe() {
+    this.stopUpstreamProbe();
+    if (!this.upstreamProbeIntervalMs || this.stopped) return;
+    this.upstreamProbeTimer = setInterval(() => {
+      void this.probeUpstream();
+    }, this.upstreamProbeIntervalMs);
+    this.upstreamProbeTimer.unref?.();
+  }
+
+  stopUpstreamProbe() {
+    if (this.upstreamProbeTimer) {
+      clearInterval(this.upstreamProbeTimer);
+      this.upstreamProbeTimer = null;
+    }
+  }
+
+  /**
+   * 周期性复查上游：刷新实时版本（versionSkew 不再沿用启动时的旧值）；
+   * 回退模式下发现守护进程已恢复、且网关没有进行中的工作时，切回守护进程。
+   */
+  async probeUpstream() {
+    if (this.probeInFlight || this.stopped || this.state !== "ready" || !this.runtime) return;
+    this.probeInFlight = true;
+    const runtimeBefore = this.runtime;
+    try {
+      const target = await this.resolveTarget({
+        codexBin: this.codexBin,
+        forcedMode: this.forcedMode,
+        fallbackPort: this.fallbackPort,
+      });
+      if (this.stopped || this.state !== "ready" || this.runtime !== runtimeBefore) return;
+      const next = {
+        ...runtimeBefore,
+        cliVersion: target.cliVersion ?? runtimeBefore.cliVersion,
+        versionCheckedAt: Date.now(),
+        switchPending: null,
+      };
+      if (
+        runtimeBefore.mode === "managed-daemon" &&
+        target.mode === "managed-daemon" &&
+        target.appServerVersion
+      ) {
+        next.appServerVersion = target.appServerVersion;
+      }
+      next.versionSkew = Boolean(
+        next.cliVersion && next.appServerVersion && next.cliVersion !== next.appServerVersion,
+      );
+      let switchReason = null;
+      if (
+        runtimeBefore.mode === "spawned-fallback" &&
+        target.mode === "managed-daemon" &&
+        this.forcedMode !== "spawn"
+      ) {
+        const busy = this.describeBusy();
+        if (busy) {
+          next.switchPending = `Managed daemon ${target.appServerVersion || "unknown"} available; waiting for ${busy}`;
+        } else {
+          switchReason = `daemon ${target.appServerVersion || "unknown"} is back and gateway is idle`;
+        }
+      }
+      const changed =
+        next.cliVersion !== runtimeBefore.cliVersion ||
+        next.appServerVersion !== runtimeBefore.appServerVersion ||
+        next.versionSkew !== runtimeBefore.versionSkew ||
+        next.switchPending !== runtimeBefore.switchPending;
+      this.runtime = next;
+      if (switchReason) {
+        this.switchToManagedDaemon(switchReason);
+      } else if (changed) {
+        this.emitStatus(this.state);
+      }
+    } catch {
+      // 探测失败不影响当前连接，下一轮再试
+    } finally {
+      this.probeInFlight = false;
+    }
+  }
+
+  switchToManagedDaemon(reason) {
+    const ws = this.ws;
+    if (!ws || this.stopped) return;
+    console.error(`[codex-gateway] switching upstream back to managed daemon: ${reason}`);
+    this.closeReason = `Switching upstream to managed daemon (${reason})`;
+    this.daemonGraceUntil = Date.now() + this.daemonGraceMs;
+    try {
+      ws.close();
+    } catch {
+      this.handleDisconnect(this.closeReason);
+    }
   }
 
   handleMessage(rawText) {
@@ -366,6 +564,7 @@ export class CodexV2Adapter {
 
     // 2. Server-initiated request (e.g. approval / elicitation / dynamic tool call)
     if (msg.id !== undefined && typeof msg.method === "string") {
+      this.pendingServerRequests.add(String(msg.id));
       for (const handler of this.serverRequestHandlers) {
         try {
           handler(msg.id, msg.method, msg.params);
@@ -378,6 +577,7 @@ export class CodexV2Adapter {
 
     // 3. Server notification
     if (typeof msg.method === "string") {
+      this.trackTurnActivity(msg.method, msg.params);
       for (const handler of this.notificationHandlers) {
         try {
           handler(msg.method, msg.params);
@@ -437,6 +637,7 @@ export class CodexV2Adapter {
   }
 
   respondToServerRequest(requestId, result, error) {
+    this.pendingServerRequests.delete(String(requestId));
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
     const frame = error
       ? { jsonrpc: "2.0", id: requestId, error }

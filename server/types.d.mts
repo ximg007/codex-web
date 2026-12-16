@@ -8,6 +8,12 @@ export interface UpstreamRuntimeInfo {
   appServerVersion: string | null;
   versionSkew: boolean;
   socketPath: string | null;
+  /** 为什么没有挂到托管守护进程（仅回退模式）。 */
+  fallbackReason?: string | null;
+  /** 守护进程已恢复、但因有进行中的工作而暂缓切回时的说明。 */
+  switchPending?: string | null;
+  /** 最近一次实时探测版本的时间（ms）。 */
+  versionCheckedAt?: number | null;
 }
 
 export interface CapabilityDegradation {

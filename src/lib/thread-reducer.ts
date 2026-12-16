@@ -133,6 +133,8 @@ export interface ThreadViewState {
   streamingCommandOutput: Record<string, string>;
   streamingPlans: Record<string, string>;
   streamingMcpProgress: Record<string, string[]>;
+  /** `item/fileChange/patchUpdated` 先于 `item/started` 到达时暂存的补丁快照，开始时合并。 */
+  pendingFileChanges: Record<string, FileUpdateChange[]>;
   turnPlan: { explanation: string | null; plan: TurnPlanStep[] } | null;
   turnPlanStepTimings: Record<string, TurnPlanStepTiming>;
   turnDiff: string | null;
@@ -175,6 +177,7 @@ export function createInitialThreadState(generation = 0): ThreadViewState {
     streamingCommandOutput: {},
     streamingPlans: {},
     streamingMcpProgress: {},
+    pendingFileChanges: {},
     turnPlan: null,
     turnPlanStepTimings: {},
     turnDiff: null,
@@ -483,6 +486,9 @@ export function reconcileHydratedThread(
       : {},
     streamingMcpProgress: turnActive
       ? omitKeys(state.streamingMcpProgress, completedServerIds)
+      : {},
+    pendingFileChanges: turnActive
+      ? omitKeys(state.pendingFileChanges, completedServerIds)
       : {},
     notices: turnActive ? state.notices : clearRetryingNotices(state.notices),
   };
@@ -944,7 +950,12 @@ export function applyServerNotification(
             ? item.startedAtMs
             : (existing?.startedAtMs ?? nowMs);
       const turnId = typeof payload.turnId === "string" ? payload.turnId : state.activeTurnId;
-      const enrichedItem: ThreadItem = { ...item, startedAtMs };
+      const bufferedChanges =
+        item.type === "fileChange" ? state.pendingFileChanges[item.id] : undefined;
+      const enrichedItem: ThreadItem =
+        item.type === "fileChange" && bufferedChanges && item.changes.length === 0
+          ? { ...item, changes: bufferedChanges, startedAtMs }
+          : { ...item, startedAtMs };
       const nextState: ThreadViewState = {
         ...state,
         turnActive: true,
@@ -954,6 +965,9 @@ export function applyServerNotification(
           turnId && item.id
             ? { ...state.itemTurnIds, [item.id]: turnId }
             : state.itemTurnIds,
+        pendingFileChanges: bufferedChanges
+          ? omitKey(state.pendingFileChanges, item.id)
+          : state.pendingFileChanges,
         notices: clearRetryingNotices(state.notices),
       };
       if (item.type === "agentMessage") {
@@ -1010,6 +1024,7 @@ export function applyServerNotification(
         streamingCommandOutput: omitKey(state.streamingCommandOutput, item.id),
         streamingPlans: omitKey(state.streamingPlans, item.id),
         streamingMcpProgress: omitKey(state.streamingMcpProgress, item.id),
+        pendingFileChanges: omitKey(state.pendingFileChanges, item.id),
         notices: clearRetryingNotices(state.notices),
       };
     }
@@ -1126,9 +1141,16 @@ export function applyServerNotification(
       const changes = payload.changes as FileUpdateChange[] | undefined;
       if (!itemId || !Array.isArray(changes)) return state;
       const existingIndex = state.items.findIndex((entry) => entry.id === itemId);
-      if (existingIndex < 0) return state;
+      if (existingIndex < 0) {
+        return {
+          ...state,
+          pendingFileChanges: { ...state.pendingFileChanges, [itemId]: changes },
+        };
+      }
       const existingItem = state.items[existingIndex];
       if (existingItem.type !== "fileChange") return state;
+      // 迟到的快照不能覆盖 item/completed 写入的最终结果。
+      if (existingItem.status !== "inProgress") return state;
       const nextItems = [...state.items];
       nextItems[existingIndex] = { ...existingItem, changes };
       return { ...state, items: nextItems };
