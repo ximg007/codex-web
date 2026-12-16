@@ -302,7 +302,12 @@ export class BotRuntime {
     const target = this.resolve({ botId, automationKey });
     if (!target.ok) return { ok: false, reason: target.reason };
     const { bot, automation } = target;
-    const guard = await this.evaluate(bot, automation, { nowMs, scheduledFor: null });
+    // Same order as prepareFire: a drifted trigger row is reported before the guards.
+    const row = this.store.getTrigger(botTriggerId(botId, automationKey));
+    const drift = row ? botTriggerDrift(row, bot, automation) : [];
+    const guard = drift.length
+      ? { ok: false, reason: "definition_drift", detail: { fields: drift } }
+      : await this.evaluate(bot, automation, { nowMs, scheduledFor: null });
     const launch = await this.buildLaunch(bot);
     return {
       ok: true,

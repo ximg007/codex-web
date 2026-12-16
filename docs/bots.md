@@ -125,7 +125,7 @@ bot 的 run 收到 turn/completed 后核验，这时不再发通用的「Autonom
 
 **trigger 路径**
 
-- bot trigger 以 bot.json 为唯一来源。触发前把 trigger 记录与定义逐字段比较，不一致就跳过并记 `definition_drift`，点「重新加载定义」即可恢复。
+- bot trigger 以 bot.json 为唯一来源。触发前把 trigger 记录与定义逐字段比较，不一致就跳过并记 `definition_drift`，点「重新加载定义」即可恢复。预演同样会报告 `definition_drift`。
 - `PATCH /api/gateway/triggers/:id` 对 `bot:` trigger 只接受 `enabled`，改其他字段返回 409 `bot_trigger_definition_readonly`。
 - thread/start 或 resume 之后、首轮之前，先登记线程映射，再校验服务端回报的 sandbox。不符时不发 turn/start，线程被封锁，记 `gateway/botSandboxMismatch`，并以「跳过」通知告警。所以即使首轮 turn/start 失败，这个线程也已登记为 bot 线程，之后从网页打开仍受守护。
 - 首轮 turn/start 同样带上 `sandboxPolicy` 和 `approvalPolicy: on-request`，作为第二道防线。

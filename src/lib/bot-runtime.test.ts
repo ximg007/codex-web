@@ -605,3 +605,13 @@ describe("trigger path hardening", () => {
     expect(list.warnings).toEqual([expect.stringMatching(/cn-a.*2027/)]);
   });
 });
+
+describe("dryRun drift", () => {
+  it("reports the same definition_drift skip a real fire would hit", async () => {
+    const rt = make();
+    store.updateTrigger(ID, { promptTemplate: "改过的提示词" });
+    const res = await rt.dryRun("demo-bot", "daily", WED);
+    expect(res).toMatchObject({ ok: true, wouldSkip: true, skipReason: "definition_drift", skipDetail: { fields: ["promptTemplate"] } });
+    expect(engine.methods()).not.toContain("thread/start");
+  });
+});
