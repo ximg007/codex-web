@@ -113,3 +113,8 @@ export function syncBotTriggers({ store, bots = [], errors = [], nowMs = Date.no
   }
   return result;
 }
+
+/** Definition fields of a stored bot trigger that no longer match the loaded definition (empty when in sync). */
+export function botTriggerDrift(trigger, bot, automation) {
+  return Object.keys(diffFields(trigger ?? {}, desiredTriggerFields(bot, automation)));
+}

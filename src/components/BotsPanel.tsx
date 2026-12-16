@@ -187,6 +187,14 @@ export function BotsPanel({ onNotice, refreshKey = 0 }: { onNotice: (notice: Not
         </div>
       )}
 
+      {data?.warnings && data.warnings.length > 0 && (
+        <div className="space-y-1 rounded-lg border border-warning/40 bg-warning/10 text-warning p-3 text-xs">
+          {data.warnings.map((w) => (
+            <div key={w}>{w}</div>
+          ))}
+        </div>
+      )}
+
       {data?.rootExists && data.bots.length === 0 && <p className="text-xs text-text-tertiary">定义目录里还没有 bot。</p>}
 
       {data?.bots.map((bot) => {

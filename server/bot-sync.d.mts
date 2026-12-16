@@ -19,6 +19,7 @@ export interface BotTriggerStore {
 export function botTriggerId(botId: string, automationKey: string): string;
 export function parseBotTriggerId(triggerId: unknown): { botId: string; automationKey: string } | null;
 export function desiredTriggerFields(bot: LoadedBot, automation: LoadedAutomation): Record<string, unknown>;
+export function botTriggerDrift(trigger: Record<string, unknown> | null | undefined, bot: LoadedBot, automation: LoadedAutomation): string[];
 export function syncBotTriggers(input: {
   store: BotTriggerStore;
   bots?: LoadedBot[];

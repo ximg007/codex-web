@@ -205,3 +205,78 @@ describe("prepareFire injection", () => {
     expect(admits[0].turnParams).toEqual(BASE_TURN);
   });
 });
+
+describe("prepareFire onThread check", () => {
+  it("checks the started thread before the first turn and skips on a failed check", async () => {
+    const seen: unknown[] = [];
+    const te = make(() => ({
+      onThread: async (ctx) => {
+        seen.push(ctx);
+        return { ok: false, reason: "sandbox_mismatch", detail: { reported: "dangerFullAccess" } };
+      },
+    }));
+    const out = await te.fireTrigger(ID);
+    expect(seen).toEqual([{ threadId: "t-new", method: "thread/start", result: { thread: { id: "t-new" } } }]);
+    expect(admits).toEqual([]);
+    expect(out).toEqual({
+      skipped: true,
+      reason: "sandbox_mismatch",
+      triggerId: ID,
+      threadId: "t-new",
+      detail: { reported: "dangerFullAccess", threadId: "t-new" },
+    });
+    expect(events).toEqual([
+      {
+        threadId: "t-new",
+        runId: null,
+        kind: "gateway/triggerSkipped",
+        payload: { triggerId: ID, triggerName: "示例", reason: "sandbox_mismatch", detail: { reported: "dangerFullAccess", threadId: "t-new" } },
+      },
+    ]);
+    expect((await te.fireTrigger(ID)).reason).toBe("sandbox_mismatch");
+  });
+
+  it("fails closed when the thread check throws", async () => {
+    const out = await make(() => ({
+      onThread: async () => {
+        throw new Error("boom");
+      },
+    })).fireTrigger(ID);
+    expect(out).toMatchObject({ skipped: true, reason: "thread_check_failed", threadId: "t-new" });
+    expect(admits).toEqual([]);
+  });
+
+  it("checks a resumed thread too", async () => {
+    const seen: Array<Record<string, unknown>> = [];
+    await make(() => ({
+      onThread: async (ctx) => {
+        seen.push(ctx);
+        return { ok: true };
+      },
+    })).fireTrigger(REUSE);
+    expect(seen).toMatchObject([{ threadId: "t-old", method: "thread/resume" }]);
+    expect(admits).toHaveLength(1);
+  });
+
+  it("runs the check before admitting the turn, so a failing turn still leaves the thread checked", async () => {
+    const order: string[] = [];
+    const te = new TriggerEngine({
+      engine: fake as unknown as AgentEnginePort,
+      store,
+      budgetGuard: {} as unknown as BudgetGuard,
+      tickIntervalMs: 3_600_000,
+      admitTurn: async () => {
+        order.push("admit");
+        throw new Error("quota");
+      },
+      prepareFire: () => ({
+        onThread: async ({ threadId }) => {
+          order.push(`check:${threadId}`);
+          return { ok: true };
+        },
+      }),
+    });
+    await expect(te.fireTrigger(ID)).rejects.toThrow(/quota/);
+    expect(order).toEqual(["check:t-new", "admit"]);
+  });
+});

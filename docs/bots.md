@@ -121,12 +121,27 @@ bot 的 run 收到 turn/completed 后核验，这时不再发通用的「Autonom
 
 ## 6. 线程守护
 
-网关记录 threadId → botId 的映射，存在 gateway_settings 的 `bots.thread.<threadId>` 里。凡是 bot 线程，无论请求来自浏览器还是 TriggerEngine，都会被拦截处理：
+网关记录 threadId → botId 的映射，存在 gateway_settings 的 `bots.thread.<threadId>` 里。bot 线程有三条入口：浏览器（/ws 与 /gw）、排队消息（drainQueueForThread）、TriggerEngine。三条都受守护：
+
+**trigger 路径**
+
+- bot trigger 以 bot.json 为唯一来源。触发前把 trigger 记录与定义逐字段比较，不一致就跳过并记 `definition_drift`，点「重新加载定义」即可恢复。
+- `PATCH /api/gateway/triggers/:id` 对 `bot:` trigger 只接受 `enabled`，改其他字段返回 409 `bot_trigger_definition_readonly`。
+- thread/start 或 resume 之后、首轮之前，先登记线程映射，再校验服务端回报的 sandbox。不符时不发 turn/start，线程被封锁，记 `gateway/botSandboxMismatch`，并以「跳过」通知告警。所以即使首轮 turn/start 失败，这个线程也已登记为 bot 线程，之后从网页打开仍受守护。
+- 首轮 turn/start 同样带上 `sandboxPolicy` 和 `approvalPolicy: on-request`，作为第二道防线。
+- 「开新会话」（`POST /api/gateway/bots/:id/threads`）同样校验回报的 sandbox，不符返回 502 `bot_sandbox_mismatch`，线程保持登记并被封锁。
+
+**浏览器与排队路径**
 
 - `thread/resume` 和 `thread/fork`：用 bot 定义覆盖客户端传来的 `sandbox`、`approvalPolicy`、writable_roots 和 `developerInstructions`。客户端 config 里的 `sandbox_mode` 和 `sandbox_workspace_write` 会被剔除，其他 config 保留。fork 出来的线程映射到同一个 bot。
 - `turn/start`：强制设置 `sandboxPolicy` 和 `approvalPolicy: on-request`。客户端没传 effort 时，按该线程实际所用模型补上最高档。线程第一轮加「会话规则」前缀，请求成功后才把首轮标记为已发送。
 - fail-closed：resume 或 fork 返回的 sandbox 与定义不一致时（类型不同，或 writableRoots 集合不完全相等），本次请求被拒绝，同时记 `gateway/botSandboxMismatch` 事件并发告警。该线程之后的 turn/start 一律拒绝，直到下一次 resume 校验通过。
+- 比较内容包括：sandbox 类型、writableRoots 集合，以及回报开启了网络访问（`network_access_mismatch`）。
+- 客户端 config 中凡以 `sandbox`、`approval_policy`、`approvals_reviewer`、`permissions`、`default_permissions` 开头的键（含点号路径）都会被剔除。
+- 排队消息与直接对话走同一套守护：被封锁的线程不会开始新一轮，也不会留下运行记录。
+- `review/start` 和 `thread/shellCommand` 的参数无法携带 bot 沙箱，在 bot 线程上一律拒绝（`bot_thread_method_blocked`）。`thread/compact/start` 只在线程未被封锁时放行。
 - bot 定义被删除后，已关联的线程退回 read-only。
+- 自动化从定义里删掉后又加回来时，trigger 保持禁用，需要在 Bots 页手动启用。
 
 这样做的依据是实测：冷启动后只带 threadId 的 resume 会退回全局默认的 danger-full-access；resume 带上 sandbox 和 config 时，服务端回报的 writableRoots 与请求完全一致。
 
@@ -156,6 +171,8 @@ bot 的 run 收到 turn/completed 后核验，这时不再发通用的「Autonom
 ```
 
 休市日期只能照交易所正式发布的休市安排录入，并写明来源。尚未发布的年份不录；守卫遇到缺失年份按 `calendar_missing` 跳过，不会猜测是否开市。
+
+`GET /api/gateway/bots` 的 `warnings` 会在两种情况下提示，Bots 页顶部同步显示：缺少当年数据；或已进入 12 月但还没有次年数据。
 
 ## 9. 已知假设
 

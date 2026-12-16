@@ -6,7 +6,7 @@ import { TriggerEngine, verifyWebhookSignature } from "./trigger-engine.mjs";
 import { McpControlServer } from "./mcp-control-server.mjs";
 import { EpisodeExtractor, EvolutionDistiller } from "./evolution-engine.mjs";
 import { ChannelHub } from "./channel-hub.mjs";
-import { BotRuntime, defaultBotSkillsRoot } from "./bot-runtime.mjs";
+import { BotRuntime, defaultBotSkillsRoot, isBotGuardedMethod } from "./bot-runtime.mjs";
 import { resolveBotsDir } from "./bot-registry.mjs";
 import { botTriggerId, parseBotTriggerId } from "./bot-sync.mjs";
 import { MAX_STT_AUDIO_BYTES, SttService } from "./stt-service.mjs";
@@ -950,7 +950,9 @@ export class CodexGateway {
         if (turnParams.cwd) this.rememberThreadCwd(threadId, turnParams.cwd);
         if (turnParams.model) this.rememberThreadModel(threadId, turnParams.model);
         const result = await this.engine.request("turn/start", mappedTurnParams);
-        if (botPrep) await this.botRuntime.verifyClientResult("turn/start", botPrep, result);
+        // turn/start verification only marks the first turn delivered; a bookkeeping error must not fail a turn
+        // that already started upstream (run and queue item would disagree with the engine).
+        if (botPrep) await this.botRuntime.verifyClientResult("turn/start", botPrep, result).catch(() => {});
         const turnId = extractTurnId(result);
         this.commitTurn({ run, checkpoint: prepared.checkpoint, turnId });
         this.store.markQueuedSubmission(next.id, "dispatched");
@@ -1188,7 +1190,7 @@ export class CodexGateway {
     // Bot threads: restate sandbox/persona on resume and fork, force sandboxPolicy/effort and the first-turn rules
     // on turn/start. A blocked bot thread throws here, before any run is created.
     let botPrep = null;
-    if (method === "thread/resume" || method === "thread/fork" || method === "turn/start") {
+    if (isBotGuardedMethod(method)) {
       const botThreadId = extractThreadId(params);
       const knownModel =
         (typeof params?.model === "string" && params.model.trim()) || (botThreadId ? this.threadModels.get(botThreadId) : null) || null;
@@ -1874,6 +1876,14 @@ export class CodexGateway {
         const triggerId = decodeURIComponent(triggerItemMatch[1]);
         if (req.method === "PATCH") {
           const body = await this.readJsonBody(req);
+          // Bot triggers mirror bot.json: only the user's enabled switch is writable here.
+          if (parseBotTriggerId(triggerId)) {
+            const fields = Object.keys(body && typeof body === "object" ? body : {}).filter((k) => k !== "enabled");
+            if (fields.length) {
+              sendJson(409, { error: "bot_trigger_definition_readonly", fields, hint: "edit bot.json and reload bot definitions" });
+              return true;
+            }
+          }
           const updated = this.store.updateTrigger(triggerId, body);
           this.triggerEngine.reconcileAll();
           sendJson(updated ? 200 : 404, { trigger: updated });

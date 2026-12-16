@@ -10,6 +10,7 @@ export function defaultBotSkillsRoot(env?: Record<string, string | undefined>): 
 export function loadMarketCalendars(dir: string): Record<string, MarketCalendar>;
 export function pickHighestEffort(supported: unknown): string | null;
 export function sandboxMismatch(expected: Record<string, unknown>, reported: unknown): string | null;
+export function isBotGuardedMethod(method: string): boolean;
 export function buildSessionRules(persona: string): string;
 export function lastAgentMessageFromEvents(
   events: ReadonlyArray<{ kind: string; payload?: unknown }> | null | undefined,
@@ -71,7 +72,22 @@ export class BotRuntime {
     bots: Array<Record<string, unknown>>;
     errors: BotLoadError[];
     calendars: Array<{ market: string; years: string[] }>;
+    warnings: string[];
   }>;
+  calendarWarnings(nowMs?: number): string[];
+  checkTriggerThread(
+    bot: LoadedBot,
+    ctx: { threadId: string; method: string; result: unknown; firstTurnPending?: boolean },
+  ): Promise<{ ok: boolean; reason?: string; detail?: Record<string, unknown> }>;
+  flagSandboxMismatch(input: {
+    threadId: string | null;
+    botId: string;
+    method: string;
+    reason: string;
+    expected: Record<string, unknown>;
+    reported: unknown;
+    notify?: boolean;
+  }): Record<string, unknown>;
   prepareFire(ctx: PrepareFireContext): Promise<PrepareFireResult | null>;
   dryRun(botId: string, automationKey: string, nowMs?: number): Promise<Record<string, unknown>>;
   startThread(botId: string): Promise<{ threadId: string; botId: string; path: string } | null>;

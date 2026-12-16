@@ -28,6 +28,7 @@ class FakeEngine {
   requests: Req[] = [];
   mcp: unknown[] = [{ name: "tavily", tools: { search: {} } }];
   failModelList = false;
+  startSandbox: unknown = undefined;
   async request(method: string, params?: unknown) {
     this.requests.push({ method, params: (params ?? {}) as Record<string, unknown> });
     if (method === "model/list") {
@@ -45,7 +46,15 @@ class FakeEngine {
       };
     }
     if (method === "mcpServerStatus/list") return { data: this.mcp, nextCursor: null };
-    if (method === "thread/start") return { thread: { id: "t-1" } };
+    if (method === "thread/start") {
+      const p = (params ?? {}) as Record<string, any>;
+      const roots = p.config?.sandbox_workspace_write?.writable_roots ?? [];
+      const echo =
+        p.sandbox === "workspace-write"
+          ? { type: "workspaceWrite", writableRoots: roots, networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false }
+          : { type: "readOnly", networkAccess: false };
+      return { thread: { id: "t-1" }, sandbox: this.startSandbox === undefined ? echo : this.startSandbox };
+    }
     return {};
   }
   methods() {
@@ -139,6 +148,7 @@ const fire = (rt: BotRuntime, at: number, scheduledFor: number | null = at, trig
   });
 const reasonOf = (r: unknown) => (r as { reason?: string } | null)?.reason;
 const ROOTS = () => ({ sandbox_workspace_write: { writable_roots: [reports] } });
+const WWP = () => ({ type: "workspaceWrite", writableRoots: [reports], networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false });
 
 describe("reload / listBots", () => {
   it("syncs a disabled trigger and lists the bot with dependency status, without the persona text", async () => {
@@ -180,9 +190,10 @@ describe("prepareFire", () => {
     expect(res).toEqual({
       threadStart: { developerInstructions: PERSONA, config: ROOTS() },
       threadResume: { config: ROOTS() },
-      turnStart: { effort: "max" },
+      turnStart: { effort: "max", sandboxPolicy: WWP(), approvalPolicy: "on-request" },
       inputPrefix: [{ type: "text", text: buildSessionRules(PERSONA) }],
       meta: { botId: "demo-bot", automationKey: "daily" },
+      onThread: expect.any(Function),
     });
     expect(buildSessionRules(PERSONA)).toContain("会话规则");
     expect(buildSessionRules(PERSONA)).toContain(PERSONA.trimEnd());
@@ -522,5 +533,75 @@ describe("client request guard (bot threads)", () => {
     });
     const prep = await mapped().prepareClientRequest("thread/resume", { threadId: "t-1", config: { sandbox_workspace_write: { writable_roots: ["/"] } } });
     expect(prep!.params).toEqual({ threadId: "t-1", sandbox: "read-only", approvalPolicy: "on-request", developerInstructions: PERSONA });
+  });
+});
+
+type OnThread = (ctx: { threadId: string; method: string; result: unknown }) => Promise<{ ok: boolean; reason?: string }>;
+const onThreadOf = (r: unknown) => (r as { onThread: OnThread }).onThread;
+
+describe("trigger path hardening", () => {
+  it("skips a bot trigger whose stored row drifted from the definition, before touching the engine", async () => {
+    const rt = make();
+    store.updateTrigger(ID, { sandboxProfile: "danger-full-access", promptTemplate: "改过的提示词" });
+    const res = await fire(rt, WED);
+    expect(res).toMatchObject({ skip: true, reason: "definition_drift", detail: { botId: "demo-bot", automationKey: "daily" } });
+    expect([...(res as { detail: { fields: string[] } }).detail.fields].sort()).toEqual(["promptTemplate", "sandboxProfile"]);
+    expect(engine.requests).toEqual([]);
+  });
+
+  it("maps the started thread before its first turn and accepts the bot sandbox", async () => {
+    const rt = make();
+    const out = await onThreadOf(await fire(rt, WED))({ threadId: "t-7", method: "thread/start", result: { thread: { id: "t-7" }, sandbox: WWP() } });
+    expect(out).toEqual({ ok: true });
+    expect(rt.getThreadState("t-7")).toMatchObject({ botId: "demo-bot", firstTurnPending: true });
+    expect(rt.getThreadState("t-7")?.blocked ?? null).toBeNull();
+  });
+
+  it("fails closed and blocks the thread when the started thread reports another sandbox", async () => {
+    const rt = make();
+    const out = await onThreadOf(await fire(rt, WED))({ threadId: "t-7", method: "thread/start", result: { sandbox: { type: "dangerFullAccess" } } });
+    expect(out).toMatchObject({ ok: false, reason: "sandbox_mismatch" });
+    expect(rt.getThreadState("t-7")).toMatchObject({ botId: "demo-bot", blocked: { reason: "sandbox_mismatch" } });
+    expect(emit).toHaveBeenCalledWith("gateway/botSandboxMismatch", expect.objectContaining({ threadId: "t-7" }));
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it("treats reported network access as a mismatch", async () => {
+    const out = await onThreadOf(await fire(make(), WED))({ threadId: "t-7", method: "thread/start", result: { sandbox: { ...WWP(), networkAccess: true } } });
+    expect(out).toMatchObject({ ok: false, reason: "network_access_mismatch" });
+  });
+
+  it("startThread keeps the mapping, blocks the thread and rejects a mismatched sandbox", async () => {
+    engine.startSandbox = { type: "dangerFullAccess" };
+    const rt = make();
+    await expect(rt.startThread("demo-bot")).rejects.toMatchObject({ code: "bot_sandbox_mismatch", statusCode: 502 });
+    expect(rt.getThreadState("t-1")).toMatchObject({ botId: "demo-bot", blocked: { reason: "sandbox_mismatch" } });
+    expect(notify).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects review/start on bot threads and checks the block before compaction", async () => {
+    const rt = make();
+    rt.rememberThread("t-1", "demo-bot");
+    await expect(rt.prepareClientRequest("review/start", { threadId: "t-1", target: { type: "uncommittedChanges" } })).rejects.toThrow(/bot_thread_method_blocked/);
+    await expect(rt.prepareClientRequest("thread/shellCommand", { threadId: "t-1", command: "ls" })).rejects.toThrow(/bot_thread_method_blocked/);
+    expect(await rt.prepareClientRequest("review/start", { threadId: "other", target: { type: "uncommittedChanges" } })).toBeNull();
+    expect(await rt.prepareClientRequest("thread/compact/start", { threadId: "t-1" })).toBeNull();
+    rt.updateThreadState("t-1", { blocked: { reason: "sandbox_mismatch", at: WED } });
+    await expect(rt.prepareClientRequest("thread/compact/start", { threadId: "t-1" })).rejects.toThrow(/bot_thread_blocked/);
+  });
+
+  it("strips every client sandbox* config key on resume", async () => {
+    const rt = make();
+    rt.rememberThread("t-1", "demo-bot");
+    const prep = await rt.prepareClientRequest("thread/resume", {
+      threadId: "t-1",
+      config: { "sandbox_workspace_write.network_access": true, sandbox_permissions: ["disk-full-write-access"], model_verbosity: "low" },
+    });
+    expect(prep!.params.config).toEqual({ model_verbosity: "low", ...ROOTS() });
+  });
+
+  it("warns in December when next year's market calendar is missing", async () => {
+    const list = await make().listBots();
+    expect(list.warnings).toEqual([expect.stringMatching(/cn-a.*2027/)]);
   });
 });

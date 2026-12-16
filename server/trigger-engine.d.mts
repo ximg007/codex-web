@@ -30,7 +30,13 @@ export type PrepareFireResult =
       turnStart?: Record<string, unknown>;
       inputPrefix?: Array<Record<string, unknown>>;
       meta?: Record<string, unknown>;
+      /** Called after thread/start or thread/resume, before the turn. `ok: false` (or a throw) skips the fire. */
+      onThread?: (ctx: { threadId: string; method: "thread/start" | "thread/resume"; result: unknown }) =>
+        | PrepareFireThreadCheck
+        | Promise<PrepareFireThreadCheck>;
     };
+
+export type PrepareFireThreadCheck = { ok: boolean; reason?: string; detail?: Record<string, unknown> };
 
 export type PrepareFireHook = (
   ctx: PrepareFireContext,

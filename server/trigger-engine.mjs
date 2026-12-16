@@ -307,9 +307,12 @@ export class TriggerEngine {
       const meta = prepared?.meta;
 
       let threadId = trigger.targetThreadId;
+      let threadMethod = "thread/start";
+      let threadResult = null;
       if (trigger.threadStrategy === "reuse_thread" && threadId) {
         // A bare resume of a cold thread falls back to the global default sandbox, so restate it every time.
-        await this.engine.request("thread/resume", {
+        threadMethod = "thread/resume";
+        threadResult = await this.engine.request("thread/resume", {
           ...threadResumeExtra,
           threadId,
           excludeTurns: true,
@@ -325,12 +328,37 @@ export class TriggerEngine {
           sandbox,
           approvalPolicy: "on-request",
         });
+        threadResult = started;
         threadId = started?.thread?.id || started?.threadId || started?.id;
         if (!threadId) {
           throw new Error("thread/start did not return a threadId");
         }
         if (trigger.threadStrategy === "reuse_thread") {
           this.store.updateTrigger(triggerId, { targetThreadId: threadId });
+        }
+      }
+
+      // The hook sees the thread before its first turn: it can map it and refuse a sandbox it did not ask for.
+      // A failed or throwing check skips the fire (fail-closed); the thread exists but gets no turn.
+      if (typeof prepared?.onThread === "function") {
+        let check;
+        try {
+          check = (await prepared.onThread({ threadId, method: threadMethod, result: threadResult })) ?? { ok: true };
+        } catch (err) {
+          check = { ok: false, reason: "thread_check_failed", detail: { message: String(err?.message ?? err) } };
+        }
+        if (check?.ok === false) {
+          const reason = typeof check.reason === "string" && check.reason ? check.reason : "thread_check_failed";
+          const detail = { ...asPlainObject(check.detail), threadId };
+          if (typeof this.onEvent === "function") {
+            this.onEvent({
+              threadId,
+              runId: null,
+              kind: "gateway/triggerSkipped",
+              payload: { triggerId, triggerName: trigger.name, reason, detail },
+            });
+          }
+          return { skipped: true, reason, triggerId, threadId, detail };
         }
       }
 

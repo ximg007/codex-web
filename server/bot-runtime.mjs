@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkDeliverable, checkDependencies, checkGuards } from "./bot-checks.mjs";
 import { loadBots, resolveBotsDir } from "./bot-registry.mjs";
-import { botTriggerId, parseBotTriggerId, syncBotTriggers } from "./bot-sync.mjs";
+import { botTriggerDrift, botTriggerId, parseBotTriggerId, syncBotTriggers } from "./bot-sync.mjs";
 
 /**
  * BotRuntime: the gateway-side glue for bots. It loads and syncs bot definitions, decides per fire whether a
@@ -26,8 +26,16 @@ export function defaultCalendarsDir() {
 const THREAD_KEY_PREFIX = "bots.thread.";
 const SILENT_SKIPS = new Set(["market_closed"]);
 const GUARDED_CLIENT_METHODS = new Set(["thread/resume", "thread/fork", "turn/start"]);
-// Client-supplied config keys that could widen a bot thread's sandbox; the bot definition restates them.
-const CLIENT_SANDBOX_CONFIG_KEYS = ["sandbox_mode", "sandbox_workspace_write"];
+// Methods that execute on a thread but whose params cannot carry the bot sandbox: refused on bot threads.
+const REFUSED_CLIENT_METHODS = new Set(["review/start", "thread/shellCommand"]);
+// Methods that only require the thread not to be blocked.
+const BLOCK_CHECKED_CLIENT_METHODS = new Set(["thread/compact/start"]);
+// Client config keys (including dotted paths) that could widen a bot thread's sandbox or approvals.
+const CLIENT_POLICY_CONFIG_KEY = /^(sandbox|approval_policy|approvals_reviewer|permissions|default_permissions)/;
+
+export function isBotGuardedMethod(method) {
+  return GUARDED_CLIENT_METHODS.has(method) || REFUSED_CLIENT_METHODS.has(method) || BLOCK_CHECKED_CLIENT_METHODS.has(method);
+}
 
 /**
  * Compare the sandbox the server reports against the one the bot needs. Probes showed the server echoes the
@@ -42,6 +50,7 @@ export function sandboxMismatch(expected, reported) {
     const got = new Set((Array.isArray(reported.writableRoots) ? reported.writableRoots : []).map(String));
     if (got.size !== want.size || [...want].some((r) => !got.has(r))) return "writable_roots_mismatch";
   }
+  if (reported.networkAccess === true && expected.networkAccess !== true) return "network_access_mismatch";
   return null;
 }
 const REASON_TEXT = {
@@ -51,6 +60,13 @@ const REASON_TEXT = {
   bot_unavailable: "bot 定义缺失或未通过校验",
   automation_unavailable: "bot 中已没有这个自动化",
   prepare_failed: "准备运行时出错",
+  definition_drift: "trigger 记录与 bot 定义不一致，已拒绝运行；点「重新加载定义」恢复",
+  sandbox_mismatch: "新线程回报的沙箱类型与 bot 定义不符，已封锁该线程",
+  sandbox_unreported: "新线程没有回报沙箱，按不符处理，已封锁该线程",
+  writable_roots_mismatch: "新线程回报的可写目录与 bot 定义不符，已封锁该线程",
+  network_access_mismatch: "新线程回报开启了网络访问，与 bot 定义不符，已封锁该线程",
+  thread_check_failed: "校验新线程时出错",
+  thread_unreported: "引擎没有返回线程 id",
 };
 
 export function defaultBotSkillsRoot(env = process.env) {
@@ -120,6 +136,9 @@ function describeSkip(reason, detail) {
     return missing.length ? `缺少依赖：${missing.join("、")}` : "缺少依赖";
   }
   if (reason === "prepare_failed" && detail?.message) return `准备运行时出错：${detail.message}`;
+  if (reason === "definition_drift" && Array.isArray(detail?.fields) && detail.fields.length) {
+    return `${REASON_TEXT.definition_drift}（不一致字段：${detail.fields.join("、")}）`;
+  }
   return REASON_TEXT[reason] ?? String(reason);
 }
 
@@ -250,7 +269,8 @@ export class BotRuntime {
     return {
       threadStart: { developerInstructions: bot.persona, ...(config ? { config } : {}) },
       threadResume: config ? { config } : {},
-      turnStart: effort ? { effort } : {},
+      // Restated on the turn as a second line of defence (plan §5), on top of the thread/start sandbox.
+      turnStart: { ...(effort ? { effort } : {}), sandboxPolicy: this.expectedSandbox(bot).policy, approvalPolicy: "on-request" },
       inputPrefix: bot.personaDelivery === "developer+firstTurn" ? [{ type: "text", text: buildSessionRules(bot.persona) }] : [],
     };
   }
@@ -262,11 +282,20 @@ export class BotRuntime {
     const ids = { botId: parsed.botId, automationKey: parsed.automationKey };
     const target = this.resolve(parsed);
     if (!target.ok) return { skip: true, reason: target.reason, detail: ids };
+    // The definition is the only source of truth: a row edited behind its back (store, old API) does not run.
+    const drift = botTriggerDrift(trigger, target.bot, target.automation);
+    if (drift.length) return { skip: true, reason: "definition_drift", detail: { ...ids, fields: drift } };
     const scheduledFor = Number.isFinite(eventPayload?.scheduledFor) ? eventPayload.scheduledFor : null;
     const guard = await this.evaluate(target.bot, target.automation, { nowMs: firedAt, scheduledFor });
     if (!guard.ok) return { skip: true, reason: guard.reason, detail: { ...ids, ...plainObject(guard.detail) } };
-    const launch = await this.buildLaunch(target.bot);
-    return { ...launch, meta: ids };
+    const bot = target.bot;
+    const launch = await this.buildLaunch(bot);
+    const firstTurnPending = launch.inputPrefix.length > 0;
+    return {
+      ...launch,
+      meta: ids,
+      onThread: (ctx) => this.checkTriggerThread(bot, { ...ctx, firstTurnPending }),
+    };
   }
 
   async dryRun(botId, automationKey, nowMs = this.now()) {
@@ -313,7 +342,18 @@ export class BotRuntime {
     });
     const threadId = res?.thread?.id || res?.threadId || res?.id;
     if (!threadId) throw new Error("thread/start did not return a threadId");
+    // Map first, so a refused thread stays guarded (blocked) instead of becoming an unguarded plain thread.
     this.rememberThread(threadId, bot.id, { firstTurnPending: launch.inputPrefix.length > 0 });
+    const expected = this.expectedSandbox(bot).policy;
+    const reported = res && typeof res === "object" ? (res.sandbox ?? null) : null;
+    const reason = sandboxMismatch(expected, reported);
+    if (reason) {
+      this.flagSandboxMismatch({ threadId, botId: bot.id, method: "thread/start", reason, expected, reported });
+      const err = new Error(`bot_sandbox_mismatch: ${reason}`);
+      err.code = "bot_sandbox_mismatch";
+      err.statusCode = 502;
+      throw err;
+    }
     return { threadId, botId: bot.id, path: `/chat?thread=${encodeURIComponent(threadId)}` };
   }
 
@@ -339,7 +379,30 @@ export class BotRuntime {
   onTriggerFired(payload) {
     const parsed = parseBotTriggerId(payload?.triggerId);
     if (!parsed || typeof payload?.threadId !== "string" || !payload.threadId) return;
-    this.rememberThread(payload.threadId, parsed.botId, { firstTurnPending: false });
+    if (this.getThreadState(payload.threadId)) {
+      this.updateThreadState(payload.threadId, { botId: parsed.botId, firstTurnPending: false });
+    } else {
+      this.rememberThread(payload.threadId, parsed.botId, { firstTurnPending: false });
+    }
+  }
+
+  /**
+   * TriggerEngine onThread check: map the thread before its first turn (a failed turn must not leave an unguarded
+   * persona thread) and fail closed when the reported sandbox differs. The skip notification reports it.
+   */
+  async checkTriggerThread(bot, { threadId, method, result, firstTurnPending = false }) {
+    if (typeof threadId !== "string" || !threadId) return { ok: false, reason: "thread_unreported" };
+    if (this.getThreadState(threadId)) this.updateThreadState(threadId, { botId: bot.id });
+    else this.rememberThread(threadId, bot.id, { firstTurnPending });
+    const expected = this.expectedSandbox(bot).policy;
+    const reported = result && typeof result === "object" ? (result.sandbox ?? null) : null;
+    const reason = sandboxMismatch(expected, reported);
+    if (!reason) {
+      if (this.getThreadState(threadId)?.blocked) this.updateThreadState(threadId, { blocked: null });
+      return { ok: true };
+    }
+    this.flagSandboxMismatch({ threadId, botId: bot.id, method, reason, expected, reported, notify: false });
+    return { ok: false, reason, detail: { expected: expected.type, reported: reported?.type ?? null } };
   }
 
   /** The sandbox a bot thread must run in; a thread whose bot definition is gone drops to read-only. */
@@ -370,10 +433,19 @@ export class BotRuntime {
    * otherwise the params to forward plus what verifyClientResult needs. Throws for a turn on a blocked thread.
    */
   async prepareClientRequest(method, params, { model = null } = {}) {
-    if (!GUARDED_CLIENT_METHODS.has(method) || !params || typeof params !== "object") return null;
+    if (!isBotGuardedMethod(method) || !params || typeof params !== "object") return null;
     const threadId = typeof params.threadId === "string" && params.threadId ? params.threadId : null;
     const state = this.getThreadState(threadId);
     if (!state) return null;
+    if (REFUSED_CLIENT_METHODS.has(method)) {
+      throw new Error(`bot_thread_method_blocked: ${method} is not available on bot threads (it cannot carry the bot sandbox)`);
+    }
+    if (BLOCK_CHECKED_CLIENT_METHODS.has(method)) {
+      if (state.blocked) {
+        throw new Error(`bot_thread_blocked: ${state.blocked.reason ?? "sandbox"}; resume the thread to re-verify its sandbox`);
+      }
+      return null;
+    }
     const bot = this.bots.get(state.botId) ?? null;
     const expected = this.expectedSandbox(bot);
     const prep = {
@@ -404,7 +476,7 @@ export class BotRuntime {
     const next = { ...params, sandbox: expected.mode, approvalPolicy: "on-request" };
     const clientConfig = params.config && typeof params.config === "object" && !Array.isArray(params.config) ? params.config : {};
     const config = { ...clientConfig };
-    for (const k of CLIENT_SANDBOX_CONFIG_KEYS) delete config[k];
+    for (const k of Object.keys(config)) if (CLIENT_POLICY_CONFIG_KEY.test(k)) delete config[k];
     if (expected.mode === "workspace-write" && bot.writableRoots.length) {
       config.sandbox_workspace_write = { writable_roots: [...bot.writableRoots] };
     }
@@ -431,19 +503,50 @@ export class BotRuntime {
       if (target && this.getThreadState(target)?.blocked) this.updateThreadState(target, { blocked: null });
       return { ok: true };
     }
-    const record = { threadId: target, botId: prep.botId, method, reason, expected: prep.expected, reported };
-    if (target) this.updateThreadState(target, { blocked: { reason, at: this.now() } });
-    this.emit("gateway/botSandboxMismatch", { threadId: target, runId: null, payload: record });
-    const botName = this.bots.get(prep.botId)?.name ?? prep.botId;
-    void this.safeNotify({
-      event: "bot_sandbox_mismatch",
-      title: `告警 · ${botName} · 沙箱不符`,
-      message: `${method} 回报的沙箱为 ${reported?.type ?? "未回报"}，与 bot 定义（${prep.expected.type}）不符，已拒绝。重新 resume 并通过校验前，该线程不能开始新一轮。`,
-      threadId: target,
-      botId: prep.botId,
-      reason,
-    });
+    const record = this.flagSandboxMismatch({ threadId: target, botId: prep.botId, method, reason, expected: prep.expected, reported });
     return { ok: false, ...record };
+  }
+
+  /** Block the thread and record the mismatch; alert the channels unless the caller reports it another way. */
+  flagSandboxMismatch({ threadId, botId, method, reason, expected, reported, notify = true }) {
+    const record = { threadId, botId, method, reason, expected, reported };
+    if (threadId) this.updateThreadState(threadId, { blocked: { reason, at: this.now() } });
+    this.emit("gateway/botSandboxMismatch", { threadId, runId: null, payload: record });
+    if (notify) {
+      const botName = this.bots.get(botId)?.name ?? botId;
+      void this.safeNotify({
+        event: "bot_sandbox_mismatch",
+        title: `告警 · ${botName} · 沙箱不符`,
+        message: `${method} 回报的沙箱为 ${reported?.type ?? "未回报"}，与 bot 定义（${expected?.type}）不符，已拒绝。重新 resume 并通过校验前，该线程不能开始新一轮。`,
+        threadId,
+        botId,
+        reason,
+      });
+    }
+    return record;
+  }
+
+  /** Calendar gaps that will make market-guarded automations skip: the current year, or next year once in December. */
+  calendarWarnings(nowMs = this.now()) {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      ...(this.localTimeZone ? { timeZone: this.localTimeZone } : {}),
+      year: "numeric",
+      month: "numeric",
+    }).formatToParts(new Date(nowMs));
+    const year = Number(parts.find((p) => p.type === "year")?.value);
+    const month = Number(parts.find((p) => p.type === "month")?.value);
+    const out = [];
+    for (const c of Object.values(this.calendars)) {
+      const years = c?.years && typeof c.years === "object" ? c.years : {};
+      if (!years[String(year)]) {
+        out.push(`${c.market} 休市日历缺少 ${year} 年数据，相关自动化会按 calendar_missing 全部跳过`);
+      } else if (month === 12 && !years[String(year + 1)]) {
+        out.push(
+          `${c.market} 休市日历还没有 ${year + 1} 年数据：交易所发布次年休市安排后请照原文录入，否则 ${year + 1}-01-01 起相关自动化会按 calendar_missing 跳过`,
+        );
+      }
+    }
+    return out;
   }
 
   async safeNotify(payload) {
@@ -561,6 +664,7 @@ export class BotRuntime {
       bots,
       errors: this.errors,
       calendars: Object.values(this.calendars).map((c) => ({ market: c.market, years: Object.keys(c.years).sort() })),
+      warnings: this.calendarWarnings(),
     };
   }
 }

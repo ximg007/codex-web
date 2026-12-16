@@ -22,6 +22,7 @@ class MockBotEngine implements AgentEnginePort {
   requests: Req[] = [];
   modelId = "mock-model";
   forceSandbox: Record<string, unknown> | null = null;
+  failTurnStart = false;
   private forkSeq = 1;
   private notifHandlers = new Set<(m: string, p: unknown) => void>();
   private reqHandlers = new Set<(id: string | number, m: string, p: unknown) => void>();
@@ -57,8 +58,13 @@ class MockBotEngine implements AgentEnginePort {
   }
   async request(method: string, params?: unknown) {
     this.requests.push({ method, params: (params ?? {}) as Record<string, any> });
-    if (method === "thread/start") return { thread: { id: `bot-thread-${this.threadSeq++}` } };
-    if (method === "turn/start") return { turn: { id: `bot-turn-${this.turnSeq++}` } };
+    if (method === "thread/start") {
+      return { thread: { id: `bot-thread-${this.threadSeq++}` }, sandbox: this.sandboxFor((params ?? {}) as Record<string, any>) };
+    }
+    if (method === "turn/start") {
+      if (this.failTurnStart) throw new Error("turn_start_failed");
+      return { turn: { id: `bot-turn-${this.turnSeq++}` } };
+    }
     if (method === "model/list") {
       return {
         data: [
@@ -435,5 +441,77 @@ describe("bot thread guard on the client path", () => {
     expect(JSON.stringify(eventsOf(store, "gateway/queueFailed")[0])).toMatch(/bot_thread_blocked/);
     expect(reqs(engine, "turn/start")).toHaveLength(0);
     expect(store.getActiveRunForThread(threadId)).toBeNull();
+  });
+});
+
+describe("bot trigger path and thread hardening", () => {
+  const reqs = (engine: MockBotEngine, m: string) => engine.requests.filter((r) => r.method === m);
+  const triggerPath = `/api/gateway/triggers/${encodeURIComponent(TRIGGER_ID)}`;
+
+  it("PATCH can only toggle a bot trigger; definition fields are refused", async () => {
+    const { store, api } = await startBotHarness();
+    const bad = await api("PATCH", triggerPath, { sandboxProfile: "danger-full-access", enabled: true });
+    expect(bad.status).toBe(409);
+    expect(bad.body).toMatchObject({ error: "bot_trigger_definition_readonly", fields: ["sandboxProfile"] });
+    expect(store.getTrigger(TRIGGER_ID)).toMatchObject({ sandboxProfile: "workspace-write", enabled: false });
+    const ok = await api("PATCH", triggerPath, { enabled: true });
+    expect(ok.status).toBe(200);
+    expect(store.getTrigger(TRIGGER_ID)).toMatchObject({ enabled: true, sandboxProfile: "workspace-write" });
+  });
+
+  it("skips a drifted bot trigger instead of running it with the drifted fields", async () => {
+    const { gateway, engine, store } = await startBotHarness();
+    store.updateTrigger(TRIGGER_ID, { sandboxProfile: "danger-full-access" });
+    const out = await gateway.triggerEngine.fireTrigger(TRIGGER_ID, {});
+    expect(out).toMatchObject({ skipped: true, reason: "definition_drift" });
+    expect(engine.methods()).not.toContain("thread/start");
+    await waitFor(() => eventsOf(store, "gateway/botSkipped").length === 1);
+    expect(eventsOf(store, "gateway/botSkipped")[0].payload).toMatchObject({ reason: "definition_drift", detail: { fields: ["sandboxProfile"] } });
+  });
+
+  it("restates sandboxPolicy on the trigger turn and keeps the thread mapped when that turn fails", async () => {
+    const { gateway, engine, reports } = await startBotHarness();
+    engine.failTurnStart = true;
+    await expect(gateway.triggerEngine.fireTrigger(TRIGGER_ID, {})).rejects.toThrow(/turn_start_failed/);
+    expect(reqs(engine, "turn/start")[0].params).toMatchObject({
+      sandboxPolicy: { type: "workspaceWrite", writableRoots: [reports] },
+      approvalPolicy: "on-request",
+    });
+    expect(gateway.botRuntime.getThreadState("bot-thread-1")).toMatchObject({ botId: "demo-bot" });
+  });
+
+  it("does not start the trigger turn when the new thread reports another sandbox", async () => {
+    const { gateway, engine, store } = await startBotHarness();
+    engine.forceSandbox = { type: "dangerFullAccess" };
+    const out = await gateway.triggerEngine.fireTrigger(TRIGGER_ID, {});
+    expect(out).toMatchObject({ skipped: true, reason: "sandbox_mismatch", threadId: "bot-thread-1" });
+    expect(reqs(engine, "turn/start")).toHaveLength(0);
+    expect(gateway.botRuntime.getThreadState("bot-thread-1")).toMatchObject({ blocked: { reason: "sandbox_mismatch" } });
+    expect(eventsOf(store, "gateway/botSandboxMismatch")).toHaveLength(1);
+    await waitFor(() => eventsOf(store, "gateway/botSkipped").length === 1);
+  });
+
+  it("refuses a bot session whose new thread reports another sandbox", async () => {
+    const { gateway, engine, api } = await startBotHarness();
+    engine.forceSandbox = { type: "dangerFullAccess" };
+    const res = await api("POST", "/api/gateway/bots/demo-bot/threads");
+    expect(res.status).toBe(502);
+    expect(res.body).toMatchObject({ code: "bot_sandbox_mismatch" });
+    expect(gateway.botRuntime.getThreadState("bot-thread-1")).toMatchObject({ blocked: { reason: "sandbox_mismatch" } });
+  });
+
+  it("rejects review/start on a bot thread and allows compaction only while unblocked", async () => {
+    const { gateway, engine, api } = await startBotHarness();
+    const threadId = (await api("POST", "/api/gateway/bots/demo-bot/threads")).body.threadId as string;
+    await expect(
+      gateway.executeTrackedClientRequest("review/start", { threadId, target: { type: "uncommittedChanges" } }),
+    ).rejects.toThrow(/bot_thread_method_blocked/);
+    expect(reqs(engine, "review/start")).toHaveLength(0);
+    await gateway.executeTrackedClientRequest("thread/compact/start", { threadId });
+    expect(reqs(engine, "thread/compact/start")).toHaveLength(1);
+    engine.forceSandbox = { type: "dangerFullAccess" };
+    await expect(gateway.executeTrackedClientRequest("thread/resume", { threadId })).rejects.toThrow(/sandbox/);
+    await expect(gateway.executeTrackedClientRequest("thread/compact/start", { threadId })).rejects.toThrow(/bot_thread_blocked/);
+    expect(reqs(engine, "thread/compact/start")).toHaveLength(1);
   });
 });

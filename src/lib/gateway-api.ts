@@ -650,6 +650,7 @@ export interface BotsResponse {
   bots: BotSummary[];
   errors: BotLoadErrorItem[];
   calendars: Array<{ market: string; years: string[] }>;
+  warnings?: string[];
 }
 
 export interface BotReloadResponse {
