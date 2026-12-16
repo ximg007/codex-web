@@ -598,3 +598,63 @@ describe("bot trigger path and thread hardening", () => {
     expect(reqs(engine, "thread/compact/start")).toHaveLength(1);
   });
 });
+
+describe("bot navigation endpoints (T3)", () => {
+  it("GET /bots/index lists bots, automations with lastResult and thread counts without any engine call", async () => {
+    const { engine, api } = await startBotHarness();
+    engine.requests = [];
+    const res = await api("GET", "/api/gateway/bots/index");
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({
+      rootExists: true,
+      bots: [
+        {
+          id: "demo-bot",
+          name: "示例 bot",
+          automations: [
+            { key: "daily", name: "示例日报", triggerId: TRIGGER_ID, enabled: false, nextRunAt: null, lastRunAt: null, lastResult: null },
+          ],
+        },
+      ],
+      errors: [],
+      threadCounts: { "demo-bot": 0 },
+    });
+    expect(res.text).not.toContain(personaLine);
+    expect(engine.methods()).toEqual([]);
+  });
+
+  it("counts and lists threads started through the bot endpoint", async () => {
+    const { engine, api } = await startBotHarness();
+    const started = await api("POST", "/api/gateway/bots/demo-bot/threads");
+    expect(started.status).toBe(201);
+    const threadId = started.body.threadId as string;
+    engine.requests = [];
+    const idx = await api("GET", "/api/gateway/bots/index");
+    expect(idx.body.threadCounts).toEqual({ "demo-bot": 1 });
+    const all = await api("GET", "/api/gateway/bots/threads");
+    expect(all.status).toBe(200);
+    expect(all.body.threads).toEqual([{ threadId, botId: "demo-bot", createdAt: expect.any(Number), blocked: false }]);
+    const one = await api("GET", "/api/gateway/bots/demo-bot/threads");
+    expect(one.status).toBe(200);
+    expect(one.body).toEqual({ botId: "demo-bot", threads: all.body.threads });
+    expect(engine.methods()).toEqual([]);
+  });
+
+  it("returns 404 bot_not_found for an unknown bot's threads", async () => {
+    const { api } = await startBotHarness();
+    const res = await api("GET", "/api/gateway/bots/ghost/threads");
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: "bot_not_found" });
+  });
+
+  it("GET /bots carries lastResult from the newest skip or verification", async () => {
+    const { store, api } = await startBotHarness();
+    store.appendEvent({
+      source: "gateway",
+      kind: "gateway/botSkipped",
+      payload: { triggerId: TRIGGER_ID, reason: "dependency_missing", detail: {} },
+    });
+    const res = await api("GET", "/api/gateway/bots");
+    expect(res.body.bots[0].automations[0].lastResult).toMatchObject({ status: "skipped", reason: "dependency_missing" });
+  });
+});

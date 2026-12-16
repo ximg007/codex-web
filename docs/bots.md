@@ -151,12 +151,17 @@ bot 的 run 收到 turn/completed 后核验，这时不再发通用的「Autonom
 
 | 方法和路径 | 说明 |
 |---|---|
-| `GET /api/gateway/bots` | bot 列表（不含人设全文，只给字数）、依赖状态、各自动化的 trigger 状态、校验错误、休市日历年份 |
+| `GET /api/gateway/bots` | bot 列表（不含人设全文，只给字数）、依赖状态、各自动化的 trigger 状态与最近结果 `lastResult`、校验错误、休市日历年份。依赖状态要查 MCP，可能要几秒 |
+| `GET /api/gateway/bots/index` | 导航用的轻量索引：`{rootExists, bots[{id, name, automations[{key, name, triggerId, enabled, nextRunAt, lastRunAt, lastResult}]}], errors[{id, errors}], threadCounts}`。不调用引擎（不查 MCP），供侧边栏使用 |
+| `GET /api/gateway/bots/threads` | 全部 bot 会话映射 `{threads[{threadId, botId, createdAt, blocked}]}`，按 createdAt 倒序；不调用引擎 |
+| `GET /api/gateway/bots/:id/threads` | 单个 bot 的会话映射 `{botId, threads}`；bot 不存在时返回 404 `bot_not_found` |
 | `POST /api/gateway/bots/reload` | 重新加载定义并同步 trigger |
 | `POST /api/gateway/bots/:id/threads` | 开一个按需会话，返回 `{threadId, botId, path}`，状态码 201；bot 不存在时返回 404 |
 | `POST /api/gateway/bots/:id/run` | body 为 `{automationKey, dryRun?}`。`dryRun: true` 只返回计划，不启动线程；否则立即触发。缺 key 返回 400，bot 或自动化不存在返回 404 |
 
 启用或暂停定时运行，沿用 `PATCH /api/gateway/triggers/:triggerId {enabled}`。
+
+`lastResult` 取网关自己写入的最新一条 `gateway/botVerified` 或 `gateway/botSkipped` 事件（各读最近 500 条）：`{status: pass|fail|review|skipped, reason, at, runId, threadId, quiet}`，`reason` 是第一条原因；没有记录时为 `null`。
 
 ## 8. 休市日历
 

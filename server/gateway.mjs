@@ -1848,11 +1848,26 @@ export class CodexGateway {
         sendJson(200, await this.botRuntime.listBots());
         return true;
       }
+      // Navigation endpoints: no engine calls, so the sidebar never waits on MCP status (listBots can take seconds).
+      if (req.method === "GET" && pathname === "/api/gateway/bots/index") {
+        sendJson(200, this.botRuntime.listBotIndex());
+        return true;
+      }
+      if (req.method === "GET" && pathname === "/api/gateway/bots/threads") {
+        sendJson(200, { threads: this.botRuntime.listBotThreads() });
+        return true;
+      }
       if (req.method === "POST" && pathname === "/api/gateway/bots/reload") {
         sendJson(200, this.botRuntime.reload());
         return true;
       }
       const botThreadMatch = pathname.match(/^\/api\/gateway\/bots\/([^/]+)\/threads$/);
+      if (req.method === "GET" && botThreadMatch) {
+        const botId = decodeURIComponent(botThreadMatch[1]);
+        if (!this.botRuntime.bots.has(botId)) sendJson(404, { error: "bot_not_found" });
+        else sendJson(200, { botId, threads: this.botRuntime.listBotThreads(botId) });
+        return true;
+      }
       if (req.method === "POST" && botThreadMatch) {
         const out = await this.botRuntime.startThread(decodeURIComponent(botThreadMatch[1]));
         if (out) sendJson(201, out);
