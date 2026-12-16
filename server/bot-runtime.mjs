@@ -26,6 +26,8 @@ export function defaultCalendarsDir() {
 const THREAD_KEY_PREFIX = "bots.thread.";
 const VERIFIED_STATUSES = new Set(["pass", "fail", "review"]);
 const MODEL_LIST_TTL_MS = 5 * 60_000;
+// listBots only: MCP status is slow (seconds). Guards before a run always query live.
+const MCP_STATUS_TTL_MS = 30_000;
 const SILENT_SKIPS = new Set(["market_closed"]);
 const GUARDED_CLIENT_METHODS = new Set(["thread/resume", "thread/fork", "turn/start"]);
 // Methods that execute on a thread but whose params cannot carry the bot sandbox: refused on bot threads.
@@ -204,6 +206,8 @@ export class BotRuntime {
     this.getEngine = getEngine;
     /** model/list result per engine instance (M-3); failures are never cached. */
     this.modelListCache = null;
+    this.mcpStatusCache = null;
+    this.mcpStatusInflight = null;
     /** Threads whose first-turn rules are claimed by a turn in flight (M-2); in memory on purpose. */
     this.firstTurnClaims = new Set();
     this.botsDir = botsDir;
@@ -223,6 +227,7 @@ export class BotRuntime {
   }
 
   reload(nowMs = this.now()) {
+    this.mcpStatusCache = null;
     const res = loadBots({
       botsDir: this.botsDir,
       homeDir: this.homeDir,
@@ -261,6 +266,25 @@ export class BotRuntime {
       if (!cursor) break;
     }
     return out;
+  }
+
+  /** Shared, briefly cached MCP status for listBots: concurrent callers share one query; failures are not cached. */
+  async listMcpServersCached() {
+    const engine = this.getEngine();
+    const c = this.mcpStatusCache;
+    if (c && c.engine === engine && this.now() - c.at < MCP_STATUS_TTL_MS) return c.servers;
+    const f = this.mcpStatusInflight;
+    if (f && f.engine === engine) return f.promise;
+    const promise = this.listMcpServers()
+      .then((servers) => {
+        this.mcpStatusCache = { engine, at: this.now(), servers };
+        return servers;
+      })
+      .finally(() => {
+        if (this.mcpStatusInflight?.promise === promise) this.mcpStatusInflight = null;
+      });
+    this.mcpStatusInflight = { engine, promise };
+    return promise;
   }
 
   async checkBotDependencies(bot, mcpServers = undefined) {
@@ -782,7 +806,7 @@ export class BotRuntime {
     let mcpServers = [];
     if ([...this.bots.values()].some((b) => b.requires.mcp.length)) {
       try {
-        mcpServers = await this.listMcpServers();
+        mcpServers = await this.listMcpServersCached();
       } catch {
         mcpServers = [];
       }

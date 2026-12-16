@@ -939,3 +939,53 @@ describe("bot index / thread list / latest results (T2)", () => {
     expect(list.bots[0].automations[0].lastResult).toEqual({ status: "skipped", reason: "late", at: WED, runId: null, threadId: null, quiet: false });
   });
 });
+
+describe("dependency status cache for listBots (e2e follow-up)", () => {
+  const mcpCalls = () => engine.methods().filter((m) => m === "mcpServerStatus/list").length;
+
+  it("concurrent listBots share one in-flight MCP query, and the result is cached for 30s", async () => {
+    let clock = WED;
+    const rt = make({ now: () => clock });
+    rt.reload();
+    const before = mcpCalls();
+    await Promise.all([rt.listBots(), rt.listBots(), rt.listBots()]);
+    expect(mcpCalls() - before).toBe(1);
+    clock += 29_000;
+    await rt.listBots();
+    expect(mcpCalls() - before).toBe(1);
+    clock += 2_000;
+    await rt.listBots();
+    expect(mcpCalls() - before).toBe(2);
+  });
+
+  it("pre-run guards never use the cache, and reload drops it", async () => {
+    const rt = make({ now: () => WED });
+    rt.reload();
+    await rt.listBots();
+    const n = mcpCalls();
+    await rt.dryRun("demo-bot", "daily", WED);
+    expect(mcpCalls()).toBe(n + 1);
+    rt.reload();
+    await rt.listBots();
+    expect(mcpCalls()).toBe(n + 2);
+  });
+
+  it("a failed MCP query is not cached", async () => {
+    const rt = make({ now: () => WED });
+    rt.reload();
+    const orig = engine.request.bind(engine);
+    let fail = true;
+    engine.request = async (method: string, params?: unknown) => {
+      if (method === "mcpServerStatus/list" && fail) {
+        engine.requests.push({ method, params: {} });
+        throw new Error("down");
+      }
+      return orig(method, params);
+    };
+    const before = mcpCalls();
+    await rt.listBots();
+    fail = false;
+    await rt.listBots();
+    expect(mcpCalls() - before).toBe(2);
+  });
+});

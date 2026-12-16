@@ -151,7 +151,7 @@ bot 的 run 收到 turn/completed 后核验，这时不再发通用的「Autonom
 
 | 方法和路径 | 说明 |
 |---|---|
-| `GET /api/gateway/bots` | bot 列表（不含人设全文，只给字数）、依赖状态、各自动化的 trigger 状态与最近结果 `lastResult`、校验错误、休市日历年份。依赖状态要查 MCP，可能要几秒 |
+| `GET /api/gateway/bots` | bot 列表（不含人设全文，只给字数）、依赖状态、各自动化的 trigger 状态与最近结果 `lastResult`、校验错误、休市日历年份。依赖状态要查 MCP，可能要几秒；结果缓存 30 秒，并发请求共用一次查询，`reload` 会清掉缓存。运行前守卫始终实时查询，不用这份缓存 |
 | `GET /api/gateway/bots/index` | 导航用的轻量索引：`{rootExists, bots[{id, name, automations[{key, name, triggerId, enabled, nextRunAt, lastRunAt, lastResult}]}], errors[{id, errors}], threadCounts}`。不调用引擎（不查 MCP），供侧边栏使用 |
 | `GET /api/gateway/bots/threads` | 全部 bot 会话映射 `{threads[{threadId, botId, createdAt, blocked}]}`，按 createdAt 倒序；不调用引擎 |
 | `GET /api/gateway/bots/:id/threads` | 单个 bot 的会话映射 `{botId, threads}`；bot 不存在时返回 404 `bot_not_found` |
