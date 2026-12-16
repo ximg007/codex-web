@@ -1,0 +1,106 @@
+# 自动化二级菜单与机器人入口 Implementation Plan
+
+> **For Codex:** REQUIRED SUB-SKILL: 按 superpowers:executing-plans 逐任务执行；每个任务走 test-driven-development（先看到测试失败再写实现）；宣称完成前走 verification-before-completion；合并前做一次全分支代码审查。
+
+**Goal:** 左侧「自动化」变成可展开的二级菜单，「机器人」下列出全部 bot；点 bot 进入它的详情页，先看到「新会话」和历史会话，交互参照 Grokbot。
+
+**Architecture:** 子页面改为 URL 路由（`/automation/:section`、`/automation/bots/:botId`）。网关新增三个只读接口：轻量 bot 索引（不做依赖检查）、按 bot 列出会话映射、每个自动化的最近结果（来自 botVerified / botSkipped 事件）。前端新增 `AutomationNav`（侧边栏二级菜单）、`BotDetailPage`，以及 bot 线程标记。bot 定义仍以文件为唯一来源，界面不做编辑。
+
+**Tech Stack:** React 19 + react-router 7、Node 22 ESM、node:sqlite、vitest + Testing Library、playwright-core。不新增 npm 依赖。
+
+**基线:** worktree `../codex-web-bot-nav`（分支 feat/bot-sidebar-nav @ ef8b116），`npx vitest run`：97 个文件 / 734 个用例全部通过。
+
+---
+
+## 0. 对照来源：Grokbot 1.11.3 的实际界面
+
+证据：Grok Bot 主窗口截图（窗口号 11683）的文字识别，以及 app.asar 前端包 zh-CN 文案表（chunk-agents-*.js）对应到组件文件。截图和解包文件放在仓库外的 /private/tmp/grokbot-ui，不进仓库。
+
+| Grokbot | 证据 | 本次处理 |
+|---|---|---|
+| 侧边栏每个 bot 一行，点击直接进入它的对话 | 截图：Engineering Lead、旅游达人、闲鱼比价… | 「机器人」下逐个列出 bot，点击进详情页 |
+| bot 行下有最后一条消息预览 | 截图 | 不做：侧边栏 224px 再嵌两层放不下；预览放到详情页的会话列表 |
+| 「新建 Bot」 | 截图、文案 | 不做：定义以文件为准 |
+| 置顶区、拖到此处置顶 | sand-pinned-grid、文案「已置顶的 Bot」 | 不做：只有 7 个 bot，按定义顺序固定排列 |
+| 未读筛选「没有未读的 Bot / 显示全部 Bot」 | 文案 | 做简化版：bot 有未读会话时显示未读点，不做筛选 |
+| 管理页：Bot 描述、例行任务（运行中/已暂停）、任务、更新、文件 | chunk-bot-manage-screen | 详情页：会话、自动化、定义三个区 |
+| 例行任务：指令、何时运行、暂停/恢复、测试、编辑、删除 | chunk-automation-detail-panel | 预演、立即运行、启用开关；不做编辑和删除（定义只读，删除已被 M-9 禁止） |
+| 「最近运行 / 上次运行失败 / 还没有运行记录」 | 文案 | 每个自动化显示最近结果：通过、未通过、待复核、跳过、还没有运行记录 |
+
+## 1. 验收标准（外部标准）
+
+1. `npm run check`、`npm run verify:contract`、`npm run build` 退出码都是 0；`npm run test:e2e:smoke` 全部通过。
+2. 数据对账：侧边栏 bot 数 = `~/.local/share/codex-web/bots` 下的目录数（7）；每个 bot 的会话数 = gateway_settings 中 `bots.thread.*` 里该 bot 的条数。
+3. 性能：`GET /api/gateway/bots/index` 在生产上实测 ≤ 300 ms（curl -w %{time_total}，连测 5 次取最大值）。
+4. 无障碍：展开按钮有 `aria-expanded` 和 `aria-controls`，当前页有 `aria-current="page"`；只用键盘可以展开菜单、进入 bot、开新会话。
+5. 安全不退化：现有 bot 守护测试全部通过；新接口全部只读，并且走 server.mjs 的 Origin 校验。
+6. 对照 §0 逐项核对，没做的写明原因。
+
+## 2. 文件结构
+
+```
+server/store.mjs                      # + listSettingsByPrefix
+server/bot-runtime.mjs                # + listBotIndex / listBotThreads / latestResults
+server/gateway.mjs                    # + GET /api/gateway/bots/index、/bots/threads、/bots/:id/threads
+src/lib/gateway-api.ts                # + fetchBotIndex / fetchBotThreads / fetchAllBotThreads 与类型
+src/lib/bot-nav.ts (+test)            # 纯函数：路由常量、bot 状态点、会话排序
+src/hooks/useBotIndex.ts              # 侧边栏与线程标记共用的 bot 索引和线程映射（带缓存与刷新）
+src/components/AutomationNav.tsx (+test)   # 侧边栏二级菜单
+src/pages/BotDetailPage.tsx (+test)   # /automation/bots/:botId
+src/pages/AutomationPage.tsx          # 标签状态改为 URL
+src/App.tsx                           # 路由与菜单接入
+src/components/BotsPanel.tsx          # bot 名字链接到详情页；最近结果
+src/components/SidebarSessions.tsx、src/pages/ChatPage.tsx   # bot 线程标记
+scripts/e2e-smoke-lib.mjs             # 冒烟路由更新
+docs/bots.md                          # 接口文档
+```
+
+## 3. 行为规格
+
+### 3.1 接口（全部 GET、只读）
+- `GET /api/gateway/bots/index` → `{rootExists, bots:[{id, name, sandbox, errorCount:0, automations:[{key, name, triggerId, enabled, nextRunAt, lastResult}]}], errors:[{id}], threadCounts:{[botId]: n}}`。不调用 mcpServerStatus/list。
+- `GET /api/gateway/bots/threads` → `{threads:[{threadId, botId, createdAt, blocked}]}`，用于聊天页标记。
+- `GET /api/gateway/bots/:id/threads` → 同上，只含该 bot；bot 不存在返回 404 `bot_not_found`。按 createdAt 倒序。
+- `lastResult`：该 trigger 最近一条 botVerified 或 botSkipped 事件 → `{status: "pass"|"fail"|"review"|"skipped", reason, at, runId, threadId, quiet}`；没有事件为 null。`GET /api/gateway/bots` 同样带上 lastResult。
+- 映射值缺 botId 或不是对象的条目忽略。
+
+### 3.2 路由
+- `/automation` → 重定向到 `/automation/triggers`（replace）。
+- `/automation/triggers | bots | channels | queue` 对应原四个标签；未知 section 重定向到 triggers。
+- `/automation/bots/:botId` → BotDetailPage；未知 botId 显示「未找到这个机器人」和返回总览的链接。
+
+### 3.3 侧边栏 AutomationNav
+- 展开态：「自动化」行 = 链接（去 /automation/triggers）+ 展开按钮。子项：触发器与蓝图、机器人（右侧数字为 bot 数，自带展开按钮）、渠道与远程审批、后台任务队列。
+- 机器人展开后逐个列出 bot：名字 + 状态点。状态优先级：定义校验失败（红）> 最近结果未通过（红）> 有未读会话（强调色）> 有启用的定时运行（绿）> 无。点击去 `/automation/bots/:id`。校验失败的 bot 也列出（来自 errors），点进去显示错误。
+- 当前地址在 /automation/* 下时自动展开对应层级；用户手动收起的状态存 localStorage（`codex-nav-automation`、`codex-nav-bots`）。
+- 收起的侧边栏：「自动化」图标是按钮，点击打开浮层菜单（同样的子项和 bot），Escape 或点外部关闭，焦点回到按钮。
+- 移动端抽屉与展开态一致。
+- 索引加载失败：机器人子项照常显示，bot 列表位置显示「加载失败 · 重试」。
+
+### 3.4 BotDetailPage
+- 顶部：bot 名、id、沙箱；主按钮「新会话」→ POST /bots/:id/threads 成功后跳转返回的 path。
+- 会话：来自 /bots/:id/threads，逐个用 thread/read（includeTurns:false）补名称和预览，按 updatedAt 倒序；读取失败的显示「会话已不可用」。被封锁的线程标「已封锁」。未读的加未读点。空列表显示「还没有会话」。
+- 自动化：复用 BotsPanel 的行（预演、立即运行、启用开关），加最近结果。
+- 定义：cwd、沙箱、可写目录、推理、依赖状态（单独调 GET /api/gateway/bots 取依赖，慢也不阻塞上面两区）。
+
+### 3.5 bot 线程标记
+- `useBotThreads` 拿 /bots/threads 的映射。SidebarSessions 的会话行、ChatPage 标题旁显示 bot 名小标签。新会话创建后刷新映射。
+
+## 4. 任务（TDD）
+- **T1 store.listSettingsByPrefix**：前缀匹配、LIKE 通配符转义（`_`、`%`）、坏 JSON 跳过。
+- **T2 BotRuntime.listBotThreads / latestResults / listBotIndex**：映射按 bot 过滤与排序；最近结果取最新事件、skip 与 verified 混排；索引不调用 mcpServerStatus/list。
+- **T3 网关路由**：三个接口 + /bots 带 lastResult；404；Mock 引擎断言没有 mcpServerStatus/list 请求。
+- **T4 bot-nav 纯函数**：状态点优先级、会话排序、section 解析。
+- **T5 AutomationPage 路由化**：URL 决定标签；点击标签改 URL；/automation 重定向。
+- **T6 AutomationNav**：展开/收起、aria 属性、自动展开、localStorage、收起态浮层、加载失败重试。
+- **T7 BotDetailPage**：新会话跳转、会话列表排序与不可用、自动化最近结果、未知 bot。
+- **T8 线程标记**：SidebarSessions 与 ChatPage。
+- **T9 冒烟与文档**：e2e 路由、docs/bots.md。
+- **T10 全量验证**：§1 的 1–5 条，记录结果。
+- **T11 代码审查**：全分支一次。
+- **T12 合并、部署、生产实测**：对账、性能、真点。
+
+## 5. 决策记录
+- 侧边栏 bot 按定义顺序固定排列，不按最近活动排序 —— 导航位置稳定比实时排序重要；代价：常用 bot 不会浮到上面。
+- 不做置顶、筛选、新建、编辑、头像 —— 7 个 bot 用不上置顶；定义以文件为准，现有漂移守护依赖这一点。
+- 会话名称由前端用 thread/read 补 —— 网关映射里没有名称，复用现有客户端调用；代价：会话多时请求多，列表上限 50。
