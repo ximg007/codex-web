@@ -110,3 +110,30 @@ export function automationRoute(pathname: string): AutomationRoute | null {
 export function isConfigSection(pathname: string): boolean {
   return automationRoute(pathname)?.kind === "config";
 }
+
+export interface BotThreadLabel {
+  botId: string;
+  name: string;
+}
+
+/**
+ * threadId → bot label for tagging sessions. Bots whose definition failed validation (or that no longer exist) still
+ * label their threads, using the id as the name. Malformed rows are skipped; the first mapping for a thread wins.
+ */
+export function botThreadLabels(
+  index: BotIndexResponse | null,
+  threads: readonly (BotThreadEntry | null | undefined)[] | null | undefined,
+): Map<string, BotThreadLabel> {
+  const names = new Map<string, string>();
+  for (const bot of index?.bots ?? []) {
+    if (!bot || typeof bot.id !== "string" || !bot.id) continue;
+    names.set(bot.id, typeof bot.name === "string" && bot.name.trim() ? bot.name : bot.id);
+  }
+  const out = new Map<string, BotThreadLabel>();
+  for (const t of threads ?? []) {
+    if (!t || typeof t.threadId !== "string" || !t.threadId || typeof t.botId !== "string" || !t.botId) continue;
+    if (out.has(t.threadId)) continue;
+    out.set(t.threadId, { botId: t.botId, name: names.get(t.botId) ?? t.botId });
+  }
+  return out;
+}

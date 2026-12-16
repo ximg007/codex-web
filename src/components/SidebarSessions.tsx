@@ -23,6 +23,8 @@ import {
   useCodexThreads,
 } from "@/contexts/CodexContext";
 import { cn } from "@/lib/utils";
+import { BotThreadBadge } from "@/components/BotThreadBadge";
+import { useBotThreadLabels } from "@/components/useBotIndex";
 import {
   buildThreadForkTrees,
   getDescendantIdsPostOrder,
@@ -94,6 +96,7 @@ export function SidebarSessions({ collapsed }: { collapsed: boolean }) {
     threadsLoading,
   } = useCodexThreads();
   const { activeThreadId } = useCodexActiveThread();
+  const botLabels = useBotThreadLabels();
   const navigate = useNavigate();
   const { pathname, search } = useLocation();
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
@@ -559,6 +562,7 @@ export function SidebarSessions({ collapsed }: { collapsed: boolean }) {
                   )}
                   {isChild && <GitFork className="h-3 w-3 shrink-0 text-text-tertiary/80" />}
                   <span className="min-w-0 flex-1 truncate">{title}</span>
+                  <BotThreadBadge label={botLabels.get(thread.id)} className="max-w-[5.5rem]" />
                   <span className="shrink-0 text-[9px] text-text-tertiary">
                     {timeAgoShort(thread.updatedAt)}
                   </span>

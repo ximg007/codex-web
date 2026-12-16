@@ -3,7 +3,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { makeThread } from "@/test/fixtures";
-import { BOTS_CHANGED_EVENT } from "@/components/useBotIndex";
+import { BOTS_CHANGED_EVENT, resetBotIndexStoreForTests } from "@/components/useBotIndex";
 import BotDetailPage from "./BotDetailPage";
 
 const ctx = vi.hoisted(() => ({ unread: new Set<string>(["t2"]), readThread: vi.fn() }));
@@ -82,6 +82,7 @@ describe("BotDetailPage (T7)", () => {
     });
 
   beforeEach(() => {
+    resetBotIndexStoreForTests();
     calls = [];
     enabled = false;
     botsPending = false;

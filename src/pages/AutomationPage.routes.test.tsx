@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import AutomationPage from "./AutomationPage";
+import { resetBotIndexStoreForTests } from "@/components/useBotIndex";
 
 vi.mock("@/contexts/CodexContext", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/contexts/CodexContext")>()),
@@ -48,6 +49,7 @@ describe("AutomationPage routes (T5)", () => {
     Promise.resolve({ ok: true, status: 200, text: () => Promise.resolve(JSON.stringify(data)), json: () => Promise.resolve(data) });
 
   beforeEach(() => {
+    resetBotIndexStoreForTests();
     fetchMock.mockReset();
     fetchMock.mockImplementation((url: string) => {
       if (url === "/api/gateway/triggers") return json({ triggers: [] });

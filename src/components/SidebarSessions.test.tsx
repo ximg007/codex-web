@@ -1,4 +1,6 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { within as withinEl } from "@testing-library/react";
+import { resetBotIndexStoreForTests } from "@/components/useBotIndex";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { SidebarSessions } from "./SidebarSessions";
@@ -277,5 +279,43 @@ describe("SidebarSessions context menu", () => {
 
     const collapsedSeeAllBtn = screen.getByRole("button", { name: "查看全部会话" });
     expect(collapsedSeeAllBtn.getAttribute("aria-current")).toBe("page");
+  });
+});
+
+describe("SidebarSessions bot tags (T8)", () => {
+  beforeEach(() => {
+    resetBotIndexStoreForTests();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) =>
+        Promise.resolve({
+          ok: true,
+          status: 200,
+          text: () =>
+            Promise.resolve(
+              JSON.stringify(
+                url === "/api/gateway/bots/index"
+                  ? { rootExists: true, bots: [{ id: "demo-bot", name: "示例 bot", automations: [] }], errors: [], threadCounts: { "demo-bot": 1 } }
+                  : url === "/api/gateway/bots/threads"
+                    ? { threads: [{ threadId: "thread-beta-5678", botId: "demo-bot", createdAt: 1, blocked: false }] }
+                    : {},
+              ),
+            ),
+        }),
+      ),
+    );
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("tags bot sessions with the bot name and leaves other sessions alone", async () => {
+    render(
+      <MemoryRouter initialEntries={["/chat"]}>
+        <SidebarSessions collapsed={false} />
+      </MemoryRouter>,
+    );
+    const beta = screen.getByText("Beta Unread").closest("button")!;
+    await waitFor(() => expect(withinEl(beta).getByText("示例 bot")).toBeTruthy());
+    const alpha = screen.getByText("Alpha Session").closest("button")!;
+    expect(withinEl(alpha).queryByText("示例 bot")).toBeNull();
   });
 });

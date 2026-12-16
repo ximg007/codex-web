@@ -28,6 +28,7 @@ import {
   useCodexRuntime,
 } from "@/contexts/CodexContext";
 import { cn, formatTime } from "@/lib/utils";
+import { BotThreadBadgeFor } from "@/components/BotThreadBadge";
 import type {
   PendingServerRequest,
   SandboxMode,
@@ -1939,6 +1940,7 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
               {state.threadName || "新对话"}
             </button>
           )}
+          <BotThreadBadgeFor threadId={state.threadId} link className="shrink-0 text-[10px]" />
           <span className="shrink-0 font-mono text-[10px] text-text-tertiary">
             {state.threadId.slice(0, 8)}
           </span>
