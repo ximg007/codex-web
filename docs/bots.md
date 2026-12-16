@@ -183,6 +183,10 @@ bot 的 run 收到 turn/completed 后核验，这时不再发通用的「Autonom
 - bot 详情页：「新会话」创建后直接跳进对话；会话列表按创建时间取最新 50 条，按最近更新时间排序，标出已封锁、未读和已不可用；依赖状态（要查 MCP）单独加载，不阻塞会话和自动化区。
 - bot 会话在侧边栏会话列表和对话页标题旁显示 bot 名小标签，标题旁的标签可点回 bot 详情页。
 
+#### 会话标题里的会话规则
+
+bot 首轮会把 `buildSessionRules(persona)` 生成的「【会话规则】…<persona>…</persona>」作为单独文本放在用户输入前面，引擎再用第一条用户消息生成 `preview`。为了不在标题里露出人设，前端统一用 `src/lib/session-rules.ts` 的 `stripSessionRules()` 处理后再显示，涉及侧边栏最近会话、全部会话页、bot 详情页会话列表和 Inspector 会话摘要。只改显示，引擎里存的数据不变。规则块被截断（没有 `</persona>`）时返回空串，界面退回默认标题。`SESSION_RULES_HEADER` 由测试和服务端真实输出逐字比对，改服务端文案时测试会失败。
+
 ## 8. 休市日历
 
 `server/data/cn-a-market-closures.json`：
