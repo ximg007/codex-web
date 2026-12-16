@@ -14,6 +14,7 @@ import {
   Monitor,
   MessageCircle,
   Globe,
+  Bot,
 } from "lucide-react";
 import {
   fetchTriggers,
@@ -36,9 +37,10 @@ import {
   type QueuedSubmissionItem,
 } from "@/lib/gateway-api";
 import { AutomationTriggerWizard } from "@/components/AutomationTriggerWizard";
+import { BotsPanel } from "@/components/BotsPanel";
 import { cn } from "@/lib/utils";
 
-type AutomationTab = "triggers" | "channels" | "queue";
+type AutomationTab = "triggers" | "bots" | "channels" | "queue";
 
 const CHANNEL_CARDS: Array<{
   kind: "macos" | "feishu" | "telegram" | "webhook";
@@ -55,6 +57,7 @@ const CHANNEL_CARDS: Array<{
 
 const TABS: Array<{ id: AutomationTab; label: string; icon: typeof Clock }> = [
   { id: "triggers", label: "触发器与蓝图", icon: Clock },
+  { id: "bots", label: "Bots", icon: Bot },
   { id: "channels", label: "渠道与远程审批", icon: Bell },
   { id: "queue", label: "后台任务队列", icon: ListOrdered },
 ];
@@ -72,6 +75,7 @@ function formatTime(ts?: number | null): string {
 
 export default function AutomationPage() {
   const [activeTab, setActiveTab] = useState<AutomationTab>("triggers");
+  const [botsRefreshKey, setBotsRefreshKey] = useState(0);
   const [loading, setLoading] = useState(false);
   const [notice, setNotice] = useState<{ ok: boolean; message: string } | null>(null);
 
@@ -270,7 +274,10 @@ export default function AutomationPage() {
         <h1 className="truncate text-sm font-medium text-text-primary">自动化中心</h1>
         <button
           type="button"
-          onClick={() => void loadTabData(activeTab)}
+          onClick={() => {
+            if (activeTab === "bots") setBotsRefreshKey((n) => n + 1);
+            else void loadTabData(activeTab);
+          }}
           className="flex shrink-0 items-center gap-1.5 rounded-md bg-bg-elevated px-2.5 py-1.5 text-xs text-text-secondary hover:text-text-primary"
         >
           <RefreshCw className={cn("h-3 w-3", loading && "animate-spin")} />
@@ -426,6 +433,8 @@ export default function AutomationPage() {
               </section>
             </div>
           )}
+
+          {activeTab === "bots" && <BotsPanel onNotice={setNotice} refreshKey={botsRefreshKey} />}
 
           {/* TAB 2: CHANNELS & APPROVALS */}
           {activeTab === "channels" && (
