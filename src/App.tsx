@@ -345,7 +345,7 @@ function AppShell() {
           <Suspense fallback={<RouteFallback />}>
             <Routes>
               <Route path="/sessions" element={<ErrorBoundary><SessionsPage /></ErrorBoundary>} />
-              <Route path="/automation" element={<ErrorBoundary><AutomationPage /></ErrorBoundary>} />
+              <Route path="/automation/*" element={<ErrorBoundary><AutomationPage /></ErrorBoundary>} />
               <Route path="/memory" element={<ErrorBoundary><MemoryPage /></ErrorBoundary>} />
               <Route path="/ops" element={<ErrorBoundary><OpsPage /></ErrorBoundary>} />
               <Route path="/tools" element={<ErrorBoundary><ToolsPage /></ErrorBoundary>} />

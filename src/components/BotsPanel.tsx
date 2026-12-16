@@ -1,3 +1,5 @@
+import { Link } from "react-router-dom";
+import { botHref } from "@/lib/bot-nav";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Bot, Eye, Play, Plus, RefreshCw } from "lucide-react";
 import {
@@ -45,7 +47,16 @@ const BTN_ACCENT = cn(BTN, "bg-accent-dim text-accent hover:opacity-90");
 const BTN_MUTED = cn(BTN, "bg-bg-elevated text-text-secondary hover:text-text-primary");
 
 /** Bots migrated from Grokbot: definitions, dependency status, and on-demand / scheduled runs. */
-export function BotsPanel({ onNotice, refreshKey = 0 }: { onNotice: (notice: Notice) => void; refreshKey?: number }) {
+/** `linkNames` turns bot names into links to /automation/bots/:id (needs a router; off by default). */
+export function BotsPanel({
+  onNotice,
+  refreshKey = 0,
+  linkNames = false,
+}: {
+  onNotice: (notice: Notice) => void;
+  refreshKey?: number;
+  linkNames?: boolean;
+}) {
   const [data, setData] = useState<BotsResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
@@ -204,7 +215,13 @@ export function BotsPanel({ onNotice, refreshKey = 0 }: { onNotice: (notice: Not
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div className="min-w-0 space-y-0.5">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-medium text-text-primary">{bot.name}</span>
+                  {linkNames ? (
+                    <Link to={botHref(bot.id)} className="font-medium text-text-primary underline-offset-2 hover:text-accent hover:underline">
+                      {bot.name}
+                    </Link>
+                  ) : (
+                    <span className="font-medium text-text-primary">{bot.name}</span>
+                  )}
                   <span className="font-mono text-[10px] text-text-tertiary">{bot.id}</span>
                   <span
                     className={cn(

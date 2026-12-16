@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { Link, Navigate, useLocation } from "react-router-dom";
 import {
   Clock,
   Bell,
@@ -14,7 +15,6 @@ import {
   Monitor,
   MessageCircle,
   Globe,
-  Bot,
 } from "lucide-react";
 import {
   fetchTriggers,
@@ -38,9 +38,10 @@ import {
 } from "@/lib/gateway-api";
 import { AutomationTriggerWizard } from "@/components/AutomationTriggerWizard";
 import { BotsPanel } from "@/components/BotsPanel";
+import { automationRoute, type ConfigTab } from "@/lib/bot-nav";
 import { cn } from "@/lib/utils";
 
-type AutomationTab = "triggers" | "bots" | "channels" | "queue";
+type AutomationTab = ConfigTab;
 
 const CHANNEL_CARDS: Array<{
   kind: "macos" | "feishu" | "telegram" | "webhook";
@@ -57,7 +58,6 @@ const CHANNEL_CARDS: Array<{
 
 const TABS: Array<{ id: AutomationTab; label: string; icon: typeof Clock }> = [
   { id: "triggers", label: "触发器与蓝图", icon: Clock },
-  { id: "bots", label: "Bots", icon: Bot },
   { id: "channels", label: "渠道与远程审批", icon: Bell },
   { id: "queue", label: "后台任务队列", icon: ListOrdered },
 ];
@@ -74,7 +74,12 @@ function formatTime(ts?: number | null): string {
 }
 
 export default function AutomationPage() {
-  const [activeTab, setActiveTab] = useState<AutomationTab>("triggers");
+  // The URL is the single source of truth: /automation/{triggers|channels|queue} or /automation/bots.
+  const { pathname } = useLocation();
+  const route = automationRoute(pathname);
+  const view: "config" | "bots" | "redirect" =
+    route?.kind === "config" ? "config" : route?.kind === "bots" || route?.kind === "bot" ? "bots" : "redirect";
+  const activeTab: AutomationTab = route?.kind === "config" ? route.tab : "triggers";
   const [botsRefreshKey, setBotsRefreshKey] = useState(0);
   const [loading, setLoading] = useState(false);
   const [notice, setNotice] = useState<{ ok: boolean; message: string } | null>(null);
@@ -125,10 +130,11 @@ export default function AutomationPage() {
   );
 
   useEffect(() => {
+    if (view !== "config") return;
     const controller = new AbortController();
     void loadTabData(activeTab, controller.signal);
     return () => controller.abort();
-  }, [activeTab, loadTabData]);
+  }, [activeTab, loadTabData, view]);
 
   const refreshTriggersList = useCallback(async () => {
     const refreshed = await fetchTriggers();
@@ -267,15 +273,17 @@ export default function AutomationPage() {
     }
   };
 
+  if (view === "redirect") return <Navigate to="/automation/triggers" replace />;
+
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       {/* Header */}
       <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border-subtle px-4 pl-12 lg:pl-4">
-        <h1 className="truncate text-sm font-medium text-text-primary">自动化中心</h1>
+        <h1 className="truncate text-sm font-medium text-text-primary">{view === "bots" ? "机器人" : "全部配置"}</h1>
         <button
           type="button"
           onClick={() => {
-            if (activeTab === "bots") setBotsRefreshKey((n) => n + 1);
+            if (view === "bots") setBotsRefreshKey((n) => n + 1);
             else void loadTabData(activeTab);
           }}
           className="flex shrink-0 items-center gap-1.5 rounded-md bg-bg-elevated px-2.5 py-1.5 text-xs text-text-secondary hover:text-text-primary"
@@ -286,31 +294,31 @@ export default function AutomationPage() {
       </div>
 
       {/* Tabs */}
-      <div className="flex shrink-0 flex-wrap items-center gap-1 border-b border-border-subtle bg-bg-surface/50 px-4 py-2">
-        {TABS.map((tab) => {
-          const Icon = tab.icon;
-          const active = activeTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => {
-                setNotice(null);
-                setActiveTab(tab.id);
-              }}
-              className={cn(
-                "flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs transition-colors",
-                active
-                  ? "bg-accent-dim font-medium text-accent"
-                  : "text-text-secondary hover:bg-bg-elevated hover:text-text-primary",
-              )}
-            >
-              <Icon className="h-3.5 w-3.5" />
-              {tab.label}
-            </button>
-          );
-        })}
-      </div>
+      {view === "config" && (
+        <nav aria-label="配置分区" className="flex shrink-0 flex-wrap items-center gap-1 border-b border-border-subtle bg-bg-surface/50 px-4 py-2">
+          {TABS.map((tab) => {
+            const Icon = tab.icon;
+            const active = activeTab === tab.id;
+            return (
+              <Link
+                key={tab.id}
+                to={`/automation/${tab.id}`}
+                aria-current={active ? "page" : undefined}
+                onClick={() => setNotice(null)}
+                className={cn(
+                  "flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs transition-colors",
+                  active
+                    ? "bg-accent-dim font-medium text-accent"
+                    : "text-text-secondary hover:bg-bg-elevated hover:text-text-primary",
+                )}
+              >
+                <Icon className="h-3.5 w-3.5" />
+                {tab.label}
+              </Link>
+            );
+          })}
+        </nav>
+      )}
 
       {/* Body */}
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
@@ -330,7 +338,7 @@ export default function AutomationPage() {
           )}
 
           {/* TAB 1: TRIGGERS */}
-          {activeTab === "triggers" && (
+          {view === "config" && activeTab === "triggers" && (
             <div className="space-y-4">
               <AutomationTriggerWizard onCreated={refreshTriggersList} onNotice={setNotice} />
 
@@ -434,7 +442,7 @@ export default function AutomationPage() {
             </div>
           )}
 
-          {activeTab === "bots" && <BotsPanel onNotice={setNotice} refreshKey={botsRefreshKey} />}
+          {view === "bots" && <BotsPanel onNotice={setNotice} refreshKey={botsRefreshKey} linkNames />}
 
           {/* TAB 2: CHANNELS & APPROVALS */}
           {activeTab === "channels" && (

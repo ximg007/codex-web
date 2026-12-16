@@ -1,6 +1,7 @@
 import "@testing-library/jest-dom/vitest";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import AutomationPage from "./AutomationPage";
 
 describe("AutomationPage (/automation)", () => {
@@ -91,7 +92,11 @@ describe("AutomationPage (/automation)", () => {
       return mockJsonResponse({});
     });
 
-    render(<AutomationPage />);
+    render(
+      <MemoryRouter initialEntries={["/automation/triggers"]}>
+        <AutomationPage />
+      </MemoryRouter>,
+    );
 
     await waitFor(() => {
       expect(screen.getByText("每日仓库巡检")).toBeInTheDocument();
@@ -122,7 +127,7 @@ describe("AutomationPage (/automation)", () => {
     });
 
     // Switch to Channels tab and run connectivity test
-    fireEvent.click(screen.getByRole("button", { name: "渠道与远程审批" }));
+    fireEvent.click(screen.getByRole("link", { name: "渠道与远程审批" }));
     await waitFor(() => {
       expect(screen.getByText("本机通知")).toBeInTheDocument();
     });

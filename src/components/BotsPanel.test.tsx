@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { BotsPanel } from "./BotsPanel";
 import AutomationPage from "@/pages/AutomationPage";
+import { MemoryRouter } from "react-router-dom";
 
 // Fictional bot only.
 function botsPayload(enabled = false) {
@@ -172,9 +173,18 @@ describe("BotsPanel", () => {
     expect(onNotice).toHaveBeenCalledWith(expect.objectContaining({ ok: true }));
   });
 
-  it("is reachable from the automation page as a Bots tab", async () => {
-    render(<AutomationPage />);
-    fireEvent.click(screen.getByRole("button", { name: "Bots" }));
-    expect(await screen.findByText("示例 bot")).toBeInTheDocument();
+  it("is the robot overview at /automation/bots, with names linking to the detail page", async () => {
+    render(
+      <MemoryRouter initialEntries={["/automation/bots"]}>
+        <AutomationPage />
+      </MemoryRouter>,
+    );
+    expect(await screen.findByRole("link", { name: "示例 bot" })).toHaveAttribute("href", "/automation/bots/demo-bot");
+  });
+
+  it("keeps bot names as plain text without linkNames (no router needed)", async () => {
+    render(<BotsPanel onNotice={vi.fn()} />);
+    await screen.findByText("示例 bot");
+    expect(screen.queryByRole("link", { name: "示例 bot" })).toBeNull();
   });
 });
