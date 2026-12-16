@@ -1526,4 +1526,25 @@ export class GatewayStore {
     const info = this.prepareCached("DELETE FROM gateway_settings WHERE key = ?").run(key);
     return Number(info?.changes ?? 0) > 0;
   }
+
+  /** Settings whose key starts with `prefix` (literal and case-sensitive), ordered by key; unparsable rows are skipped. */
+  listSettingsByPrefix(prefix) {
+    if (typeof prefix !== "string" || !prefix) return [];
+    const pattern = `${prefix.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+    const rows = this.prepareCached(
+      "SELECT key, value_json, updated_at FROM gateway_settings WHERE key LIKE ? ESCAPE '\\' ORDER BY key",
+    ).all(pattern);
+    const out = [];
+    for (const row of rows) {
+      const key = String(row.key);
+      // SQLite LIKE ignores ASCII case; keep the prefix match exact.
+      if (!key.startsWith(prefix)) continue;
+      try {
+        out.push({ key, value: JSON.parse(String(row.value_json)), updatedAt: Number(row.updated_at) });
+      } catch {
+        // skip rows that are not valid JSON
+      }
+    }
+    return out;
+  }
 }

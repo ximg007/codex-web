@@ -65,12 +65,21 @@ docs/bots.md                          # 接口文档
 - 映射值缺 botId 或不是对象的条目忽略。
 
 ### 3.2 路由
+（2026-12-16 用户确认：自动化下只有「全部配置」「机器人」两个子菜单。）
 - `/automation` → 重定向到 `/automation/triggers`（replace）。
-- `/automation/triggers | bots | channels | queue` 对应原四个标签；未知 section 重定向到 triggers。
+- 「全部配置」= 原自动化中心去掉 Bots 标签，保留三个标签：触发器与蓝图 `/automation/triggers`、渠道与远程审批 `/automation/channels`、后台任务队列 `/automation/queue`；未知 section 重定向到 triggers。
+- 「机器人」总览 `/automation/bots`：BotsPanel，页面标题「机器人」，bot 名字链接到详情页。
 - `/automation/bots/:botId` → BotDetailPage；未知 botId 显示「未找到这个机器人」和返回总览的链接。
 
 ### 3.3 侧边栏 AutomationNav
-- 展开态：「自动化」行 = 链接（去 /automation/triggers）+ 展开按钮。子项：触发器与蓝图、机器人（右侧数字为 bot 数，自带展开按钮）、渠道与远程审批、后台任务队列。
+```
+自动化 ▾
+├── 全部配置      /automation/triggers（channels、queue 时同样高亮）
+├── 机器人  7     /automation/bots
+│   ├── ● 智能bot  /automation/bots/stock-picker
+│   └── …（共 7 个）
+```
+- 「自动化」一级是展开按钮（`aria-expanded`、`aria-controls`），点击只折叠/展开，不跳转。「全部配置」「机器人」是链接；「机器人」右侧有数字和自己的折叠按钮，控制 bot 列表。
 - 机器人展开后逐个列出 bot：名字 + 状态点。状态优先级：定义校验失败（红）> 最近结果未通过（红）> 有未读会话（强调色）> 有启用的定时运行（绿）> 无。点击去 `/automation/bots/:id`。校验失败的 bot 也列出（来自 errors），点进去显示错误。
 - 当前地址在 /automation/* 下时自动展开对应层级；用户手动收起的状态存 localStorage（`codex-nav-automation`、`codex-nav-bots`）。
 - 收起的侧边栏：「自动化」图标是按钮，点击打开浮层菜单（同样的子项和 bot），Escape 或点外部关闭，焦点回到按钮。
@@ -91,7 +100,7 @@ docs/bots.md                          # 接口文档
 - **T2 BotRuntime.listBotThreads / latestResults / listBotIndex**：映射按 bot 过滤与排序；最近结果取最新事件、skip 与 verified 混排；索引不调用 mcpServerStatus/list。
 - **T3 网关路由**：三个接口 + /bots 带 lastResult；404；Mock 引擎断言没有 mcpServerStatus/list 请求。
 - **T4 bot-nav 纯函数**：状态点优先级、会话排序、section 解析。
-- **T5 AutomationPage 路由化**：URL 决定标签；点击标签改 URL；/automation 重定向。
+- **T5 AutomationPage 路由化**：URL 决定标签（只剩三个，去掉 Bots）；点击标签改 URL；/automation 重定向；/automation/bots 渲染机器人总览。
 - **T6 AutomationNav**：展开/收起、aria 属性、自动展开、localStorage、收起态浮层、加载失败重试。
 - **T7 BotDetailPage**：新会话跳转、会话列表排序与不可用、自动化最近结果、未知 bot。
 - **T8 线程标记**：SidebarSessions 与 ChatPage。
@@ -104,3 +113,5 @@ docs/bots.md                          # 接口文档
 - 侧边栏 bot 按定义顺序固定排列，不按最近活动排序 —— 导航位置稳定比实时排序重要；代价：常用 bot 不会浮到上面。
 - 不做置顶、筛选、新建、编辑、头像 —— 7 个 bot 用不上置顶；定义以文件为准，现有漂移守护依赖这一点。
 - 会话名称由前端用 thread/read 补 —— 网关映射里没有名称，复用现有客户端调用；代价：会话多时请求多，列表上限 50。
+- 「自动化」一级只做折叠、不跳转 —— 用户要求级联折叠，按 WAI-ARIA disclosure 导航模式，父级是按钮、子级是链接；代价：进自动化页要多点一下「全部配置」。
+- 自动化中心的 Bots 标签移到「机器人」子菜单 —— 用户确认的两项结构，避免同一功能有两个入口；代价：旧的「Bots」标签位置不再有。
