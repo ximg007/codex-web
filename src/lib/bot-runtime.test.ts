@@ -399,3 +399,128 @@ describe("helpers", () => {
     expect(loadMarketCalendars(join(root, "none"))).toEqual({});
   });
 });
+
+describe("client request guard (bot threads)", () => {
+  const WW = (roots: string[]) => ({ type: "workspaceWrite", writableRoots: roots, networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false });
+  const mapped = () => {
+    const rt = make();
+    rt.rememberThread("t-1", "demo-bot", { firstTurnPending: true });
+    return rt;
+  };
+
+  it("ignores non-bot threads and unrelated methods", async () => {
+    const rt = mapped();
+    expect(await rt.prepareClientRequest("thread/resume", { threadId: "other" })).toBeNull();
+    expect(await rt.prepareClientRequest("thread/read", { threadId: "t-1" })).toBeNull();
+    expect(await rt.prepareClientRequest("turn/start", null)).toBeNull();
+  });
+
+  it("restates sandbox, approval, writable roots and persona on resume, overriding the client", async () => {
+    const rt = mapped();
+    const prep = await rt.prepareClientRequest("thread/resume", {
+      threadId: "t-1",
+      sandbox: "danger-full-access",
+      approvalPolicy: "never",
+      excludeTurns: true,
+      config: { sandbox_mode: "danger-full-access", model_verbosity: "low" },
+    });
+    expect(prep).toMatchObject({ botId: "demo-bot", threadId: "t-1", firstTurn: false });
+    expect(prep!.params).toEqual({
+      threadId: "t-1",
+      sandbox: "workspace-write",
+      approvalPolicy: "on-request",
+      excludeTurns: true,
+      developerInstructions: PERSONA,
+      config: { model_verbosity: "low", ...ROOTS() },
+    });
+  });
+
+  it("applies the same restatement to fork", async () => {
+    const prep = await mapped().prepareClientRequest("thread/fork", { threadId: "t-1", sandbox: "danger-full-access" });
+    expect(prep!.params).toMatchObject({ sandbox: "workspace-write", approvalPolicy: "on-request", config: ROOTS(), developerInstructions: PERSONA });
+  });
+
+  it("turn/start forces the sandbox policy, picks the highest effort for the thread model, and prefixes the first turn once", async () => {
+    const rt = mapped();
+    const input = [{ type: "text", text: "你好" }];
+    const prep = await rt.prepareClientRequest(
+      "turn/start",
+      { threadId: "t-1", input, sandboxPolicy: { type: "dangerFullAccess" }, approvalPolicy: "never" },
+      { model: "m-b" },
+    );
+    expect(prep!.firstTurn).toBe(true);
+    expect(prep!.params.sandboxPolicy).toEqual(WW([reports]));
+    expect(prep!.params.approvalPolicy).toBe("on-request");
+    expect(prep!.params.effort).toBe("ultra");
+    expect(prep!.params.input).toEqual([{ type: "text", text: buildSessionRules(PERSONA) }, ...input]);
+    // The prefix counts as delivered only once the request succeeded.
+    expect(rt.getThreadState("t-1")?.firstTurnPending).toBe(true);
+    expect(await rt.verifyClientResult("turn/start", prep, { turn: { id: "x" } })).toEqual({ ok: true });
+    expect(rt.getThreadState("t-1")?.firstTurnPending).toBe(false);
+    const second = await rt.prepareClientRequest("turn/start", { threadId: "t-1", input, effort: "low" }, { model: "m-b" });
+    expect(second!.firstTurn).toBe(false);
+    expect(second!.params.input).toEqual(input);
+    expect(second!.params.effort).toBe("low");
+  });
+
+  it("uses the gateway default model for effort when the thread model is unknown", async () => {
+    const prep = await mapped().prepareClientRequest("turn/start", { threadId: "t-1", input: [] });
+    expect(prep!.params.effort).toBe("max");
+  });
+
+  it("passes a matching sandbox and fails closed on a fallback until a good resume", async () => {
+    const rt = mapped();
+    const prep = await rt.prepareClientRequest("thread/resume", { threadId: "t-1" });
+    expect(await rt.verifyClientResult("thread/resume", prep, { sandbox: WW([reports]) })).toEqual({ ok: true });
+    const bad = await rt.verifyClientResult("thread/resume", prep, { sandbox: { type: "dangerFullAccess" } });
+    expect(bad).toMatchObject({ ok: false, reason: "sandbox_mismatch", threadId: "t-1", botId: "demo-bot" });
+    expect(emit).toHaveBeenCalledWith(
+      "gateway/botSandboxMismatch",
+      expect.objectContaining({ threadId: "t-1", payload: expect.objectContaining({ reason: "sandbox_mismatch" }) }),
+    );
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ title: "告警 · 示例 bot · 沙箱不符" }));
+    await expect(rt.prepareClientRequest("turn/start", { threadId: "t-1", input: [] })).rejects.toThrow(/bot_thread_blocked/);
+    expect(await rt.verifyClientResult("thread/resume", prep, { sandbox: WW([reports]) })).toEqual({ ok: true });
+    expect(await rt.prepareClientRequest("turn/start", { threadId: "t-1", input: [] })).not.toBeNull();
+  });
+
+  it("treats extra or missing writable roots and an unreported sandbox as mismatches", async () => {
+    const rt = mapped();
+    const prep = await rt.prepareClientRequest("thread/resume", { threadId: "t-1" });
+    expect(reasonOf(await rt.verifyClientResult("thread/resume", prep, { sandbox: WW([reports, work]) }))).toBe("writable_roots_mismatch");
+    expect(reasonOf(await rt.verifyClientResult("thread/resume", prep, { sandbox: WW([]) }))).toBe("writable_roots_mismatch");
+    expect(reasonOf(await rt.verifyClientResult("thread/resume", prep, { thread: {} }))).toBe("sandbox_unreported");
+  });
+
+  it("maps a fork to the same bot and verifies the forked thread", async () => {
+    const rt = mapped();
+    const prep = await rt.prepareClientRequest("thread/fork", { threadId: "t-1" });
+    expect(await rt.verifyClientResult("thread/fork", prep, { thread: { id: "t-2" }, sandbox: WW([reports]) })).toEqual({ ok: true });
+    expect(rt.getThreadState("t-2")).toMatchObject({ botId: "demo-bot", firstTurnPending: true });
+    const bad = await rt.verifyClientResult("thread/fork", prep, { thread: { id: "t-3" }, sandbox: { type: "dangerFullAccess" } });
+    expect(bad).toMatchObject({ ok: false, threadId: "t-3" });
+    expect(rt.getThreadState("t-3")?.blocked).toMatchObject({ reason: "sandbox_mismatch" });
+    expect(rt.getThreadState("t-1")?.blocked ?? null).toBeNull();
+  });
+
+  it("falls back to read-only when the bot definition is gone", async () => {
+    const rt = mapped();
+    rt.rememberThread("t-5", "ghost-bot", { firstTurnPending: true });
+    const prep = await rt.prepareClientRequest("thread/resume", { threadId: "t-5", sandbox: "danger-full-access" });
+    expect(prep!.params).toEqual({ threadId: "t-5", sandbox: "read-only", approvalPolicy: "on-request" });
+    const turn = await rt.prepareClientRequest("turn/start", { threadId: "t-5", input: [] });
+    expect(turn!.params.sandboxPolicy).toEqual({ type: "readOnly", networkAccess: false });
+    expect(turn!.firstTurn).toBe(false);
+    expect(turn!.params).not.toHaveProperty("effort");
+    expect(await rt.verifyClientResult("thread/resume", prep, { sandbox: { type: "readOnly", networkAccess: false } })).toEqual({ ok: true });
+  });
+
+  it("read-only bots get no writable-roots config", async () => {
+    patchBot((b) => {
+      b.sandbox = "read-only";
+      b.writableRoots = [];
+    });
+    const prep = await mapped().prepareClientRequest("thread/resume", { threadId: "t-1", config: { sandbox_workspace_write: { writable_roots: ["/"] } } });
+    expect(prep!.params).toEqual({ threadId: "t-1", sandbox: "read-only", approvalPolicy: "on-request", developerInstructions: PERSONA });
+  });
+});

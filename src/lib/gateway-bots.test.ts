@@ -21,6 +21,8 @@ type Req = { method: string; params: Record<string, any> };
 class MockBotEngine implements AgentEnginePort {
   requests: Req[] = [];
   modelId = "mock-model";
+  forceSandbox: Record<string, unknown> | null = null;
+  private forkSeq = 1;
   private notifHandlers = new Set<(m: string, p: unknown) => void>();
   private reqHandlers = new Set<(id: string | number, m: string, p: unknown) => void>();
   private statusHandlers = new Set<(s: EngineStatusSnapshot) => void>();
@@ -69,8 +71,26 @@ class MockBotEngine implements AgentEnginePort {
         ],
       };
     }
+    if (method === "thread/resume") {
+      const p = (params ?? {}) as Record<string, any>;
+      return { thread: { id: p.threadId, ephemeral: true }, sandbox: this.sandboxFor(p) };
+    }
+    if (method === "thread/fork") {
+      const p = (params ?? {}) as Record<string, any>;
+      return { thread: { id: `fork-${this.forkSeq++}`, ephemeral: true }, sandbox: this.sandboxFor(p) };
+    }
     if (method === "mcpServerStatus/list") return { data: [{ name: "tavily", tools: { search: {} } }], nextCursor: null };
     return { ok: true };
+  }
+  // Mirrors the probes: the server echoes requested writable roots; a bare resume falls back to full access.
+  sandboxFor(p: Record<string, any>) {
+    if (this.forceSandbox) return this.forceSandbox;
+    if (p.sandbox === "workspace-write") {
+      const roots = p.config?.sandbox_workspace_write?.writable_roots ?? [];
+      return { type: "workspaceWrite", writableRoots: roots, networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false };
+    }
+    if (p.sandbox === "read-only") return { type: "readOnly", networkAccess: false };
+    return { type: "dangerFullAccess" };
   }
   notify() {}
   respondToServerRequest() {}
@@ -315,5 +335,80 @@ describe("gateway bot wiring", () => {
       env: { ...process.env, CODEX_WEB_BOTS_DIR: join(root, "bots") },
     });
     expect(gateway.botRuntime.botsDir).toBe(join(root, "bots"));
+  });
+});
+
+describe("bot thread guard on the client path", () => {
+  async function botThread() {
+    const h = await startBotHarness();
+    const res = await h.api("POST", "/api/gateway/bots/demo-bot/threads");
+    return { ...h, threadId: res.body.threadId as string };
+  }
+  const reqs = (engine: MockBotEngine, m: string) => engine.requests.filter((r) => r.method === m);
+  const text = (t: string) => [{ type: "text", text: t, text_elements: [] }];
+
+  it("restates the bot sandbox on resume and accepts a matching result", async () => {
+    const { gateway, engine, threadId, reports } = await botThread();
+    const out = (await gateway.executeTrackedClientRequest("thread/resume", { threadId, sandbox: "danger-full-access" })) as {
+      sandbox: { type: string };
+    };
+    expect(out.sandbox.type).toBe("workspaceWrite");
+    expect(reqs(engine, "thread/resume").at(-1)!.params).toMatchObject({
+      threadId,
+      sandbox: "workspace-write",
+      approvalPolicy: "on-request",
+      developerInstructions: gateway.botRuntime.bots.get("demo-bot")?.persona,
+      config: { sandbox_workspace_write: { writable_roots: [reports] } },
+    });
+  });
+
+  it("fails closed on a sandbox fallback and blocks turns until a good resume", async () => {
+    const { gateway, engine, store, sent, threadId } = await botThread();
+    engine.forceSandbox = { type: "dangerFullAccess" };
+    await expect(gateway.executeTrackedClientRequest("thread/resume", { threadId })).rejects.toThrow(/sandbox/);
+    await waitFor(() => eventsOf(store, "gateway/botSandboxMismatch").length === 1);
+    await waitFor(() => sent.some((s) => s.body.title === "告警 · 示例 bot · 沙箱不符"));
+    const before = reqs(engine, "turn/start").length;
+    await expect(gateway.executeTrackedClientRequest("turn/start", { threadId, input: text("hi") })).rejects.toThrow(/bot_thread_blocked/);
+    expect(reqs(engine, "turn/start")).toHaveLength(before);
+    expect(store.getActiveRunForThread(threadId)).toBeNull();
+    engine.forceSandbox = null;
+    await gateway.executeTrackedClientRequest("thread/resume", { threadId });
+    await gateway.executeTrackedClientRequest("turn/start", { threadId, input: text("hi") });
+    expect(reqs(engine, "turn/start")).toHaveLength(before + 1);
+  });
+
+  it("prefixes only the first interactive turn and always forces sandboxPolicy and effort", async () => {
+    const { gateway, engine, threadId, reports } = await botThread();
+    const input = text("第一问");
+    await gateway.executeTrackedClientRequest("turn/start", { threadId, input });
+    const first = reqs(engine, "turn/start").at(-1)!;
+    expect(first.params.input[0].text).toContain("【会话规则】");
+    expect(first.params.input.slice(1)).toEqual(input);
+    expect(first.params.sandboxPolicy).toMatchObject({ type: "workspaceWrite", writableRoots: [reports] });
+    expect(first.params.approvalPolicy).toBe("on-request");
+    expect(first.params.effort).toBe("max");
+    engine.emitNotification("turn/completed", { threadId, turn: { id: "bot-turn-1", status: "completed" } });
+    await gateway.executeTrackedClientRequest("turn/start", { threadId, input });
+    const second = reqs(engine, "turn/start").at(-1)!;
+    expect(second.params.input).toEqual(input);
+    expect(second.params.sandboxPolicy).toMatchObject({ type: "workspaceWrite" });
+  });
+
+  it("maps a forked bot thread to the same bot", async () => {
+    const { gateway, threadId } = await botThread();
+    const out = (await gateway.executeTrackedClientRequest("thread/fork", { threadId })) as { thread: { id: string } };
+    expect(out.thread.id).not.toBe(threadId);
+    expect(gateway.botRuntime.getThreadBot(out.thread.id)).toBe("demo-bot");
+  });
+
+  it("leaves non-bot threads untouched", async () => {
+    const { gateway, engine } = await startBotHarness();
+    await gateway.executeTrackedClientRequest("thread/resume", { threadId: "plain-1" });
+    const p = reqs(engine, "thread/resume").at(-1)!.params;
+    expect(p).not.toHaveProperty("sandbox");
+    expect(p).not.toHaveProperty("developerInstructions");
+    await gateway.executeTrackedClientRequest("turn/start", { threadId: "plain-1", input: text("hi") });
+    expect(reqs(engine, "turn/start").at(-1)!.params).not.toHaveProperty("sandboxPolicy");
   });
 });

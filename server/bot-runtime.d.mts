@@ -9,6 +9,7 @@ export function defaultCalendarsDir(): string;
 export function defaultBotSkillsRoot(env?: Record<string, string | undefined>): string;
 export function loadMarketCalendars(dir: string): Record<string, MarketCalendar>;
 export function pickHighestEffort(supported: unknown): string | null;
+export function sandboxMismatch(expected: Record<string, unknown>, reported: unknown): string | null;
 export function buildSessionRules(persona: string): string;
 export function lastAgentMessageFromEvents(
   events: ReadonlyArray<{ kind: string; payload?: unknown }> | null | undefined,
@@ -22,6 +23,17 @@ export interface BotThreadState {
   botId: string;
   firstTurnPending: boolean;
   createdAt: number;
+  blocked?: { reason: string; at: number } | null;
+}
+
+export interface BotClientPrep {
+  botId: string;
+  threadId: string;
+  method: string;
+  firstTurn: boolean;
+  firstTurnPending: boolean;
+  expected: Record<string, unknown>;
+  params: Record<string, any>;
 }
 
 export type BotLoadError = { id: string; dir: string; errors: string[] };
@@ -67,6 +79,15 @@ export class BotRuntime {
   getThreadState(threadId: string): BotThreadState | null;
   getThreadBot(threadId: string): string | null;
   onTriggerFired(payload: unknown): void;
+  resolveEffort(effort: string | null | undefined, modelOverride?: string | null): Promise<string | null>;
+  expectedSandbox(bot: LoadedBot | null | undefined): { mode: "read-only" | "workspace-write"; policy: Record<string, unknown> };
+  updateThreadState(threadId: string, patch: Partial<BotThreadState>): void;
+  prepareClientRequest(
+    method: string,
+    params: unknown,
+    opts?: { model?: string | null },
+  ): Promise<BotClientPrep | null>;
+  verifyClientResult(method: string, prep: BotClientPrep | null, result: unknown): Promise<{ ok: true } | ({ ok: false; reason: string } & Record<string, unknown>)>;
   onTriggerSkipped(payload: unknown): Promise<Record<string, unknown> | null>;
   onRunCompleted(run: BotRunLike): Promise<(DeliverableResult & Record<string, unknown>) | null>;
 }

@@ -1177,6 +1177,16 @@ export class CodexGateway {
       }
     }
     params = this.applyLogicalFastTier(method, params);
+    // Bot threads: restate sandbox/persona on resume and fork, force sandboxPolicy/effort and the first-turn rules
+    // on turn/start. A blocked bot thread throws here, before any run is created.
+    let botPrep = null;
+    if (method === "thread/resume" || method === "thread/fork" || method === "turn/start") {
+      const botThreadId = extractThreadId(params);
+      const knownModel =
+        (typeof params?.model === "string" && params.model.trim()) || (botThreadId ? this.threadModels.get(botThreadId) : null) || null;
+      botPrep = await this.botRuntime.prepareClientRequest(method, params, { model: knownModel });
+      if (botPrep) params = botPrep.params;
+    }
     let trackedRun = null;
     let preTurnCkpt = null;
     if (method === "thread/start" || method === "thread/resume" || method === "thread/fork") {
@@ -1206,6 +1216,10 @@ export class CodexGateway {
     }
 
     const result = await this.forwardClientRequest(method, params);
+    if (botPrep) {
+      const check = await this.botRuntime.verifyClientResult(method, botPrep, result);
+      if (!check.ok) throw new Error(`bot_sandbox_mismatch: ${check.reason}`);
+    }
     if (result && typeof result === "object") {
       const resThreadId = extractThreadId(result) || extractThreadId(params);
       const resCwd = result.cwd || result.thread?.cwd || params?.cwd;
