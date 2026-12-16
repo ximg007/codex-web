@@ -1,0 +1,52 @@
+{
+  "schemaVersion": 1,
+  "id": "demo-bot",
+  "name": "示例 bot",
+  "source": {
+    "grokbotId": "00000000-0000-0000-0000-000000000000",
+    "personaSha256": "5475c8cbd0a5f27a1aedba017414152a80b09743ed4f1a231573acdc4f55feb1"
+  },
+  "cwd": "~/Projects/demo",
+  "sandbox": "workspace-write",
+  "writableRoots": [
+    "~/Projects/demo/reports"
+  ],
+  "effort": "highest",
+  "requires": {
+    "skills": [
+      "grokbot-demo"
+    ],
+    "mcp": [
+      "tavily"
+    ],
+    "paths": [
+      "~/Projects/demo"
+    ]
+  },
+  "budget": {
+    "maxWallClockMs": 1800000,
+    "maxTotalTokens": 600000,
+    "maxTurns": 20
+  },
+  "automations": [
+    {
+      "key": "daily",
+      "name": "示例日报",
+      "cron": "35 15 * * 1-5",
+      "timezone": "Asia/Shanghai",
+      "promptFile": "automations/daily.md",
+      "guards": {
+        "tradingDay": "cn-a",
+        "maxLatenessMs": 7200000
+      },
+      "deliverable": {
+        "kind": "file",
+        "dir": "~/Projects/demo/reports",
+        "glob": "*.md",
+        "mustContain": [
+          "as_of"
+        ]
+      }
+    }
+  ]
+}
