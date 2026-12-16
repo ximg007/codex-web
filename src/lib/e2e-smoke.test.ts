@@ -8,16 +8,26 @@ import {
 } from "../../scripts/e2e-smoke-lib.mjs";
 
 describe("P18 Playwright E2E Smoke suite specification & helpers", () => {
-  it("covers all 6 core routes and forbids /sessions in top navigation", () => {
+  it("covers all core routes (automation split into 全部配置 / 机器人) and forbids /sessions in top navigation", () => {
     expect(CORE_SMOKE_ROUTES.map((r) => r.path)).toEqual([
       "/chat",
-      "/automation",
+      "/automation/triggers",
+      "/automation/bots",
       "/memory",
       "/ops",
       "/tools",
       "/config",
     ]);
     expect(FORBIDDEN_TOP_NAV_PATHS).toContain("/sessions");
+    const triggers = CORE_SMOKE_ROUTES.find((r) => r.path === "/automation/triggers");
+    expect(triggers?.expectedText).toEqual(expect.arrayContaining(["全部配置"]));
+    expect(triggers?.expectedSelectors).toEqual(expect.arrayContaining(['nav[aria-label="配置分区"]']));
+    const bots = CORE_SMOKE_ROUTES.find((r) => r.path === "/automation/bots");
+    expect(bots?.expectedSelectors).toEqual(expect.arrayContaining(["main h1"]));
+    expect(bots?.expectedText).toEqual(expect.arrayContaining(["机器人"]));
+    // the sidebar disclosure for 自动化 must be present on every automation route
+    for (const r of [triggers, bots]) expect(r?.expectedSelectors).toEqual(expect.arrayContaining(["aside button[aria-expanded]"]));
+    expect(CORE_SMOKE_ROUTES.some((r) => r.expectedText.includes("自动化中心"))).toBe(false);
     const configRoute = CORE_SMOKE_ROUTES.find((r) => r.path === "/config");
     expect(configRoute?.expectedText).toEqual(
       expect.arrayContaining(["配置管理", "账号用量统计", "实验特性开关", "内核引擎切换"]),

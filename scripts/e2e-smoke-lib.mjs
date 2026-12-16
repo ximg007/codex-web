@@ -9,9 +9,15 @@ export const CORE_SMOKE_ROUTES = Object.freeze([
     expectedSelectors: ["main", "textarea"],
   },
   {
-    path: "/automation",
-    expectedText: ["自动化中心"],
-    expectedSelectors: ["main"],
+    // /automation redirects here; the sidebar 自动化 disclosure is expanded on every /automation/* route
+    path: "/automation/triggers",
+    expectedText: ["全部配置"],
+    expectedSelectors: ["main", 'nav[aria-label="配置分区"]', "aside button[aria-expanded]"],
+  },
+  {
+    path: "/automation/bots",
+    expectedText: ["机器人"],
+    expectedSelectors: ["main", "main h1", "aside button[aria-expanded]"],
   },
   {
     path: "/memory",

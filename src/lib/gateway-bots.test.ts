@@ -598,3 +598,151 @@ describe("bot trigger path and thread hardening", () => {
     expect(reqs(engine, "thread/compact/start")).toHaveLength(1);
   });
 });
+
+describe("bot navigation endpoints (T3)", () => {
+  it("GET /bots/index lists bots, automations with lastResult and thread counts without any engine call", async () => {
+    const { engine, api } = await startBotHarness();
+    engine.requests = [];
+    const res = await api("GET", "/api/gateway/bots/index");
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({
+      rootExists: true,
+      bots: [
+        {
+          id: "demo-bot",
+          name: "示例 bot",
+          automations: [
+            { key: "daily", name: "示例日报", triggerId: TRIGGER_ID, enabled: false, nextRunAt: null, lastRunAt: null, lastResult: null },
+          ],
+        },
+      ],
+      errors: [],
+      threadCounts: { "demo-bot": 0 },
+    });
+    expect(res.text).not.toContain(personaLine);
+    expect(engine.methods()).toEqual([]);
+  });
+
+  it("counts and lists threads started through the bot endpoint", async () => {
+    const { engine, api } = await startBotHarness();
+    const started = await api("POST", "/api/gateway/bots/demo-bot/threads");
+    expect(started.status).toBe(201);
+    const threadId = started.body.threadId as string;
+    engine.requests = [];
+    const idx = await api("GET", "/api/gateway/bots/index");
+    expect(idx.body.threadCounts).toEqual({ "demo-bot": 1 });
+    const all = await api("GET", "/api/gateway/bots/threads");
+    expect(all.status).toBe(200);
+    expect(all.body.threads).toEqual([{ threadId, botId: "demo-bot", createdAt: expect.any(Number), blocked: false }]);
+    const one = await api("GET", "/api/gateway/bots/demo-bot/threads");
+    expect(one.status).toBe(200);
+    expect(one.body).toEqual({ botId: "demo-bot", threads: all.body.threads });
+    expect(engine.methods()).toEqual([]);
+  });
+
+  it("returns 404 bot_not_found for an unknown bot's threads", async () => {
+    const { api } = await startBotHarness();
+    const res = await api("GET", "/api/gateway/bots/ghost/threads");
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: "bot_not_found" });
+  });
+
+  it("GET /bots carries lastResult from the newest skip or verification", async () => {
+    const { store, api } = await startBotHarness();
+    store.appendEvent({
+      source: "gateway",
+      kind: "gateway/botSkipped",
+      payload: { triggerId: TRIGGER_ID, reason: "dependency_missing", detail: {} },
+    });
+    const res = await api("GET", "/api/gateway/bots");
+    expect(res.body.bots[0].automations[0].lastResult).toMatchObject({ status: "skipped", reason: "dependency_missing" });
+  });
+});
+
+describe("shared client reads (e2e follow-up)", () => {
+  type Fwd = (method: string, params?: unknown) => Promise<unknown>;
+  const fwdOf = (gateway: unknown): Fwd => {
+    const g = gateway as { forwardClientRequest: Fwd };
+    return g.forwardClientRequest.bind(g);
+  };
+
+  it("concurrent identical mcpServerStatus/list and account/rateLimits/read share one engine request", async () => {
+    const { gateway, engine } = await startBotHarness();
+    const fwd = fwdOf(gateway);
+    const n = (m: string) => engine.requests.filter((r) => r.method === m).length;
+    const mcp0 = n("mcpServerStatus/list");
+    const rl0 = n("account/rateLimits/read");
+    const results = await Promise.all([
+      fwd("mcpServerStatus/list", {}),
+      fwd("mcpServerStatus/list", {}),
+      fwd("mcpServerStatus/list", {}),
+    ]);
+    expect(n("mcpServerStatus/list") - mcp0).toBe(1);
+    expect(results[1]).toEqual(results[0]);
+    await fwd("mcpServerStatus/list", { threadId: "t-x" });
+    expect(n("mcpServerStatus/list") - mcp0).toBe(2);
+    await Promise.all([fwd("account/rateLimits/read", {}), fwd("account/rateLimits/read", {})]);
+    expect(n("account/rateLimits/read") - rl0).toBe(1);
+    await fwd("account/rateLimits/read", {});
+    expect(n("account/rateLimits/read") - rl0).toBe(2); // rate limits: shared in flight only, never cached
+  });
+
+  it("MCP status is cached for 15s; config writes drop it; failures are not cached", async () => {
+    const { gateway, engine } = await startBotHarness();
+    const fwd = fwdOf(gateway);
+    const n = () => engine.requests.filter((r) => r.method === "mcpServerStatus/list").length;
+    const base = n();
+    await fwd("mcpServerStatus/list", {});
+    await fwd("mcpServerStatus/list", {});
+    expect(n() - base).toBe(1);
+    await fwd("config/mcpServer/reload", undefined);
+    await fwd("mcpServerStatus/list", {});
+    expect(n() - base).toBe(2);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 16_000);
+    try {
+      await fwd("mcpServerStatus/list", {});
+      expect(n() - base).toBe(3);
+    } finally {
+      clock.mockRestore();
+    }
+    const spy = vi.spyOn(engine, "request");
+    spy.mockImplementationOnce((async (m: string) => {
+      engine.requests.push({ method: m, params: {} });
+      throw new Error("down");
+    }) as never);
+    await expect(fwd("mcpServerStatus/list", { threadId: "t-fail" })).rejects.toThrow("down");
+    spy.mockRestore();
+    await fwd("mcpServerStatus/list", { threadId: "t-fail" });
+    expect(n() - base).toBe(5);
+  });
+});
+
+describe("bot routes reject malformed ids (T11 review)", () => {
+  it("returns 400 for a malformed percent-encoding and keeps serving", async () => {
+    const { api } = await startBotHarness();
+    expect((await api("GET", "/api/gateway/bots/%E0%A4%A/threads")).status).toBe(400);
+    expect((await api("POST", "/api/gateway/bots/%E0%A4%A/threads")).status).toBe(400);
+    expect((await api("POST", "/api/gateway/bots/%E0%A4%A/run", { automationKey: "daily" })).status).toBe(400);
+    expect((await api("GET", "/api/gateway/bots/index")).status).toBe(200);
+  });
+});
+
+describe("MCP-changing methods drop shared reads (T11 review)", () => {
+  it("plugin install/uninstall/reconcile and MCP OAuth login invalidate the MCP status cache, including the bot runtime's", async () => {
+    const { gateway, engine } = await startBotHarness();
+    const g = gateway as unknown as { forwardClientRequest: (m: string, p?: unknown) => Promise<unknown>; botRuntime: { invalidateMcpStatus: () => void } };
+    const fwd = g.forwardClientRequest.bind(g);
+    const n = () => engine.requests.filter((r) => r.method === "mcpServerStatus/list").length;
+    const spy = vi.spyOn(g.botRuntime, "invalidateMcpStatus");
+    for (const write of ["plugin/install", "plugin/uninstall", "plugin/reconcile", "mcpServer/oauth/login"]) {
+      await fwd("mcpServerStatus/list", {});
+      const before = n();
+      await fwd("mcpServerStatus/list", {});
+      expect(n()).toBe(before);
+      await fwd(write, {});
+      await fwd("mcpServerStatus/list", {});
+      expect(n(), write).toBe(before + 1);
+    }
+    expect(spy).toHaveBeenCalled();
+  });
+});

@@ -24,7 +24,10 @@ export function defaultCalendarsDir() {
   return join(process.cwd(), "server", "data");
 }
 const THREAD_KEY_PREFIX = "bots.thread.";
+const VERIFIED_STATUSES = new Set(["pass", "fail", "review"]);
 const MODEL_LIST_TTL_MS = 5 * 60_000;
+// listBots only: MCP status is slow (seconds). Guards before a run always query live.
+const MCP_STATUS_TTL_MS = 30_000;
 const SILENT_SKIPS = new Set(["market_closed"]);
 const GUARDED_CLIENT_METHODS = new Set(["thread/resume", "thread/fork", "turn/start"]);
 // Methods that execute on a thread but whose params cannot carry the bot sandbox: refused on bot threads.
@@ -203,6 +206,10 @@ export class BotRuntime {
     this.getEngine = getEngine;
     /** model/list result per engine instance (M-3); failures are never cached. */
     this.modelListCache = null;
+    this.mcpStatusCache = null;
+    this.mcpStatusInflight = null;
+    /** Bumped on every invalidation so a query that started earlier cannot write its result back. */
+    this.mcpStatusGen = 0;
     /** Threads whose first-turn rules are claimed by a turn in flight (M-2); in memory on purpose. */
     this.firstTurnClaims = new Set();
     this.botsDir = botsDir;
@@ -222,6 +229,7 @@ export class BotRuntime {
   }
 
   reload(nowMs = this.now()) {
+    this.invalidateMcpStatus();
     const res = loadBots({
       botsDir: this.botsDir,
       homeDir: this.homeDir,
@@ -260,6 +268,33 @@ export class BotRuntime {
       if (!cursor) break;
     }
     return out;
+  }
+
+  /** Drop the listBots MCP status cache; an in-flight query still resolves for its callers but is not cached. */
+  invalidateMcpStatus() {
+    this.mcpStatusGen += 1;
+    this.mcpStatusCache = null;
+    this.mcpStatusInflight = null;
+  }
+
+  /** Shared, briefly cached MCP status for listBots: concurrent callers share one query; failures are not cached. */
+  async listMcpServersCached() {
+    const engine = this.getEngine();
+    const c = this.mcpStatusCache;
+    if (c && c.engine === engine && this.now() - c.at < MCP_STATUS_TTL_MS) return c.servers;
+    const f = this.mcpStatusInflight;
+    if (f && f.engine === engine) return f.promise;
+    const gen = this.mcpStatusGen;
+    const promise = this.listMcpServers()
+      .then((servers) => {
+        if (gen === this.mcpStatusGen) this.mcpStatusCache = { engine, at: this.now(), servers };
+        return servers;
+      })
+      .finally(() => {
+        if (this.mcpStatusInflight?.promise === promise) this.mcpStatusInflight = null;
+      });
+    this.mcpStatusInflight = { engine, promise };
+    return promise;
   }
 
   async checkBotDependencies(bot, mcpServers = undefined) {
@@ -696,11 +731,92 @@ export class BotRuntime {
     return record;
   }
 
+  /**
+   * Bot threads from the thread mapping, without engine calls. Newest first; rows without a numeric createdAt sort
+   * last; ties break on threadId so the order is stable. Rows that are not a bot mapping are ignored.
+   */
+  listBotThreads(botId = null) {
+    const out = [];
+    for (const { key, value } of this.store.listSettingsByPrefix(THREAD_KEY_PREFIX)) {
+      const threadId = key.slice(THREAD_KEY_PREFIX.length);
+      if (!threadId || !value || typeof value !== "object" || typeof value.botId !== "string" || !value.botId) continue;
+      if (botId != null && value.botId !== botId) continue;
+      const createdAt = Number.isFinite(value.createdAt) ? value.createdAt : null;
+      out.push({ threadId, botId: value.botId, createdAt, blocked: Boolean(value.blocked) });
+    }
+    const rank = (t) => (t.createdAt === null ? -Infinity : t.createdAt);
+    out.sort((a, b) => (rank(b) === rank(a) ? a.threadId.localeCompare(b.threadId) : rank(b) - rank(a)));
+    return out;
+  }
+
+  /**
+   * Newest verification or skip per bot trigger, read from the gateway's own events (most recent 500 of each kind).
+   * Map<triggerId, {status: pass|fail|review|skipped, reason, at, runId, threadId, quiet}>.
+   */
+  latestResults() {
+    const events = [
+      ...this.store.listEventsLatest({ source: "gateway", kind: "gateway/botVerified", limit: 500 }),
+      ...this.store.listEventsLatest({ source: "gateway", kind: "gateway/botSkipped", limit: 500 }),
+    ].sort((a, b) => b.seq - a.seq);
+    const out = new Map();
+    for (const ev of events) {
+      const p = ev.payload;
+      if (!p || typeof p !== "object" || !parseBotTriggerId(p.triggerId) || out.has(p.triggerId)) continue;
+      let entry = null;
+      if (ev.kind === "gateway/botSkipped") {
+        entry = { status: "skipped", reason: typeof p.reason === "string" ? p.reason : null, runId: null, threadId: null, quiet: false };
+      } else if (VERIFIED_STATUSES.has(p.status)) {
+        const reason = Array.isArray(p.reasons) && typeof p.reasons[0] === "string" ? p.reasons[0] : null;
+        entry = {
+          status: p.status,
+          reason,
+          runId: typeof p.runId === "string" ? p.runId : null,
+          threadId: typeof p.threadId === "string" ? p.threadId : null,
+          quiet: p.quiet === true,
+        };
+      }
+      if (entry) out.set(p.triggerId, { ...entry, at: ev.createdAt });
+    }
+    return out;
+  }
+
+  /** Trigger state and last result for one automation; shared by listBots and listBotIndex. */
+  automationState(botId, automationKey, results) {
+    const triggerId = botTriggerId(botId, automationKey);
+    const t = this.store.getTrigger(triggerId);
+    return {
+      triggerId,
+      enabled: Boolean(t?.enabled),
+      nextRunAt: t?.nextRunAt ?? null,
+      lastRunAt: t?.lastRunAt ?? null,
+      lastResult: results.get(triggerId) ?? null,
+    };
+  }
+
+  /** Cheap listing for navigation: no MCP or other engine calls (listBots can take seconds). */
+  listBotIndex() {
+    const results = this.latestResults();
+    const threadCounts = {};
+    for (const id of this.bots.keys()) threadCounts[id] = 0;
+    for (const t of this.listBotThreads()) threadCounts[t.botId] = (threadCounts[t.botId] ?? 0) + 1;
+    return {
+      rootExists: this.rootExists,
+      bots: [...this.bots.values()].map((bot) => ({
+        id: bot.id,
+        name: bot.name,
+        automations: bot.automations.map((a) => ({ key: a.key, name: a.name, ...this.automationState(bot.id, a.key, results) })),
+      })),
+      errors: this.errors.map((e) => ({ id: e.id, errors: e.errors })),
+      threadCounts,
+    };
+  }
+
   async listBots() {
+    const results = this.latestResults();
     let mcpServers = [];
     if ([...this.bots.values()].some((b) => b.requires.mcp.length)) {
       try {
-        mcpServers = await this.listMcpServers();
+        mcpServers = await this.listMcpServersCached();
       } catch {
         mcpServers = [];
       }
@@ -720,22 +836,15 @@ export class BotRuntime {
         requires: bot.requires,
         budget: bot.budget,
         dependencies: await this.checkBotDependencies(bot, mcpServers),
-        automations: bot.automations.map((a) => {
-          const triggerId = botTriggerId(bot.id, a.key);
-          const t = this.store.getTrigger(triggerId);
-          return {
-            key: a.key,
-            name: a.name,
-            cron: a.cron,
-            timezone: a.timezone,
-            guards: a.guards,
-            deliverable: a.deliverable,
-            triggerId,
-            enabled: Boolean(t?.enabled),
-            nextRunAt: t?.nextRunAt ?? null,
-            lastRunAt: t?.lastRunAt ?? null,
-          };
-        }),
+        automations: bot.automations.map((a) => ({
+          key: a.key,
+          name: a.name,
+          cron: a.cron,
+          timezone: a.timezone,
+          guards: a.guards,
+          deliverable: a.deliverable,
+          ...this.automationState(bot.id, a.key, results),
+        })),
       });
     }
     return {

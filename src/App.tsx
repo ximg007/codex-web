@@ -26,6 +26,7 @@ import {
   type ThemeId,
 } from "@/lib/theme";
 import ErrorBoundary from "@/components/ErrorBoundary";
+import { AutomationNav } from "@/components/AutomationNav";
 import { SidebarSessions } from "@/components/SidebarSessions";
 import ThemeSwitcher from "@/components/ThemeSwitcher";
 import ChatPage from "@/pages/ChatPage";
@@ -169,6 +170,7 @@ function Sidebar() {
       {/* Nav items */}
       <nav className="py-2 space-y-0.5">
         {NAV_ITEMS.map((item) => {
+          if (item.path === "/automation") return <AutomationNav key={item.path} collapsed={collapsed} />;
           const active = pathname === item.path || pathname.startsWith(item.path + "/");
           const Icon = item.icon;
           const targetTo =
@@ -345,7 +347,7 @@ function AppShell() {
           <Suspense fallback={<RouteFallback />}>
             <Routes>
               <Route path="/sessions" element={<ErrorBoundary><SessionsPage /></ErrorBoundary>} />
-              <Route path="/automation" element={<ErrorBoundary><AutomationPage /></ErrorBoundary>} />
+              <Route path="/automation/*" element={<ErrorBoundary><AutomationPage /></ErrorBoundary>} />
               <Route path="/memory" element={<ErrorBoundary><MemoryPage /></ErrorBoundary>} />
               <Route path="/ops" element={<ErrorBoundary><OpsPage /></ErrorBoundary>} />
               <Route path="/tools" element={<ErrorBoundary><ToolsPage /></ErrorBoundary>} />

@@ -153,6 +153,7 @@ export class GatewayStore {
   getSetting<T = unknown>(key: string, fallback?: T): T;
   setSetting(key: string, value: unknown, updatedAt?: number): void;
   deleteSetting(key: string): boolean;
+  listSettingsByPrefix<T = unknown>(prefix: string): Array<{ key: string; value: T; updatedAt: number }>;
 }
 
 export interface TurnCheckpointRecord {

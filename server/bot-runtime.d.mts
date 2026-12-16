@@ -44,6 +44,37 @@ export interface BotClientPrep {
 
 export type BotLoadError = { id: string; dir: string; errors: string[] };
 
+export interface BotThreadEntry {
+  threadId: string;
+  botId: string;
+  createdAt: number | null;
+  blocked: boolean;
+}
+
+export interface BotLastResult {
+  status: "pass" | "fail" | "review" | "skipped";
+  reason: string | null;
+  at: number;
+  runId: string | null;
+  threadId: string | null;
+  quiet: boolean;
+}
+
+export interface BotAutomationState {
+  triggerId: string;
+  enabled: boolean;
+  nextRunAt: number | null;
+  lastRunAt: number | null;
+  lastResult: BotLastResult | null;
+}
+
+export interface BotIndex {
+  rootExists: boolean;
+  bots: Array<{ id: string; name: string; automations: Array<{ key: string; name: string } & BotAutomationState> }>;
+  errors: Array<{ id: string; errors: string[] }>;
+  threadCounts: Record<string, number>;
+}
+
 export interface BotRunLike {
   runId: string;
   threadId: string;
@@ -71,14 +102,19 @@ export class BotRuntime {
   rootExists: boolean;
   botsDir: string;
   reload(nowMs?: number): { rootExists: boolean; bots: string[]; errors: BotLoadError[]; sync: BotSyncResult };
+  invalidateMcpStatus(): void;
   listBots(): Promise<{
     rootExists: boolean;
     botsDir: string;
-    bots: Array<Record<string, unknown>>;
+    bots: Array<Record<string, unknown> & { automations: Array<Record<string, unknown> & BotAutomationState> }>;
     errors: BotLoadError[];
     calendars: Array<{ market: string; years: string[] }>;
     warnings: string[];
   }>;
+  listBotThreads(botId?: string | null): BotThreadEntry[];
+  latestResults(): Map<string, BotLastResult>;
+  automationState(botId: string, automationKey: string, results: Map<string, BotLastResult>): BotAutomationState;
+  listBotIndex(): BotIndex;
   calendarWarnings(nowMs?: number): string[];
   checkTriggerThread(
     bot: LoadedBot,

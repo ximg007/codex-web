@@ -31,6 +31,13 @@ import {
   shouldMapFastMethod,
 } from "./fast-mode-map.mjs";
 
+// Reads every page issues when it connects; slow at the daemon (seconds), so identical in-flight queries are shared.
+const CLIENT_READ_SHARED = new Set(["mcpServerStatus/list", "account/rateLimits/read"]);
+// Short cache on top of sharing (MCP status only). Any config/* write or engine swap drops it.
+const CLIENT_READ_TTL_MS = { "mcpServerStatus/list": 15_000 };
+// Client methods besides config/* writes that change MCP servers or their auth: they drop the cache too.
+const MCP_STATE_WRITES = new Set(["mcpServer/oauth/login", "plugin/install", "plugin/uninstall", "plugin/reconcile"]);
+
 export { DEFAULT_NEW_THREAD_MODEL };
 
 export function resolveDefaultNewThreadModel(env = process.env) {
@@ -1152,7 +1159,49 @@ export class CodexGateway {
     return descendingTurns.reverse();
   }
 
+  /** Share one engine request per (method, params) among browser clients; failures are never cached. */
+  sharedClientRead(method, params) {
+    const engine = this.engine;
+    const key = `${method} ${JSON.stringify(params ?? {})}`;
+    const ttl = CLIENT_READ_TTL_MS[method] ?? 0;
+    this.clientReadCache ??= new Map();
+    this.clientReadInflight ??= new Map();
+    this.clientReadGen ??= 0;
+    const cached = this.clientReadCache.get(key);
+    if (cached && cached.engine === engine && Date.now() - cached.at < ttl) return Promise.resolve(cached.result);
+    const running = this.clientReadInflight.get(key);
+    if (running && running.engine === engine) return running.promise;
+    const gen = this.clientReadGen;
+    const promise = engine
+      .request(method, params)
+      .then((result) => {
+        if (ttl > 0 && gen === this.clientReadGen) this.clientReadCache.set(key, { engine, at: Date.now(), result });
+        return result;
+      })
+      .finally(() => {
+        if (this.clientReadInflight.get(key)?.promise === promise) this.clientReadInflight.delete(key);
+      });
+    this.clientReadInflight.set(key, { engine, promise });
+    return promise;
+  }
+
+  invalidateClientReads() {
+    this.clientReadGen = (this.clientReadGen ?? 0) + 1;
+    this.clientReadCache?.clear();
+    this.clientReadInflight?.clear();
+    this.botRuntime?.invalidateMcpStatus?.();
+  }
+
   async forwardClientRequest(method, params) {
+    if (CLIENT_READ_SHARED.has(method)) return this.sharedClientRead(method, params);
+    if (typeof method === "string" && ((method.startsWith("config/") && method !== "config/read") || MCP_STATE_WRITES.has(method))) {
+      this.invalidateClientReads();
+      try {
+        return await this.engine.request(method, params);
+      } finally {
+        this.invalidateClientReads();
+      }
+    }
     if (method === "config/read") {
       const result = await this.engine.request(method, params);
       const configuredModel = result?.config?.model;
@@ -1848,11 +1897,26 @@ export class CodexGateway {
         sendJson(200, await this.botRuntime.listBots());
         return true;
       }
+      // Navigation endpoints: no engine calls, so the sidebar never waits on MCP status (listBots can take seconds).
+      if (req.method === "GET" && pathname === "/api/gateway/bots/index") {
+        sendJson(200, this.botRuntime.listBotIndex());
+        return true;
+      }
+      if (req.method === "GET" && pathname === "/api/gateway/bots/threads") {
+        sendJson(200, { threads: this.botRuntime.listBotThreads() });
+        return true;
+      }
       if (req.method === "POST" && pathname === "/api/gateway/bots/reload") {
         sendJson(200, this.botRuntime.reload());
         return true;
       }
       const botThreadMatch = pathname.match(/^\/api\/gateway\/bots\/([^/]+)\/threads$/);
+      if (req.method === "GET" && botThreadMatch) {
+        const botId = decodeURIComponent(botThreadMatch[1]);
+        if (!this.botRuntime.bots.has(botId)) sendJson(404, { error: "bot_not_found" });
+        else sendJson(200, { botId, threads: this.botRuntime.listBotThreads(botId) });
+        return true;
+      }
       if (req.method === "POST" && botThreadMatch) {
         const out = await this.botRuntime.startThread(decodeURIComponent(botThreadMatch[1]));
         if (out) sendJson(201, out);
