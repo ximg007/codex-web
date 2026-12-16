@@ -1,0 +1,401 @@
+// @vitest-environment node
+import { describe, it, expect, beforeEach, afterEach, vi, type Mock } from "vitest";
+import { appendFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { GatewayStore } from "../../server/store.mjs";
+import {
+  BotRuntime,
+  buildSessionRules,
+  pickHighestEffort,
+  lastAgentMessageFromEvents,
+  loadMarketCalendars,
+} from "../../server/bot-runtime.mjs";
+
+// Fictional fixture and fictional calendar only.
+const FIXTURE = fileURLToPath(new URL("../../server/fixtures/bots/demo-bot", import.meta.url));
+const PERSONA = readFileSync(join(FIXTURE, "persona.md"), "utf8");
+const TZ = "Asia/Shanghai";
+const ID = "bot:demo-bot:daily";
+const WED = Date.parse("2026-12-16T07:35:00Z"); // Wed 15:35 CST
+const SAT = Date.parse("2026-12-19T07:35:00Z");
+const HOLIDAY = Date.parse("2026-12-30T07:35:00Z"); // Wed, closed in the fictional calendar
+const NEXT_YEAR = Date.parse("2027-01-06T07:35:00Z"); // Wed, year not in calendar
+
+type Req = { method: string; params: Record<string, unknown> };
+class FakeEngine {
+  requests: Req[] = [];
+  mcp: unknown[] = [{ name: "tavily", tools: { search: {} } }];
+  failModelList = false;
+  async request(method: string, params?: unknown) {
+    this.requests.push({ method, params: (params ?? {}) as Record<string, unknown> });
+    if (method === "model/list") {
+      if (this.failModelList) throw new Error("down");
+      return {
+        data: [
+          {
+            id: "m-a",
+            model: "m-a",
+            isDefault: true,
+            supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "max" }, { reasoningEffort: "high" }],
+          },
+          { id: "m-b", model: "m-b", isDefault: false, supportedReasoningEfforts: [{ reasoningEffort: "medium" }, { reasoningEffort: "ultra" }] },
+        ],
+      };
+    }
+    if (method === "mcpServerStatus/list") return { data: this.mcp, nextCursor: null };
+    if (method === "thread/start") return { thread: { id: "t-1" } };
+    return {};
+  }
+  methods() {
+    return this.requests.map((r) => r.method);
+  }
+}
+
+let root: string;
+let work: string;
+let reports: string;
+let botDir: string;
+let store: InstanceType<typeof GatewayStore>;
+let engine: FakeEngine;
+let model: string | null;
+type EmitFn = (kind: string, ev: { threadId: string | null; runId: string | null; payload: Record<string, unknown> }) => void;
+type NotifyFn = (p: Record<string, unknown>) => Promise<unknown>;
+type RunStatus = NonNullable<Parameters<GatewayStore["createRun"]>[0]["status"]>;
+let emit: Mock<EmitFn>;
+let notify: Mock<NotifyFn>;
+
+function patchBot(fn: (b: Record<string, any>) => void) {
+  const p = join(botDir, "bot.json");
+  const b = JSON.parse(readFileSync(p, "utf8"));
+  fn(b);
+  writeFileSync(p, JSON.stringify(b, null, 2));
+}
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), "bot-runtime-"));
+  work = join(root, "work");
+  reports = join(work, "reports");
+  mkdirSync(reports, { recursive: true });
+  mkdirSync(join(root, "skills", "grokbot-demo"), { recursive: true });
+  writeFileSync(join(root, "skills", "grokbot-demo", "SKILL.md"), "# demo\n");
+  mkdirSync(join(root, "cal"));
+  writeFileSync(
+    join(root, "cal", "cn-a-market-closures.json"),
+    JSON.stringify({
+      market: "cn-a",
+      timeZone: TZ,
+      years: {
+        "2026": {
+          closures: ["2026-12-30"],
+          source: { title: "测试用虚构日历", url: "https://example.invalid/cal", recordedAt: "2026-12-16" },
+        },
+      },
+    }),
+  );
+  botDir = join(root, "bots", "demo-bot");
+  cpSync(FIXTURE, botDir, { recursive: true });
+  patchBot((b) => {
+    b.cwd = work;
+    b.writableRoots = [reports];
+    b.requires = { paths: [work], skills: ["grokbot-demo"], mcp: ["tavily"] };
+    b.automations[0].deliverable = { kind: "file", dir: reports, glob: "*.md", mustContain: ["as_of"] };
+  });
+  store = new GatewayStore(join(root, "gateway.db"));
+  engine = new FakeEngine();
+  model = null;
+  emit = vi.fn<EmitFn>();
+  notify = vi.fn<NotifyFn>(async () => []);
+});
+afterEach(() => {
+  store.close();
+  rmSync(root, { recursive: true, force: true });
+});
+
+function make() {
+  const rt = new BotRuntime({
+    store,
+    getEngine: () => engine,
+    botsDir: join(root, "bots"),
+    calendarsDir: join(root, "cal"),
+    skillsRoot: join(root, "skills"),
+    homeDir: root,
+    localTimeZone: TZ,
+    getModel: () => model,
+    emit,
+    notify,
+    now: () => WED,
+  });
+  rt.reload();
+  return rt;
+}
+
+const fire = (rt: BotRuntime, at: number, scheduledFor: number | null = at, triggerId = ID) =>
+  rt.prepareFire({
+    trigger: { ...(store.getTrigger(triggerId) ?? {}), triggerId },
+    eventPayload: scheduledFor === null ? {} : { scheduledFor },
+    firedAt: at,
+  });
+const reasonOf = (r: unknown) => (r as { reason?: string } | null)?.reason;
+const ROOTS = () => ({ sandbox_workspace_write: { writable_roots: [reports] } });
+
+describe("reload / listBots", () => {
+  it("syncs a disabled trigger and lists the bot with dependency status, without the persona text", async () => {
+    const rt = make();
+    expect(store.getTrigger(ID)).toMatchObject({ enabled: false, cwd: work, sandboxProfile: "workspace-write" });
+    const list = await rt.listBots();
+    expect(list.rootExists).toBe(true);
+    expect(list.errors).toEqual([]);
+    expect(list.calendars).toEqual([{ market: "cn-a", years: ["2026"] }]);
+    expect(list.bots).toHaveLength(1);
+    expect(list.bots[0]).toMatchObject({
+      id: "demo-bot",
+      name: "示例 bot",
+      personaChars: PERSONA.length,
+      dependencies: { ok: true, missing: [] },
+      automations: [{ key: "daily", name: "示例日报", triggerId: ID, enabled: false, nextRunAt: null, lastRunAt: null }],
+    });
+    expect(list.bots[0]).not.toHaveProperty("persona");
+  });
+
+  it("isolates a broken bot into errors", () => {
+    mkdirSync(join(root, "bots", "broken"));
+    writeFileSync(join(root, "bots", "broken", "bot.json"), "{");
+    const res = make().reload();
+    expect(res.bots).toEqual(["demo-bot"]);
+    expect(res.errors.map((e) => e.id)).toEqual(["broken"]);
+  });
+});
+
+describe("prepareFire", () => {
+  it("returns null for non-bot triggers without touching the engine", async () => {
+    const rt = make();
+    expect(await rt.prepareFire({ trigger: { triggerId: "3f1c-uuid" }, eventPayload: {}, firedAt: WED })).toBeNull();
+    expect(engine.requests).toEqual([]);
+  });
+
+  it("injects persona, writable roots, highest effort and the first-turn rules on a trading day", async () => {
+    const res = await fire(make(), WED);
+    expect(res).toEqual({
+      threadStart: { developerInstructions: PERSONA, config: ROOTS() },
+      threadResume: { config: ROOTS() },
+      turnStart: { effort: "max" },
+      inputPrefix: [{ type: "text", text: buildSessionRules(PERSONA) }],
+      meta: { botId: "demo-bot", automationKey: "daily" },
+    });
+    expect(buildSessionRules(PERSONA)).toContain("会话规则");
+    expect(buildSessionRules(PERSONA)).toContain(PERSONA.trimEnd());
+  });
+
+  it("resolves highest effort against the model the gateway will use", async () => {
+    model = "m-b";
+    expect(await fire(make(), WED)).toMatchObject({ turnStart: { effort: "ultra" } });
+  });
+
+  it("passes an explicit effort through and omits the prefix for developer-only delivery", async () => {
+    patchBot((b) => {
+      b.effort = "high";
+      b.personaDelivery = "developer";
+    });
+    const res = await fire(make(), WED);
+    expect(res).toMatchObject({ turnStart: { effort: "high" }, inputPrefix: [] });
+    expect(engine.methods()).not.toContain("model/list");
+  });
+
+  it("omits effort when the model list is unavailable", async () => {
+    engine.failModelList = true;
+    expect(await fire(make(), WED)).toMatchObject({ turnStart: {} });
+  });
+
+  it("sends no writable-roots config for a read-only bot", async () => {
+    patchBot((b) => {
+      b.sandbox = "read-only";
+      delete b.writableRoots;
+    });
+    expect(await fire(make(), WED)).toMatchObject({ threadStart: { developerInstructions: PERSONA }, threadResume: {} });
+    const res = (await fire(make(), WED)) as { threadStart: Record<string, unknown> };
+    expect(res.threadStart).not.toHaveProperty("config");
+  });
+
+  it.each([
+    ["weekend", SAT, "market_closed"],
+    ["holiday", HOLIDAY, "market_closed"],
+    ["year missing from calendar", NEXT_YEAR, "calendar_missing"],
+  ])("skips on %s", async (_label, at, reason) => {
+    const res = await fire(make(), at);
+    expect(res).toMatchObject({ skip: true, reason, detail: { botId: "demo-bot", automationKey: "daily" } });
+  });
+
+  it("skips a scheduled run that wakes up past maxLatenessMs, but not a manual run", async () => {
+    const rt = make();
+    expect(reasonOf(await fire(rt, WED, WED - 3 * 3_600_000))).toBe("missed_window");
+    expect(reasonOf(await fire(rt, WED, null))).toBeUndefined();
+  });
+
+  it("skips when a required skill or MCP server is missing", async () => {
+    rmSync(join(root, "skills"), { recursive: true, force: true });
+    expect(reasonOf(await fire(make(), WED))).toBe("dependency_missing");
+    mkdirSync(join(root, "skills", "grokbot-demo"), { recursive: true });
+    writeFileSync(join(root, "skills", "grokbot-demo", "SKILL.md"), "# demo\n");
+    engine.mcp = [];
+    const res = await fire(make(), WED);
+    expect(res).toMatchObject({ skip: true, reason: "dependency_missing" });
+  });
+
+  it("fails closed for unknown bots, removed automations and bots that stopped validating", async () => {
+    const rt = make();
+    expect(reasonOf(await fire(rt, WED, WED, "bot:ghost:daily"))).toBe("bot_unavailable");
+    expect(reasonOf(await fire(rt, WED, WED, "bot:demo-bot:weekly"))).toBe("automation_unavailable");
+    appendFileSync(join(botDir, "persona.md"), "\n未登记的改动\n");
+    expect(rt.reload().sync.held).toEqual([ID]);
+    expect(reasonOf(await fire(rt, WED))).toBe("bot_unavailable");
+  });
+});
+
+describe("dryRun", () => {
+  it("reports the launch plan without starting a thread", async () => {
+    const res = await make().dryRun("demo-bot", "daily");
+    expect(res).toMatchObject({
+      ok: true,
+      triggerId: ID,
+      wouldSkip: false,
+      skipReason: null,
+      plan: { cwd: work, sandbox: "workspace-write", approvalPolicy: "on-request", config: ROOTS(), effort: "max" },
+    });
+    expect(String((res.plan as { prompt: string }).prompt)).toContain("as_of");
+    expect(engine.methods()).not.toContain("thread/start");
+    expect(engine.methods()).not.toContain("turn/start");
+  });
+
+  it("shows the skip reason and rejects unknown targets", async () => {
+    const rt = make();
+    expect(await rt.dryRun("demo-bot", "daily", SAT)).toMatchObject({ ok: true, wouldSkip: true, skipReason: "market_closed" });
+    expect(await rt.dryRun("demo-bot", "nope")).toMatchObject({ ok: false, reason: "automation_unavailable" });
+  });
+});
+
+describe("startThread / thread mapping", () => {
+  it("starts an interactive bot thread with persona and sandbox, and remembers it", async () => {
+    const rt = make();
+    expect(await rt.startThread("demo-bot")).toEqual({ threadId: "t-1", botId: "demo-bot", path: "/chat?thread=t-1" });
+    const start = engine.requests.find((r) => r.method === "thread/start");
+    expect(start?.params).toEqual({
+      developerInstructions: PERSONA,
+      config: ROOTS(),
+      cwd: work,
+      sandbox: "workspace-write",
+      approvalPolicy: "on-request",
+    });
+    expect(rt.getThreadBot("t-1")).toBe("demo-bot");
+    expect(rt.getThreadState("t-1")).toMatchObject({ botId: "demo-bot", firstTurnPending: true });
+    expect(await rt.startThread("ghost")).toBeNull();
+  });
+
+  it("passes the gateway model when one is configured", async () => {
+    model = "m-b";
+    await make().startThread("demo-bot");
+    expect(engine.requests.find((r) => r.method === "thread/start")?.params.model).toBe("m-b");
+  });
+
+  it("maps threads started by bot triggers, with the first turn already delivered", () => {
+    const rt = make();
+    rt.onTriggerFired({ triggerId: ID, threadId: "t-9", meta: { botId: "demo-bot", automationKey: "daily" } });
+    rt.onTriggerFired({ triggerId: "3f1c-uuid", threadId: "t-8" });
+    expect(rt.getThreadState("t-9")).toMatchObject({ botId: "demo-bot", firstTurnPending: false });
+    expect(rt.getThreadBot("t-8")).toBeNull();
+  });
+});
+
+describe("onTriggerSkipped", () => {
+  it("records market_closed silently", async () => {
+    await make().onTriggerSkipped({ triggerId: ID, triggerName: "x", reason: "market_closed", detail: {} });
+    expect(emit).toHaveBeenCalledWith("gateway/botSkipped", {
+      threadId: null,
+      runId: null,
+      payload: { triggerId: ID, botId: "demo-bot", automationKey: "daily", reason: "market_closed", detail: {} },
+    });
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it("notifies for other skip reasons and ignores non-bot triggers", async () => {
+    const rt = make();
+    await rt.onTriggerSkipped({ triggerId: ID, reason: "dependency_missing", detail: { missing: ["skill:x"] } });
+    expect(notify).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "跳过 · 示例 bot · 示例日报", message: expect.stringContaining("skill:x") }),
+    );
+    expect(await rt.onTriggerSkipped({ triggerId: "3f1c-uuid", reason: "x" })).toBeNull();
+    expect(emit).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("onRunCompleted", () => {
+  function run(status: RunStatus = "completed", text: string | null = "完成，as_of 已写明") {
+    const created = store.createRun({ threadId: "t-1", triggerId: ID, status, startedAt: Date.now() - 1000 });
+    const runId = String((created as { runId: string }).runId);
+    if (text !== null) {
+      store.appendEvent({
+        threadId: "t-1",
+        runId,
+        source: "upstream",
+        kind: "item/completed",
+        payload: { threadId: "t-1", item: { type: "agentMessage", id: "i1", text } },
+      });
+    }
+    return store.getRun(runId)!;
+  }
+
+  it("passes when a new report with the required text exists, and notifies 通过", async () => {
+    const rt = make();
+    const r = run();
+    writeFileSync(join(reports, "r.md"), "as_of: 2026-12-16\n");
+    const rec = await rt.onRunCompleted(r);
+    expect(rec).toMatchObject({ status: "pass", file: join(reports, "r.md"), botId: "demo-bot", runId: r.runId });
+    expect(emit).toHaveBeenCalledWith("gateway/botVerified", expect.objectContaining({ runId: r.runId, threadId: "t-1" }));
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ title: "通过 · 示例 bot · 示例日报" }));
+  });
+
+  it("fails when no report was written", async () => {
+    const rec = await make().onRunCompleted(run());
+    expect(rec).toMatchObject({ status: "fail", reasons: ["no_new_file"] });
+    expect(notify).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "未通过 · 示例 bot · 示例日报", message: expect.stringContaining("no_new_file") }),
+    );
+  });
+
+  it("fails a run that did not complete", async () => {
+    expect(await make().onRunCompleted(run("failed"))).toMatchObject({ status: "fail", reasons: ["run_failed"] });
+  });
+
+  it("checks the last agent message for a message contract", async () => {
+    patchBot((b) => (b.automations[0].deliverable = { kind: "message", mustContain: ["as_of"] }));
+    expect(await make().onRunCompleted(run())).toMatchObject({ status: "pass" });
+  });
+
+  it("ignores non-bot runs and survives a failing notifier", async () => {
+    const rt = make();
+    const plain = store.createRun({ threadId: "t-2", triggerId: "3f1c-uuid", status: "completed" });
+    expect(await rt.onRunCompleted(store.getRun(String((plain as { runId: string }).runId))!)).toBeNull();
+    notify.mockRejectedValue(new Error("down"));
+    await expect(rt.onRunCompleted(run())).resolves.toMatchObject({ status: "fail" });
+  });
+});
+
+describe("helpers", () => {
+  it("pickHighestEffort orders efforts and accepts strings or objects", () => {
+    expect(pickHighestEffort([{ reasoningEffort: "low" }, { reasoningEffort: "xhigh" }, { reasoningEffort: "high" }])).toBe("xhigh");
+    expect(pickHighestEffort(["medium", "ultra", "max"])).toBe("ultra");
+    expect(pickHighestEffort([{ reasoningEffort: "weird" }])).toBeNull();
+    expect(pickHighestEffort(null)).toBeNull();
+  });
+
+  it("lastAgentMessageFromEvents returns the latest agent message", () => {
+    const ev = (text: string, type = "agentMessage") => ({ kind: "item/completed", payload: { item: { type, text } } });
+    expect(lastAgentMessageFromEvents([ev("a"), ev("x", "reasoning"), ev("b")])).toBe("b");
+    expect(lastAgentMessageFromEvents([])).toBeNull();
+  });
+
+  it("loadMarketCalendars tolerates a missing directory", () => {
+    expect(loadMarketCalendars(join(root, "none"))).toEqual({});
+  });
+});
