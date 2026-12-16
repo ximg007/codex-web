@@ -35,6 +35,8 @@ import {
 const CLIENT_READ_SHARED = new Set(["mcpServerStatus/list", "account/rateLimits/read"]);
 // Short cache on top of sharing (MCP status only). Any config/* write or engine swap drops it.
 const CLIENT_READ_TTL_MS = { "mcpServerStatus/list": 15_000 };
+// Client methods besides config/* writes that change MCP servers or their auth: they drop the cache too.
+const MCP_STATE_WRITES = new Set(["mcpServer/oauth/login", "plugin/install", "plugin/uninstall", "plugin/reconcile"]);
 
 export { DEFAULT_NEW_THREAD_MODEL };
 
@@ -1187,12 +1189,12 @@ export class CodexGateway {
     this.clientReadGen = (this.clientReadGen ?? 0) + 1;
     this.clientReadCache?.clear();
     this.clientReadInflight?.clear();
-    if (this.botRuntime) this.botRuntime.mcpStatusCache = null;
+    this.botRuntime?.invalidateMcpStatus?.();
   }
 
   async forwardClientRequest(method, params) {
     if (CLIENT_READ_SHARED.has(method)) return this.sharedClientRead(method, params);
-    if (typeof method === "string" && method.startsWith("config/") && method !== "config/read") {
+    if (typeof method === "string" && ((method.startsWith("config/") && method !== "config/read") || MCP_STATE_WRITES.has(method))) {
       this.invalidateClientReads();
       try {
         return await this.engine.request(method, params);

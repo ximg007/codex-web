@@ -102,6 +102,7 @@ export class BotRuntime {
   rootExists: boolean;
   botsDir: string;
   reload(nowMs?: number): { rootExists: boolean; bots: string[]; errors: BotLoadError[]; sync: BotSyncResult };
+  invalidateMcpStatus(): void;
   listBots(): Promise<{
     rootExists: boolean;
     botsDir: string;

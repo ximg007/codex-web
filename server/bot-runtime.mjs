@@ -208,6 +208,8 @@ export class BotRuntime {
     this.modelListCache = null;
     this.mcpStatusCache = null;
     this.mcpStatusInflight = null;
+    /** Bumped on every invalidation so a query that started earlier cannot write its result back. */
+    this.mcpStatusGen = 0;
     /** Threads whose first-turn rules are claimed by a turn in flight (M-2); in memory on purpose. */
     this.firstTurnClaims = new Set();
     this.botsDir = botsDir;
@@ -227,7 +229,7 @@ export class BotRuntime {
   }
 
   reload(nowMs = this.now()) {
-    this.mcpStatusCache = null;
+    this.invalidateMcpStatus();
     const res = loadBots({
       botsDir: this.botsDir,
       homeDir: this.homeDir,
@@ -268,6 +270,13 @@ export class BotRuntime {
     return out;
   }
 
+  /** Drop the listBots MCP status cache; an in-flight query still resolves for its callers but is not cached. */
+  invalidateMcpStatus() {
+    this.mcpStatusGen += 1;
+    this.mcpStatusCache = null;
+    this.mcpStatusInflight = null;
+  }
+
   /** Shared, briefly cached MCP status for listBots: concurrent callers share one query; failures are not cached. */
   async listMcpServersCached() {
     const engine = this.getEngine();
@@ -275,9 +284,10 @@ export class BotRuntime {
     if (c && c.engine === engine && this.now() - c.at < MCP_STATUS_TTL_MS) return c.servers;
     const f = this.mcpStatusInflight;
     if (f && f.engine === engine) return f.promise;
+    const gen = this.mcpStatusGen;
     const promise = this.listMcpServers()
       .then((servers) => {
-        this.mcpStatusCache = { engine, at: this.now(), servers };
+        if (gen === this.mcpStatusGen) this.mcpStatusCache = { engine, at: this.now(), servers };
         return servers;
       })
       .finally(() => {

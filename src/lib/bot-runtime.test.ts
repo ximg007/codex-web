@@ -989,3 +989,33 @@ describe("dependency status cache for listBots (e2e follow-up)", () => {
     expect(mcpCalls() - before).toBe(2);
   });
 });
+
+describe("MCP status cache invalidation (T11 review)", () => {
+  const mcpCalls = () => engine.methods().filter((m) => m === "mcpServerStatus/list").length;
+
+  it("an invalidation while a query is in flight keeps its stale result out of the cache", async () => {
+    const rt = make({ now: () => WED });
+    rt.reload();
+    const orig = engine.request.bind(engine);
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let hold = true;
+    engine.request = async (method: string, params?: unknown) => {
+      if (method === "mcpServerStatus/list" && hold) {
+        hold = false;
+        engine.requests.push({ method, params: {} });
+        await gate;
+        return { data: [], nextCursor: null };
+      }
+      return orig(method, params);
+    };
+    const before = mcpCalls();
+    const pending = rt.listBots();
+    await new Promise((r) => setTimeout(r, 0));
+    rt.invalidateMcpStatus();
+    release();
+    await pending;
+    await rt.listBots();
+    expect(mcpCalls() - before).toBe(2);
+  });
+});

@@ -716,3 +716,33 @@ describe("shared client reads (e2e follow-up)", () => {
     expect(n() - base).toBe(5);
   });
 });
+
+describe("bot routes reject malformed ids (T11 review)", () => {
+  it("returns 400 for a malformed percent-encoding and keeps serving", async () => {
+    const { api } = await startBotHarness();
+    expect((await api("GET", "/api/gateway/bots/%E0%A4%A/threads")).status).toBe(400);
+    expect((await api("POST", "/api/gateway/bots/%E0%A4%A/threads")).status).toBe(400);
+    expect((await api("POST", "/api/gateway/bots/%E0%A4%A/run", { automationKey: "daily" })).status).toBe(400);
+    expect((await api("GET", "/api/gateway/bots/index")).status).toBe(200);
+  });
+});
+
+describe("MCP-changing methods drop shared reads (T11 review)", () => {
+  it("plugin install/uninstall/reconcile and MCP OAuth login invalidate the MCP status cache, including the bot runtime's", async () => {
+    const { gateway, engine } = await startBotHarness();
+    const g = gateway as unknown as { forwardClientRequest: (m: string, p?: unknown) => Promise<unknown>; botRuntime: { invalidateMcpStatus: () => void } };
+    const fwd = g.forwardClientRequest.bind(g);
+    const n = () => engine.requests.filter((r) => r.method === "mcpServerStatus/list").length;
+    const spy = vi.spyOn(g.botRuntime, "invalidateMcpStatus");
+    for (const write of ["plugin/install", "plugin/uninstall", "plugin/reconcile", "mcpServer/oauth/login"]) {
+      await fwd("mcpServerStatus/list", {});
+      const before = n();
+      await fwd("mcpServerStatus/list", {});
+      expect(n()).toBe(before);
+      await fwd(write, {});
+      await fwd("mcpServerStatus/list", {});
+      expect(n(), write).toBe(before + 1);
+    }
+    expect(spy).toHaveBeenCalled();
+  });
+});
