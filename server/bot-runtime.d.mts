@@ -9,7 +9,11 @@ export function defaultCalendarsDir(): string;
 export function defaultBotSkillsRoot(env?: Record<string, string | undefined>): string;
 export function loadMarketCalendars(dir: string): Record<string, MarketCalendar>;
 export function pickHighestEffort(supported: unknown): string | null;
-export function sandboxMismatch(expected: Record<string, unknown>, reported: unknown): string | null;
+export function sandboxMismatch(
+  expected: Record<string, unknown>,
+  reported: unknown,
+  opts?: { cwd?: string | null; reportedCwd?: string | null },
+): string | null;
 export function isBotGuardedMethod(method: string): boolean;
 export function buildSessionRules(persona: string): string;
 export function lastAgentMessageFromEvents(
@@ -34,6 +38,7 @@ export interface BotClientPrep {
   firstTurn: boolean;
   firstTurnPending: boolean;
   expected: Record<string, unknown>;
+  cwd: string | null;
   params: Record<string, any>;
 }
 

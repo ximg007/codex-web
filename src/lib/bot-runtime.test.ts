@@ -11,6 +11,7 @@ import {
   pickHighestEffort,
   lastAgentMessageFromEvents,
   loadMarketCalendars,
+  sandboxMismatch,
 } from "../../server/bot-runtime.mjs";
 
 // Fictional fixture and fictional calendar only.
@@ -29,6 +30,7 @@ class FakeEngine {
   mcp: unknown[] = [{ name: "tavily", tools: { search: {} } }];
   failModelList = false;
   startSandbox: unknown = undefined;
+  startCwd: unknown = undefined;
   async request(method: string, params?: unknown) {
     this.requests.push({ method, params: (params ?? {}) as Record<string, unknown> });
     if (method === "model/list") {
@@ -53,7 +55,11 @@ class FakeEngine {
         p.sandbox === "workspace-write"
           ? { type: "workspaceWrite", writableRoots: roots, networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false }
           : { type: "readOnly", networkAccess: false };
-      return { thread: { id: "t-1" }, sandbox: this.startSandbox === undefined ? echo : this.startSandbox };
+      return {
+        thread: { id: "t-1" },
+        ...(this.startCwd === undefined ? {} : { cwd: this.startCwd }),
+        sandbox: this.startSandbox === undefined ? echo : this.startSandbox,
+      };
     }
     return {};
   }
@@ -189,7 +195,7 @@ describe("prepareFire", () => {
     const res = await fire(make(), WED);
     expect(res).toEqual({
       threadStart: { developerInstructions: PERSONA, config: ROOTS() },
-      threadResume: { config: ROOTS() },
+      threadResume: { cwd: work, config: ROOTS() },
       turnStart: { effort: "max", sandboxPolicy: WWP(), approvalPolicy: "on-request" },
       inputPrefix: [{ type: "text", text: buildSessionRules(PERSONA) }],
       meta: { botId: "demo-bot", automationKey: "daily" },
@@ -441,6 +447,7 @@ describe("client request guard (bot threads)", () => {
       sandbox: "workspace-write",
       approvalPolicy: "on-request",
       excludeTurns: true,
+      cwd: work,
       developerInstructions: PERSONA,
       config: { model_verbosity: "low", ...ROOTS() },
     });
@@ -532,7 +539,7 @@ describe("client request guard (bot threads)", () => {
       b.writableRoots = [];
     });
     const prep = await mapped().prepareClientRequest("thread/resume", { threadId: "t-1", config: { sandbox_workspace_write: { writable_roots: ["/"] } } });
-    expect(prep!.params).toEqual({ threadId: "t-1", sandbox: "read-only", approvalPolicy: "on-request", developerInstructions: PERSONA });
+    expect(prep!.params).toEqual({ threadId: "t-1", sandbox: "read-only", approvalPolicy: "on-request", cwd: work, developerInstructions: PERSONA });
   });
 });
 
@@ -694,5 +701,65 @@ describe("quiet message contract (quietWhen)", () => {
     patchBot((b) => (b.automations[0].deliverable = Q));
     await make().onRunCompleted(runWith("今天看了一下，没什么"));
     expect(notify).toHaveBeenCalledWith(expect.objectContaining({ title: "未通过 · 示例 bot · 示例日报" }));
+  });
+});
+
+describe("cwd-aware sandbox check (daemon omits cwd from writableRoots)", () => {
+  const WW = (roots: string[]) => ({ type: "workspaceWrite", writableRoots: roots, networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false });
+  const withCwdRoot = () => patchBot((b) => (b.writableRoots = [work, reports]));
+  const mapped = () => {
+    const rt = make();
+    rt.rememberThread("t-1", "demo-bot", { firstTurnPending: true });
+    return rt;
+  };
+
+  it("treats the reported cwd as writable only when it is the bot cwd", () => {
+    const expected = WW(["/p", "/r"]);
+    expect(sandboxMismatch(expected, WW(["/r"]), { cwd: "/p", reportedCwd: "/p" })).toBeNull();
+    expect(sandboxMismatch(expected, WW(["/p", "/r"]), { cwd: "/p", reportedCwd: "/p/" })).toBeNull();
+    expect(sandboxMismatch(WW(["/r"]), WW(["/p", "/r"]), { cwd: "/p", reportedCwd: "/p" })).toBeNull();
+    expect(sandboxMismatch(expected, WW(["/r"]), { cwd: "/p", reportedCwd: "/" })).toBe("cwd_mismatch");
+    expect(sandboxMismatch(expected, WW(["/r"]))).toBe("writable_roots_mismatch");
+    expect(sandboxMismatch(expected, WW(["/r"]), { cwd: "/p" })).toBe("writable_roots_mismatch");
+    expect(sandboxMismatch(expected, WW(["/r", "/x"]), { cwd: "/p", reportedCwd: "/p" })).toBe("writable_roots_mismatch");
+    const ro = { type: "readOnly", networkAccess: false };
+    expect(sandboxMismatch(ro, ro, { cwd: "/p", reportedCwd: "/q" })).toBe("cwd_mismatch");
+    expect(sandboxMismatch(ro, ro, { cwd: "/p", reportedCwd: "/p" })).toBeNull();
+  });
+
+  it("accepts a resume whose daemon reports the bot cwd and drops it from writableRoots", async () => {
+    withCwdRoot();
+    const rt = mapped();
+    const prep = await rt.prepareClientRequest("thread/resume", { threadId: "t-1" });
+    expect(await rt.verifyClientResult("thread/resume", prep, { cwd: work, sandbox: WW([reports]) })).toEqual({ ok: true });
+    expect(reasonOf(await rt.verifyClientResult("thread/resume", prep, { cwd: root, sandbox: WW([reports]) }))).toBe("cwd_mismatch");
+    expect(rt.getThreadState("t-1")?.blocked).toMatchObject({ reason: "cwd_mismatch" });
+  });
+
+  it("pins the bot cwd on client resume and fork", async () => {
+    const rt = mapped();
+    for (const m of ["thread/resume", "thread/fork"]) {
+      const prep = await rt.prepareClientRequest(m, { threadId: "t-1", cwd: "/" });
+      expect(prep!.params.cwd).toBe(work);
+    }
+    const turn = await rt.prepareClientRequest("turn/start", { threadId: "t-1", input: [], cwd: "/" });
+    expect(turn!.params.cwd).toBe(work);
+  });
+
+  it("trigger path accepts the started thread and restates cwd for a reused thread resume", async () => {
+    withCwdRoot();
+    const rt = make();
+    const prepared = await fire(rt, WED);
+    expect((prepared as { threadResume: Record<string, unknown> }).threadResume.cwd).toBe(work);
+    const out = await onThreadOf(prepared)({ threadId: "t-7", method: "thread/start", result: { thread: { id: "t-7" }, cwd: work, sandbox: WW([reports]) } });
+    expect(out).toEqual({ ok: true });
+  });
+
+  it("startThread accepts a daemon that drops the cwd from writableRoots", async () => {
+    withCwdRoot();
+    engine.startSandbox = WW([reports]);
+    engine.startCwd = work;
+    expect(await make().startThread("demo-bot")).toMatchObject({ threadId: "t-1", botId: "demo-bot" });
+    expect(notify).not.toHaveBeenCalled();
   });
 });

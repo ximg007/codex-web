@@ -42,12 +42,30 @@ export function isBotGuardedMethod(method) {
  * requested writable roots exactly and a bare resume falls back to dangerFullAccess, so roots compare as exact sets.
  * Returns null on a match, otherwise the mismatch reason.
  */
-export function sandboxMismatch(expected, reported) {
+const normPath = (p) => {
+  const s = String(p);
+  return s.length > 1 ? s.replace(/\/+$/, "") || "/" : s;
+};
+
+/**
+ * Compare the sandbox a bot thread must have with what the engine reported.
+ * The daemon leaves the cwd out of writableRoots (workspace-write makes it writable anyway), so the cwd counts as
+ * an implicit root on both sides, but only when the reported cwd is the bot cwd; a different cwd is cwd_mismatch.
+ * Without a reported cwd the roots are compared strictly (fail closed).
+ */
+export function sandboxMismatch(expected, reported, { cwd = null, reportedCwd = null } = {}) {
   if (!reported || typeof reported !== "object" || typeof reported.type !== "string") return "sandbox_unreported";
   if (reported.type !== expected.type) return "sandbox_mismatch";
+  const botCwd = typeof cwd === "string" && cwd ? normPath(cwd) : null;
+  const gotCwd = typeof reportedCwd === "string" && reportedCwd ? normPath(reportedCwd) : null;
+  if (botCwd && gotCwd && gotCwd !== botCwd) return "cwd_mismatch";
   if (expected.type === "workspaceWrite") {
-    const want = new Set((expected.writableRoots ?? []).map(String));
-    const got = new Set((Array.isArray(reported.writableRoots) ? reported.writableRoots : []).map(String));
+    const want = new Set((expected.writableRoots ?? []).map(normPath));
+    const got = new Set((Array.isArray(reported.writableRoots) ? reported.writableRoots : []).map(normPath));
+    if (botCwd && gotCwd) {
+      want.add(botCwd);
+      got.add(botCwd);
+    }
     if (got.size !== want.size || [...want].some((r) => !got.has(r))) return "writable_roots_mismatch";
   }
   // Strict both ways: a network bot whose thread came back offline is as wrong as an offline bot that got network.
@@ -73,6 +91,7 @@ const REASON_TEXT = {
   sandbox_mismatch: "新线程回报的沙箱类型与 bot 定义不符，已封锁该线程",
   sandbox_unreported: "新线程没有回报沙箱，按不符处理，已封锁该线程",
   writable_roots_mismatch: "新线程回报的可写目录与 bot 定义不符，已封锁该线程",
+  cwd_mismatch: "新线程回报的工作目录与 bot 定义不符，已封锁该线程",
   network_access_mismatch: "新线程回报开启了网络访问，与 bot 定义不符，已封锁该线程",
   thread_check_failed: "校验新线程时出错",
   thread_unreported: "引擎没有返回线程 id",
@@ -279,7 +298,8 @@ export class BotRuntime {
     const effort = await this.resolveEffort(bot.effort);
     return {
       threadStart: { developerInstructions: bot.persona, ...(config ? { config } : {}) },
-      threadResume: config ? { config } : {},
+      // A reused thread resume restates the cwd too: workspace-write makes the cwd writable.
+      threadResume: { cwd: bot.cwd, ...(config ? { config } : {}) },
       // Restated on the turn as a second line of defence (plan §5), on top of the thread/start sandbox.
       turnStart: { ...(effort ? { effort } : {}), sandboxPolicy: this.expectedSandbox(bot).policy, approvalPolicy: "on-request" },
       inputPrefix: bot.personaDelivery === "developer+firstTurn" ? [{ type: "text", text: buildSessionRules(bot.persona) }] : [],
@@ -362,7 +382,7 @@ export class BotRuntime {
     this.rememberThread(threadId, bot.id, { firstTurnPending: launch.inputPrefix.length > 0 });
     const expected = this.expectedSandbox(bot).policy;
     const reported = res && typeof res === "object" ? (res.sandbox ?? null) : null;
-    const reason = sandboxMismatch(expected, reported);
+    const reason = sandboxMismatch(expected, reported, { cwd: bot.cwd, reportedCwd: res?.cwd ?? null });
     if (reason) {
       this.flagSandboxMismatch({ threadId, botId: bot.id, method: "thread/start", reason, expected, reported });
       const err = new Error(`bot_sandbox_mismatch: ${reason}`);
@@ -412,7 +432,7 @@ export class BotRuntime {
     else this.rememberThread(threadId, bot.id, { firstTurnPending });
     const expected = this.expectedSandbox(bot).policy;
     const reported = result && typeof result === "object" ? (result.sandbox ?? null) : null;
-    const reason = sandboxMismatch(expected, reported);
+    const reason = sandboxMismatch(expected, reported, { cwd: bot.cwd, reportedCwd: result?.cwd ?? null });
     if (!reason) {
       if (this.getThreadState(threadId)?.blocked) this.updateThreadState(threadId, { blocked: null });
       return { ok: true };
@@ -471,6 +491,7 @@ export class BotRuntime {
       firstTurn: false,
       firstTurnPending: Boolean(state.firstTurnPending),
       expected: expected.policy,
+      cwd: bot?.cwd ?? null,
       params: null,
     };
     if (method === "turn/start") {
@@ -478,6 +499,8 @@ export class BotRuntime {
         throw new Error(`bot_thread_blocked: ${state.blocked.reason ?? "sandbox"}; resume the thread to re-verify its sandbox`);
       }
       const next = { ...params, sandboxPolicy: expected.policy, approvalPolicy: "on-request" };
+      // A turn cwd is writable under workspace-write, so the client cannot move it.
+      if (bot) next.cwd = bot.cwd;
       if (bot && (next.effort === undefined || next.effort === null || next.effort === "")) {
         const effort = await this.resolveEffort(bot.effort, model);
         if (effort) next.effort = effort;
@@ -490,6 +513,7 @@ export class BotRuntime {
       return prep;
     }
     const next = { ...params, sandbox: expected.mode, approvalPolicy: "on-request" };
+    if (bot) next.cwd = bot.cwd;
     const clientConfig = params.config && typeof params.config === "object" && !Array.isArray(params.config) ? params.config : {};
     const config = { ...clientConfig };
     for (const k of Object.keys(config)) if (CLIENT_POLICY_CONFIG_KEY.test(k)) delete config[k];
@@ -513,7 +537,7 @@ export class BotRuntime {
     const target = method === "thread/fork" ? forkedId : prep.threadId;
     if (method === "thread/fork" && target) this.rememberThread(target, prep.botId, { firstTurnPending: prep.firstTurnPending });
     const reported = result && typeof result === "object" ? (result.sandbox ?? null) : null;
-    const reason = sandboxMismatch(prep.expected, reported);
+    const reason = sandboxMismatch(prep.expected, reported, { cwd: prep.cwd, reportedCwd: result?.cwd ?? null });
     if (!reason) {
       if (target && this.getThreadState(target)?.blocked) this.updateThreadState(target, { blocked: null });
       return { ok: true };
