@@ -115,3 +115,24 @@ docs/bots.md                          # 接口文档
 - 会话名称由前端用 thread/read 补 —— 网关映射里没有名称，复用现有客户端调用；代价：会话多时请求多，列表上限 50。
 - 「自动化」一级只做折叠、不跳转 —— 用户要求级联折叠，按 WAI-ARIA disclosure 导航模式，父级是按钮、子级是链接；代价：进自动化页要多点一下「全部配置」。
 - 自动化中心的 Bots 标签移到「机器人」子菜单 —— 用户确认的两项结构，避免同一功能有两个入口；代价：旧的「Bots」标签位置不再有。
+
+## T10 验证记录（2026-12-16）
+
+| 项 | 结果 |
+|---|---|
+| `npm run check`（typecheck + lint + vitest） | exit 0，105 个文件 / 786 个用例全过 |
+| `npm run verify:contract` | exit 0 |
+| `npm run build` | exit 0 |
+| e2e 冒烟（worktree 构建，5181，数据库副本，触发器/渠道全关） | 14/14 通过，连跑 2 次 |
+| `/api/gateway/bots/index` 连测 5 次 | 最大 1.8 ms（标准 ≤ 300 ms） |
+| bot 数 | 索引 7 个 = bots 目录 7 个，无校验错误 |
+| 会话数 | travel-expert 2 个 = `gateway_settings` 中 `bots.thread.%` 2 条，其余为 0 |
+
+### 冒烟中发现并修复的问题
+
+- 现象：移动端 `/chat` 找不到 textarea（13/14）。
+- 定位：固定节奏对照实验中，main 也要 28–29 秒才出现输入框，属于原有问题。每个页面连接时都会发 `mcpServerStatus/list` 和 `account/rateLimits/read`，这两个请求在共享引擎里各要 10 秒以上，页面关闭后仍在排队，压住随后的 `config/read`、`skills/list`、`thread/start`。本分支新增的机器人总览页在服务端多查一次 MCP，刚好越过 15 秒阈值。
+- 修复：
+  1. `f836e2b`：`BotRuntime.listBots` 的 MCP 状态并发共用一次查询并缓存 30 秒；运行前守卫照旧实时查询，`reload` 清缓存，失败不缓存。
+  2. `c33164d`：网关对浏览器发来的 `mcpServerStatus/list` 和 `account/rateLimits/read` 按（方法, 参数）共用进行中的请求；MCP 状态另缓存 15 秒，任何 `config/*` 写操作前后都会让缓存失效，失败不缓存，rateLimits 不缓存。
+- 修复后：固定节奏下移动端 `/chat` 229 ms 出现输入框（main 为 29 s），引擎往返最大 0.6 s。
