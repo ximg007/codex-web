@@ -174,6 +174,7 @@ docs/bots.md                             # 定义格式说明
 - **T7 bot 线程守护**：threadId → botId 映射（复用现有表，不改结构）。拦截 /ws 上 bot 线程的 thread/resume 和 turn/start 并补参；首轮加人设前缀；resume 返回的 sandbox 不符就拒绝并告警。测试用 Mock 引擎断言补参内容和拒绝路径。
 - **T8 前端**：gateway-api 新增函数 + BotsPanel（列表、依赖状态、下次运行时间、新会话 / 预演 / 立即运行三个按钮）+ 测试。
 - **T9 文档和全量验证**：写 docs/bots.md；跑 `npm run check`、`npm run verify:contract`、`npm run build`、`npm run test:e2e:smoke`。
+  - 结果（2026-12-16）：check、verify:contract、build 退出码均为 0（94 个文件、656 个用例）。smoke 在 worktree 临时网关（端口 5191、独立数据库、空 bots 目录）上运行：首次用默认 15 秒超时，移动端 /chat 找不到 textarea，结果 11/12；改用 30 秒超时后，移动端重跑两次均通过，完整跑一遍 12/12；生产 5180 上的移动端基线 6/6。本分支未改动聊天相关文件，判定为超时偶发，不是本次改动引起的回归。
 
 **依赖导出 PASS：**
 - **T10 审阅导出内容**：每个技能、每个自动化里的 Grokbot 专有项都写进 adaptations.json（原文、新文、原因）。
