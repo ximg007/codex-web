@@ -136,3 +136,17 @@ docs/bots.md                          # 接口文档
   1. `f836e2b`：`BotRuntime.listBots` 的 MCP 状态并发共用一次查询并缓存 30 秒；运行前守卫照旧实时查询，`reload` 清缓存，失败不缓存。
   2. `c33164d`：网关对浏览器发来的 `mcpServerStatus/list` 和 `account/rateLimits/read` 按（方法, 参数）共用进行中的请求；MCP 状态另缓存 15 秒，任何 `config/*` 写操作前后都会让缓存失效，失败不缓存，rateLimits 不缓存。
 - 修复后：固定节奏下移动端 `/chat` 229 ms 出现输入框（main 为 29 s），引擎往返最大 0.6 s。
+
+## T11 全分支审查记录（2026-12-16）
+
+| 项 | 结论 |
+|---|---|
+| 浏览器共享读取后，配置写入时还在进行中的 MCP 查询会把旧结果写回 BotRuntime 缓存 | **已修**（`5adac39`）：加代计数，`invalidateMcpStatus()` 之后旧查询不再写缓存 |
+| 只有 `config/*` 写操作清缓存，漏了插件安装/卸载/对账和 MCP OAuth 登录 | **已修**（`5adac39`） |
+| 网关直接改 BotRuntime 的内部字段 | **已修**：改为调用 `invalidateMcpStatus()` |
+| `/bots/:id/*` 路径里的 `%` 格式错误 | 外层 catch 已返回 400，补了回归测试 |
+| 侧边栏状态点只放在 `title` 里，读屏听不到 | **已修**（`9da0e0f`）：用 `aria-describedby` 关联 `sr-only` 文字，链接名称不变 |
+| 移动端抽屉里点子菜单 | 抽屉在路由变化时自动关闭（App.tsx 已有逻辑），无需改动 |
+| `blocked` 字段、`listEventsLatest` 按 source 过滤、共享结果没有被修改 | 核实无问题 |
+| BotDetailPage 时间单位（thread `updatedAt` 是秒，映射和触发器是毫秒） | 排序和显示都已换算 |
+| 已知限制 | 详情页按创建时间取最新 50 个会话再排序；超过 50 个时，旧会话最近更新了也可能不显示 |
