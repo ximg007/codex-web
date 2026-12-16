@@ -15,6 +15,27 @@ export function verifyWebhookSignature(
   signatureHeader: string | undefined,
 ): boolean;
 
+export interface PrepareFireContext {
+  trigger: Record<string, unknown> & { triggerId: string };
+  eventPayload: unknown;
+  firedAt: number;
+}
+
+export type PrepareFireResult =
+  | { skip: true; reason: string; detail?: Record<string, unknown> }
+  | {
+      skip?: false;
+      threadStart?: Record<string, unknown>;
+      threadResume?: Record<string, unknown>;
+      turnStart?: Record<string, unknown>;
+      inputPrefix?: Array<Record<string, unknown>>;
+      meta?: Record<string, unknown>;
+    };
+
+export type PrepareFireHook = (
+  ctx: PrepareFireContext,
+) => PrepareFireResult | null | undefined | Promise<PrepareFireResult | null | undefined>;
+
 export class TriggerEngine {
   engine: AgentEnginePort;
   fsWatchers: Map<string, { close: () => void }>;
@@ -31,6 +52,10 @@ export class TriggerEngine {
     tickIntervalMs?: number;
     defaultModel?: string | null;
     resolveModel?: ((model: string) => string | null | undefined) | null;
+    admitTurn?:
+      | ((input: Record<string, unknown>) => Promise<{ run: { runId: string }; turnId?: string | null }>)
+      | null;
+    prepareFire?: PrepareFireHook | null;
   });
   start(): void;
   stop(): void;
