@@ -190,6 +190,12 @@ docs/bots.md                             # 定义格式说明
 - **T12 逐个 bot 验证**：先预演，再真跑一次，按 §6 的验收标准核对。
   - 结果（2026-12-16）：7 个 bot 均通过（见 §6 末列）；6 个对话 bot 只读测试期间各工作目录无文件改动；冷启动续接验证通过（见 §2 S1）。发现并修复 cwd 校验缺陷（9fa0214）和 config.toml 环境根因（见 §2 S4）。
 - **T13 代码审查**：走 requesting-code-review，修完所有 Critical 和 Important 问题。
+  - 结果（2026-12-16，T13 结果）：独立只读审查，范围 `main...HEAD`（合并基点 a139ab4；`e100b04..HEAD` 会把 main 新增提交反显为删除，已更正）。Critical 0。
+    - I-1（bot POST 可被跨站触发）：核实后驳回。server.mjs 在进入 gateway 前，对 /api/gateway/* 与 /mcp 的所有非 GET/HEAD/OPTIONS 请求执行 isAllowedLoopbackOrigin（跨站 Origin 与 `null` 均 403，无 Origin 放行给本机脚本），WS upgrade 同时校验 Host 与 Origin；server-security.test.ts 已覆盖。审查员只看了 gateway.mjs。
+    - I-2（康波 token 占预算 86%）：仓库外 stock-picker/bot.json 与 .migration/spec.json 的 maxTotalTokens 改为 1000000，7 个 bot 重新校验 PASS；观察 3–5 个交易日再决定是否精简。
+    - 已修（均先写失败测试）：M-1 封锁线程的排队消息保持排队并记 queueHeld，resume 校验通过后自动发送；M-2 首轮人设在任何 await 前同步占用，转发失败交还；M-3 model/list 按引擎实例缓存 5 分钟，失败不缓存；M-4 仅在 thread/delete 成功后删除线程映射，archive 保留；M-5 drain 的 checkpoint 用 bot cwd；M-6 turn/steer、thread/goal/set 和排队 steer 在封锁线程上被拒；M-8 cwd 与 writableRoots 展开 ~ 后必须是绝对路径；M-9 HTTP/WS/MCP 均不能删除 bot trigger。提交 c9fd6bf、79c8ec0 及其后一次。
+    - 遗留：M-7（回报缺 cwd 时不校验、路径不做 realpath；只会误拒，不可绕过）；用 T12 真实 daemon 回报做 sandboxMismatch 契约测试样例。
+    - 验证：`npm run check` 96 个文件 725 个用例全过，类型检查 0 错误。全量运行中两次出现 UI 用例 5 秒超时（负载 10+），单独重跑与后续全量均通过，判定为负载偶发。
 - **T14 合并与部署**：合并到 main，执行 `npm run build && launchctl kickstart -k gui/$(id -u)/com.adisonlau.codex-web`，检查 /healthz 和 Bots 页面。康波自动化由你在 UI 上手动启用。
 - **T15 收尾**：清理 /tmp/grokbot-extract、/tmp/grokbot-probes、/tmp/grokbot-baseline.log、~/.local/share/codex-web/probes，然后提醒你可以卸载 Grokbot。
 
