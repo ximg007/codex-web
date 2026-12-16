@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { describe, it, expect, afterEach } from "vitest";
+import { describe, it, expect, afterEach, vi } from "vitest";
 import { createServer } from "node:http";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -431,16 +431,39 @@ describe("bot thread guard on the client path", () => {
     expect(first.params.effort).toBe("max");
   });
 
-  it("fails a queued submission on a blocked bot thread without starting a turn or a run", async () => {
+  it("holds a queued submission on a blocked bot thread and sends it after a good resume", async () => {
     const { gateway, engine, store, api, threadId } = await botThread();
     engine.forceSandbox = { type: "dangerFullAccess" };
     await expect(gateway.executeTrackedClientRequest("thread/resume", { threadId })).rejects.toThrow(/sandbox/);
     const res = await api("POST", "/api/gateway/queue", { threadId, idempotencyKey: "q-2", payload: { input: text("hi") } });
     expect(res.status).toBe(201);
-    await waitFor(() => eventsOf(store, "gateway/queueFailed").length === 1);
-    expect(JSON.stringify(eventsOf(store, "gateway/queueFailed")[0])).toMatch(/bot_thread_blocked/);
+    await waitFor(() => eventsOf(store, "gateway/queueHeld").length === 1);
+    expect(eventsOf(store, "gateway/queueFailed")).toHaveLength(0);
     expect(reqs(engine, "turn/start")).toHaveLength(0);
     expect(store.getActiveRunForThread(threadId)).toBeNull();
+    engine.forceSandbox = null;
+    await gateway.executeTrackedClientRequest("thread/resume", { threadId });
+    await waitFor(() => reqs(engine, "turn/start").length === 1);
+    expect(reqs(engine, "turn/start")[0].params.input.at(-1)).toEqual(text("hi")[0]);
+    await waitFor(() => eventsOf(store, "gateway/queueDispatched").length === 1);
+  });
+
+  it("queued bot turns checkpoint the bot cwd, not the client's", async () => {
+    const { gateway, engine, api, threadId, work } = await botThread();
+    const spy = vi.spyOn(gateway as unknown as { prepareTurn: (i: Record<string, unknown>) => Promise<unknown> }, "prepareTurn");
+    await api("POST", "/api/gateway/queue", { threadId, idempotencyKey: "q-cwd", payload: { input: text("hi"), cwd: "/tmp/elsewhere" } });
+    await waitFor(() => reqs(engine, "turn/start").length === 1);
+    expect(spy.mock.calls.at(-1)![0]).toMatchObject({ threadId, cwd: work });
+    expect(reqs(engine, "turn/start")[0].params.cwd).toBe(work);
+  });
+
+  it("a failed first turn keeps the session rules for the next turn", async () => {
+    const { gateway, engine, threadId } = await botThread();
+    engine.failTurnStart = true;
+    await expect(gateway.executeTrackedClientRequest("turn/start", { threadId, input: text("一") })).rejects.toThrow(/turn_start_failed/);
+    engine.failTurnStart = false;
+    await gateway.executeTrackedClientRequest("turn/start", { threadId, input: text("二") });
+    expect(reqs(engine, "turn/start").at(-1)!.params.input[0].text).toContain("【会话规则】");
   });
 });
 

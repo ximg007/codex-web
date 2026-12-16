@@ -24,6 +24,7 @@ export function defaultCalendarsDir() {
   return join(process.cwd(), "server", "data");
 }
 const THREAD_KEY_PREFIX = "bots.thread.";
+const MODEL_LIST_TTL_MS = 5 * 60_000;
 const SILENT_SKIPS = new Set(["market_closed"]);
 const GUARDED_CLIENT_METHODS = new Set(["thread/resume", "thread/fork", "turn/start"]);
 // Methods that execute on a thread but whose params cannot carry the bot sandbox: refused on bot threads.
@@ -200,6 +201,10 @@ export class BotRuntime {
   }) {
     this.store = store;
     this.getEngine = getEngine;
+    /** model/list result per engine instance (M-3); failures are never cached. */
+    this.modelListCache = null;
+    /** Threads whose first-turn rules are claimed by a turn in flight (M-2); in memory on purpose. */
+    this.firstTurnClaims = new Set();
     this.botsDir = botsDir;
     this.calendarsDir = calendarsDir;
     this.skillsRoot = skillsRoot;
@@ -280,8 +285,7 @@ export class BotRuntime {
   async resolveEffort(effort, modelOverride = null) {
     if (effort !== "highest") return effort ?? null;
     try {
-      const res = await this.getEngine().request("model/list", {});
-      const models = Array.isArray(res?.data) ? res.data : [];
+      const models = await this.listModelsCached();
       const wanted = modelOverride || (this.getModel?.() ?? null);
       const match = wanted
         ? models.find((m) => m?.id === wanted || m?.model === wanted)
@@ -290,6 +294,16 @@ export class BotRuntime {
     } catch {
       return null;
     }
+  }
+
+  async listModelsCached() {
+    const engine = this.getEngine();
+    const c = this.modelListCache;
+    if (c && c.engine === engine && this.now() - c.at < MODEL_LIST_TTL_MS) return c.models;
+    const res = await engine.request("model/list", {});
+    const models = Array.isArray(res?.data) ? res.data : [];
+    this.modelListCache = { engine, at: this.now(), models };
+    return models;
   }
 
   async buildLaunch(bot) {
@@ -501,11 +515,16 @@ export class BotRuntime {
       const next = { ...params, sandboxPolicy: expected.policy, approvalPolicy: "on-request" };
       // A turn cwd is writable under workspace-write, so the client cannot move it.
       if (bot) next.cwd = bot.cwd;
+      // Claim the first-turn rules before any await so concurrent turns (client + queue drain) carry them once.
+      // verifyClientResult settles the claim; releaseFirstTurn hands it back when the turn never reached the engine.
+      prep.firstTurn = Boolean(
+        bot && state.firstTurnPending && bot.personaDelivery === "developer+firstTurn" && !this.firstTurnClaims.has(threadId),
+      );
+      if (prep.firstTurn) this.firstTurnClaims.add(threadId);
       if (bot && (next.effort === undefined || next.effort === null || next.effort === "")) {
         const effort = await this.resolveEffort(bot.effort, model);
         if (effort) next.effort = effort;
       }
-      prep.firstTurn = Boolean(bot && state.firstTurnPending && bot.personaDelivery === "developer+firstTurn");
       if (prep.firstTurn) {
         next.input = [{ type: "text", text: buildSessionRules(bot.persona) }, ...(Array.isArray(params.input) ? params.input : [])];
       }
@@ -526,11 +545,24 @@ export class BotRuntime {
     return prep;
   }
 
+  /** Hand the first-turn rules back when the claimed turn never reached the engine. */
+  releaseFirstTurn(prep) {
+    if (prep?.firstTurn && prep.threadId) this.firstTurnClaims.delete(prep.threadId);
+  }
+
+  /** True for a bot thread whose last resume/fork failed the sandbox check. */
+  isThreadBlocked(threadId) {
+    return Boolean(this.getThreadState(threadId)?.blocked);
+  }
+
   /** After the engine answered: mark the first turn delivered, map forks, and fail closed on a sandbox mismatch. */
   async verifyClientResult(method, prep, result) {
     if (!prep) return { ok: true };
     if (method === "turn/start") {
-      if (prep.firstTurn) this.updateThreadState(prep.threadId, { firstTurnPending: false });
+      if (prep.firstTurn) {
+        this.updateThreadState(prep.threadId, { firstTurnPending: false });
+        this.firstTurnClaims.delete(prep.threadId);
+      }
       return { ok: true };
     }
     const forkedId = typeof result?.thread?.id === "string" && result.thread.id ? result.thread.id : null;

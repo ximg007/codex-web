@@ -128,7 +128,7 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
-function make() {
+function make(over: Partial<ConstructorParameters<typeof BotRuntime>[0]> = {}) {
   const rt = new BotRuntime({
     store,
     getEngine: () => engine,
@@ -141,6 +141,7 @@ function make() {
     emit,
     notify,
     now: () => WED,
+    ...over,
   });
   rt.reload();
   return rt;
@@ -761,5 +762,88 @@ describe("cwd-aware sandbox check (daemon omits cwd from writableRoots)", () => 
     engine.startCwd = work;
     expect(await make().startThread("demo-bot")).toMatchObject({ threadId: "t-1", botId: "demo-bot" });
     expect(notify).not.toHaveBeenCalled();
+  });
+});
+
+describe("T13 review fixes (runtime)", () => {
+  const modelLists = (e: FakeEngine) => e.requests.filter((r) => r.method === "model/list").length;
+  const hasRules = (p: unknown) => JSON.stringify((p as { params?: unknown } | null)?.params ?? {}).includes("【会话规则】");
+
+  it("M-1 reports whether a bot thread is blocked", async () => {
+    const rt = make();
+    rt.rememberThread("t-1", "demo-bot", { firstTurnPending: true });
+    expect(rt.isThreadBlocked("t-1")).toBe(false);
+    expect(rt.isThreadBlocked("plain")).toBe(false);
+    const prep = await rt.prepareClientRequest("thread/resume", { threadId: "t-1" });
+    await rt.verifyClientResult("thread/resume", prep, { sandbox: { type: "dangerFullAccess" } });
+    expect(rt.isThreadBlocked("t-1")).toBe(true);
+  });
+
+  it("M-2 claims the first-turn rules before any await so concurrent turns carry them once", async () => {
+    const rt = make();
+    rt.rememberThread("t-1", "demo-bot", { firstTurnPending: true });
+    let release!: () => void;
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    const orig = engine.request.bind(engine);
+    engine.request = async (method: string, params?: unknown) => {
+      if (method === "model/list") await gate;
+      return orig(method, params);
+    };
+    const a = rt.prepareClientRequest("turn/start", { threadId: "t-1", input: [] });
+    const b = rt.prepareClientRequest("turn/start", { threadId: "t-1", input: [] });
+    release();
+    const preps = await Promise.all([a, b]);
+    expect(preps.filter((p) => p?.firstTurn)).toHaveLength(1);
+    expect(preps.filter(hasRules)).toHaveLength(1);
+  });
+
+  it("M-2 hands the rules back when the claimed turn was not delivered", async () => {
+    const rt = make();
+    rt.rememberThread("t-1", "demo-bot", { firstTurnPending: true });
+    const first = await rt.prepareClientRequest("turn/start", { threadId: "t-1", input: [] });
+    expect(first!.firstTurn).toBe(true);
+    const meanwhile = await rt.prepareClientRequest("turn/start", { threadId: "t-1", input: [] });
+    expect(meanwhile!.firstTurn).toBe(false);
+    rt.releaseFirstTurn(first);
+    const retry = await rt.prepareClientRequest("turn/start", { threadId: "t-1", input: [] });
+    expect(retry!.firstTurn).toBe(true);
+    await rt.verifyClientResult("turn/start", retry, { turn: { id: "x" } });
+    expect(rt.getThreadState("t-1")?.firstTurnPending).toBe(false);
+    rt.releaseFirstTurn(retry);
+    expect((await rt.prepareClientRequest("turn/start", { threadId: "t-1", input: [] }))!.firstTurn).toBe(false);
+  });
+
+  it("M-3 caches model/list for five minutes", async () => {
+    let t = WED;
+    const rt = make({ now: () => t });
+    const before = modelLists(engine);
+    expect(await rt.resolveEffort("highest")).toBe("max");
+    expect(await rt.resolveEffort("highest", "m-b")).toBe("ultra");
+    expect(modelLists(engine) - before).toBe(1);
+    t += 5 * 60_000 + 1;
+    await rt.resolveEffort("highest");
+    expect(modelLists(engine) - before).toBe(2);
+  });
+
+  it("M-3 refetches when the engine is replaced", async () => {
+    let current = engine;
+    const rt = make({ getEngine: () => current });
+    await rt.resolveEffort("highest");
+    const other = new FakeEngine();
+    current = other;
+    await rt.resolveEffort("highest");
+    expect(modelLists(other)).toBe(1);
+  });
+
+  it("M-3 never caches a failed model/list", async () => {
+    const rt = make();
+    const before = modelLists(engine);
+    engine.failModelList = true;
+    expect(await rt.resolveEffort("highest")).toBeNull();
+    engine.failModelList = false;
+    expect(await rt.resolveEffort("highest")).toBe("max");
+    expect(modelLists(engine) - before).toBe(2);
   });
 });

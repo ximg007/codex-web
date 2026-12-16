@@ -907,6 +907,17 @@ export class CodexGateway {
   async drainQueueForThread(threadId) {
     if (!threadId || this.drainingThreads.has(threadId)) return;
     if (this.store.getActiveRunForThread(threadId)) return;
+    // A blocked bot thread keeps its queue: nothing is claimed until a resume re-verifies the sandbox (M-1).
+    if (this.botRuntime.isThreadBlocked(threadId)) {
+      const held = this.store.appendEvent({
+        threadId,
+        source: "gateway",
+        kind: "gateway/queueHeld",
+        payload: { threadId, reason: "bot_thread_blocked" },
+      });
+      this.broadcastGatewayEvent(held);
+      return;
+    }
 
     this.drainingThreads.add(threadId);
     try {
@@ -927,12 +938,13 @@ export class CodexGateway {
         prepared = await this.prepareTurn({
           threadId,
           model: queuedPayload.model ?? null,
-          cwd: queuedPayload.cwd,
+          cwd: turnParams.cwd,
           budget: this.opsService.getActiveBudgetForRun(),
           captureCheckpoint: true,
           ifActive: "create",
         });
       } catch (err) {
+        if (botPrep) this.botRuntime.releaseFirstTurn(botPrep);
         const message = err instanceof Error ? err.message : String(err);
         this.store.markQueuedSubmission(next.id, "failed", message);
         const event = this.store.appendEvent({
@@ -966,6 +978,7 @@ export class CodexGateway {
         this.broadcastGatewayEvent(event);
         this.broadcastWsNotification("gateway/queueDispatched", { id: next.id, threadId, turnId });
       } catch (err) {
+        if (botPrep) this.botRuntime.releaseFirstTurn(botPrep);
         const message = err instanceof Error ? err.message : String(err);
         if (run?.runId) {
           this.store.updateRun(run.runId, {
@@ -1220,15 +1233,26 @@ export class CodexGateway {
         budget: this.opsService.getActiveBudgetForRun(),
         captureCheckpoint: true,
         ifActive: "reuse",
+      }).catch((err) => {
+        if (botPrep) this.botRuntime.releaseFirstTurn(botPrep);
+        throw err;
       });
       trackedRun = prepared.run;
       preTurnCkpt = prepared.checkpoint;
     }
 
-    const result = await this.forwardClientRequest(method, params);
+    let result;
+    try {
+      result = await this.forwardClientRequest(method, params);
+    } catch (err) {
+      if (botPrep) this.botRuntime.releaseFirstTurn(botPrep);
+      throw err;
+    }
     if (botPrep) {
       const check = await this.botRuntime.verifyClientResult(method, botPrep, result);
       if (!check.ok) throw new Error(`bot_sandbox_mismatch: ${check.reason}`);
+      // A good resume unblocks the thread: send what was held in its queue (M-1).
+      if (method === "thread/resume") void this.drainQueueForThread(botPrep.threadId);
     }
     if (result && typeof result === "object") {
       const resThreadId = extractThreadId(result) || extractThreadId(params);
