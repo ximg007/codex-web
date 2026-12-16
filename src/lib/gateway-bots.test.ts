@@ -658,3 +658,61 @@ describe("bot navigation endpoints (T3)", () => {
     expect(res.body.bots[0].automations[0].lastResult).toMatchObject({ status: "skipped", reason: "dependency_missing" });
   });
 });
+
+describe("shared client reads (e2e follow-up)", () => {
+  type Fwd = (method: string, params?: unknown) => Promise<unknown>;
+  const fwdOf = (gateway: unknown): Fwd => {
+    const g = gateway as { forwardClientRequest: Fwd };
+    return g.forwardClientRequest.bind(g);
+  };
+
+  it("concurrent identical mcpServerStatus/list and account/rateLimits/read share one engine request", async () => {
+    const { gateway, engine } = await startBotHarness();
+    const fwd = fwdOf(gateway);
+    const n = (m: string) => engine.requests.filter((r) => r.method === m).length;
+    const mcp0 = n("mcpServerStatus/list");
+    const rl0 = n("account/rateLimits/read");
+    const results = await Promise.all([
+      fwd("mcpServerStatus/list", {}),
+      fwd("mcpServerStatus/list", {}),
+      fwd("mcpServerStatus/list", {}),
+    ]);
+    expect(n("mcpServerStatus/list") - mcp0).toBe(1);
+    expect(results[1]).toEqual(results[0]);
+    await fwd("mcpServerStatus/list", { threadId: "t-x" });
+    expect(n("mcpServerStatus/list") - mcp0).toBe(2);
+    await Promise.all([fwd("account/rateLimits/read", {}), fwd("account/rateLimits/read", {})]);
+    expect(n("account/rateLimits/read") - rl0).toBe(1);
+    await fwd("account/rateLimits/read", {});
+    expect(n("account/rateLimits/read") - rl0).toBe(2); // rate limits: shared in flight only, never cached
+  });
+
+  it("MCP status is cached for 15s; config writes drop it; failures are not cached", async () => {
+    const { gateway, engine } = await startBotHarness();
+    const fwd = fwdOf(gateway);
+    const n = () => engine.requests.filter((r) => r.method === "mcpServerStatus/list").length;
+    const base = n();
+    await fwd("mcpServerStatus/list", {});
+    await fwd("mcpServerStatus/list", {});
+    expect(n() - base).toBe(1);
+    await fwd("config/mcpServer/reload", undefined);
+    await fwd("mcpServerStatus/list", {});
+    expect(n() - base).toBe(2);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 16_000);
+    try {
+      await fwd("mcpServerStatus/list", {});
+      expect(n() - base).toBe(3);
+    } finally {
+      clock.mockRestore();
+    }
+    const spy = vi.spyOn(engine, "request");
+    spy.mockImplementationOnce((async (m: string) => {
+      engine.requests.push({ method: m, params: {} });
+      throw new Error("down");
+    }) as never);
+    await expect(fwd("mcpServerStatus/list", { threadId: "t-fail" })).rejects.toThrow("down");
+    spy.mockRestore();
+    await fwd("mcpServerStatus/list", { threadId: "t-fail" });
+    expect(n() - base).toBe(5);
+  });
+});
