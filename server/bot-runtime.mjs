@@ -426,6 +426,13 @@ export class BotRuntime {
     return this.getThreadState(threadId)?.botId ?? null;
   }
 
+  /** Drop the mapping once the thread is deleted (M-4). Archive keeps it so an unarchived thread stays guarded. */
+  forgetThread(threadId) {
+    if (typeof threadId !== "string" || !threadId) return false;
+    this.firstTurnClaims.delete(threadId);
+    return this.store.deleteSetting(`${THREAD_KEY_PREFIX}${threadId}`);
+  }
+
   onTriggerFired(payload) {
     const parsed = parseBotTriggerId(payload?.triggerId);
     if (!parsed || typeof payload?.threadId !== "string" || !payload.threadId) return;

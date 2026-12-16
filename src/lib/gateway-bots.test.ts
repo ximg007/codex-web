@@ -401,6 +401,23 @@ describe("bot thread guard on the client path", () => {
     expect(second.params.sandboxPolicy).toMatchObject({ type: "workspaceWrite" });
   });
 
+  it("M-4 forgets the bot mapping only after a successful thread/delete", async () => {
+    const { gateway, engine, threadId } = await botThread();
+    const spy = vi.spyOn(engine, "request").mockRejectedValueOnce(new Error("delete_failed"));
+    await expect(gateway.executeTrackedClientRequest("thread/delete", { threadId })).rejects.toThrow(/delete_failed/);
+    expect(gateway.botRuntime.getThreadBot(threadId)).toBe("demo-bot");
+    spy.mockRestore();
+    await gateway.executeTrackedClientRequest("thread/delete", { threadId });
+    expect(gateway.botRuntime.getThreadBot(threadId)).toBeNull();
+    expect(gateway.botRuntime.getThreadState(threadId)).toBeNull();
+  });
+
+  it("M-4 keeps the bot mapping on archive so an unarchived thread stays guarded", async () => {
+    const { gateway, threadId } = await botThread();
+    await gateway.executeTrackedClientRequest("thread/archive", { threadId });
+    expect(gateway.botRuntime.getThreadBot(threadId)).toBe("demo-bot");
+  });
+
   it("maps a forked bot thread to the same bot", async () => {
     const { gateway, threadId } = await botThread();
     const out = (await gateway.executeTrackedClientRequest("thread/fork", { threadId })) as { thread: { id: string } };

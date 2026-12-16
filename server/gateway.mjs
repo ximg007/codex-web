@@ -1254,6 +1254,8 @@ export class CodexGateway {
       // A good resume unblocks the thread: send what was held in its queue (M-1).
       if (method === "thread/resume") void this.drainQueueForThread(botPrep.threadId);
     }
+    // Only a delete the engine confirmed drops the bot mapping; archive keeps it (M-4).
+    if (method === "thread/delete") this.botRuntime.forgetThread(extractThreadId(params));
     if (result && typeof result === "object") {
       const resThreadId = extractThreadId(result) || extractThreadId(params);
       const resCwd = result.cwd || result.thread?.cwd || params?.cwd;

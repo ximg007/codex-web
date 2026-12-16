@@ -110,6 +110,7 @@ export class BotRuntime {
   ): Promise<BotClientPrep | null>;
   verifyClientResult(method: string, prep: BotClientPrep | null, result: unknown): Promise<{ ok: true } | ({ ok: false; reason: string } & Record<string, unknown>)>;
   releaseFirstTurn(prep: BotClientPrep | null): void;
+  forgetThread(threadId: string | null | undefined): boolean;
   isThreadBlocked(threadId: string | null | undefined): boolean;
   listModelsCached(): Promise<unknown[]>;
   onTriggerSkipped(payload: unknown): Promise<Record<string, unknown> | null>;
