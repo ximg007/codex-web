@@ -45,6 +45,7 @@ function bot(patch: Partial<LoadedBot> = {}): LoadedBot {
     cwd: "/tmp/demo",
     sandbox: "workspace-write",
     writableRoots: ["/tmp/demo/reports"],
+    network: false,
     personaDelivery: "developer+firstTurn",
     effort: "highest",
     requires: { paths: [], skills: [], mcp: [] },

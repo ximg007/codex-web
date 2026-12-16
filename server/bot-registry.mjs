@@ -224,6 +224,14 @@ export function validateBotDir(dir, { localTimeZone = defaultLocalTimeZone(), ho
   }
   if (writableRoots.length > 0 && bot.sandbox === "read-only") errors.push("writable_roots_require_workspace_write");
 
+  // Network stays off unless the bot asks for it; only a workspace-write sandbox can carry the flag.
+  let network = false;
+  if (bot.network !== undefined) {
+    if (typeof bot.network !== "boolean") errors.push("invalid_network");
+    else network = bot.network;
+  }
+  if (network && bot.sandbox === "read-only") errors.push("network_requires_workspace_write");
+
   const personaDelivery = bot.personaDelivery ?? DEFAULT_PERSONA_DELIVERY;
   if (!PERSONA_DELIVERIES.includes(personaDelivery)) errors.push("invalid_personaDelivery");
   const effort = bot.effort ?? DEFAULT_EFFORT;
@@ -346,6 +354,7 @@ export function validateBotDir(dir, { localTimeZone = defaultLocalTimeZone(), ho
       cwd: expandHome(bot.cwd.trim(), homeDir),
       sandbox: bot.sandbox,
       writableRoots: writableRoots.map((p) => expandHome(p.trim(), homeDir)),
+      network,
       personaDelivery,
       effort,
       requires,

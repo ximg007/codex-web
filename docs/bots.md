@@ -61,6 +61,7 @@ Bot 是从 Grokbot 迁过来的轻量自动化。每个 bot 由一份人设和�
 |---|---|
 | `sandbox` | 只允许 `read-only` 或 `workspace-write`，不支持 full access |
 | `writableRoots` | 仅 `workspace-write` 可填；路径里的 `~` 会展开 |
+| `network` | 沙箱是否允许联网，默认 `false`；只能和 `workspace-write` 一起用（如需拉行情的自动化） |
 | `effort` | `highest`（默认）或具体档位 `low` `medium` `high` `xhigh` `max` `ultra` |
 | `personaDelivery` | `developer+firstTurn`（默认）或 `developer`，见 §6 |
 | `requires` | `paths`、`skills`、`mcp` 三个字符串数组，均可省略 |
@@ -79,7 +80,7 @@ Bot 是从 Grokbot 迁过来的轻量自动化。每个 bot 由一份人设和�
 
 未登记的改动会让 bot 校验失败。失败的 bot 不会运行，但不影响其他 bot，也不影响网关启动。错误会显示在「自动化中心 → Bots」里。
 
-校验错误码：`adaptation_ambiguous` `adaptation_invalid` `adaptation_not_found` `credential_suspect` `duplicate_automation_key` `id_dir_mismatch` `invalid_adaptations` `invalid_automation` `invalid_automation_key` `invalid_automations` `invalid_budget` `invalid_cron` `invalid_deliverable` `invalid_effort` `invalid_enabled` `invalid_field` `invalid_guards` `invalid_json` `invalid_persona` `invalid_requires` `invalid_sandbox` `invalid_slug` `invalid_timezone` `invalid_writable` `missing_field` `missing_file` `missing_timezone` `persona_adaptation_mismatch` `persona_sha_mismatch` `prompt_missing` `prompt_outside_bot` `timezone_mismatch` `unsupported_schema_version` `writable_roots_require_workspace_write`。
+校验错误码：`adaptation_ambiguous` `adaptation_invalid` `adaptation_not_found` `credential_suspect` `duplicate_automation_key` `id_dir_mismatch` `invalid_adaptations` `invalid_automation` `invalid_automation_key` `invalid_automations` `invalid_budget` `invalid_cron` `invalid_deliverable` `invalid_effort` `invalid_enabled` `invalid_field` `invalid_guards` `invalid_json` `invalid_network` `invalid_persona` `invalid_requires` `invalid_sandbox` `invalid_slug` `invalid_timezone` `invalid_writable` `missing_field` `missing_file` `missing_timezone` `network_requires_workspace_write` `persona_adaptation_mismatch` `persona_sha_mismatch` `prompt_missing` `prompt_outside_bot` `timezone_mismatch` `unsupported_schema_version` `writable_roots_require_workspace_write`。
 
 ## 5. 同步与运行
 
@@ -105,7 +106,7 @@ Bot 是从 Grokbot 迁过来的轻量自动化。每个 bot 由一份人设和�
 
 ### 5.3 启动参数
 
-- thread/start：`developerInstructions`（persona.md 全文）、`cwd`、`sandbox`、`approvalPolicy: on-request`，以及 `config.sandbox_workspace_write.writable_roots`。
+- thread/start：`developerInstructions`（persona.md 全文）、`cwd`、`sandbox`、`approvalPolicy: on-request`，以及 `config.sandbox_workspace_write.writable_roots`；`network: true` 时再加 `network_access: true`，首轮 `sandboxPolicy.networkAccess` 同步为 true。
 - turn/start：`effort`，输入为「会话规则」块加自动化的提示词。
 
 ### 5.4 交付物核验
@@ -136,7 +137,7 @@ bot 的 run 收到 turn/completed 后核验，这时不再发通用的「Autonom
 - `thread/resume` 和 `thread/fork`：用 bot 定义覆盖客户端传来的 `sandbox`、`approvalPolicy`、writable_roots 和 `developerInstructions`。客户端 config 里的 `sandbox_mode` 和 `sandbox_workspace_write` 会被剔除，其他 config 保留。fork 出来的线程映射到同一个 bot。
 - `turn/start`：强制设置 `sandboxPolicy` 和 `approvalPolicy: on-request`。客户端没传 effort 时，按该线程实际所用模型补上最高档。线程第一轮加「会话规则」前缀，请求成功后才把首轮标记为已发送。
 - fail-closed：resume 或 fork 返回的 sandbox 与定义不一致时（类型不同，或 writableRoots 集合不完全相等），本次请求被拒绝，同时记 `gateway/botSandboxMismatch` 事件并发告警。该线程之后的 turn/start 一律拒绝，直到下一次 resume 校验通过。
-- 比较内容包括：sandbox 类型、writableRoots 集合，以及回报开启了网络访问（`network_access_mismatch`）。
+- 比较内容包括：sandbox 类型、writableRoots 集合，以及网络开关（`network_access_mismatch`，双向严格一致：定义要联网而线程回报未联网，同样判为不符）。
 - 客户端 config 中凡以 `sandbox`、`approval_policy`、`approvals_reviewer`、`permissions`、`default_permissions` 开头的键（含点号路径）都会被剔除。
 - 排队消息与直接对话走同一套守护：被封锁的线程不会开始新一轮，也不会留下运行记录。
 - `review/start` 和 `thread/shellCommand` 的参数无法携带 bot 沙箱，在 bot 线程上一律拒绝（`bot_thread_method_blocked`）。`thread/compact/start` 只在线程未被封锁时放行。

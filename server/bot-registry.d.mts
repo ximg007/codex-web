@@ -37,6 +37,8 @@ export interface LoadedBot {
   cwd: string;
   sandbox: BotSandbox;
   writableRoots: string[];
+  /** Sandbox network access; only valid with workspace-write. Defaults to false. */
+  network: boolean;
   personaDelivery: PersonaDelivery;
   effort: BotEffort;
   requires: Required<BotRequirements>;

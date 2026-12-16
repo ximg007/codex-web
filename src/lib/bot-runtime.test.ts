@@ -615,3 +615,46 @@ describe("dryRun drift", () => {
     expect(engine.methods()).not.toContain("thread/start");
   });
 });
+
+describe("network access (bot.json network)", () => {
+  const WWN = () => ({ ...WWP(), networkAccess: true });
+  const netOn = () => patchBot((b) => (b.network = true));
+
+  it("keeps network off by default: no network_access config and networkAccess=false on the turn", async () => {
+    const res = (await fire(make(), WED)) as { threadStart: Record<string, any>; turnStart: Record<string, any> };
+    expect(res.threadStart.config).toEqual(ROOTS());
+    expect(res.turnStart.sandboxPolicy).toEqual(WWP());
+  });
+
+  it("declares network access on thread/start config, resume and the turn sandbox policy", async () => {
+    netOn();
+    const res = (await fire(make(), WED)) as { threadStart: Record<string, any>; threadResume: Record<string, any>; turnStart: Record<string, any> };
+    expect(res.threadStart.config).toEqual({ sandbox_workspace_write: { writable_roots: [reports], network_access: true } });
+    expect(res.threadResume.config).toEqual({ sandbox_workspace_write: { writable_roots: [reports], network_access: true } });
+    expect(res.turnStart.sandboxPolicy).toEqual(WWN());
+  });
+
+  it("restates network access when a client resumes or starts a turn on a network bot thread", async () => {
+    netOn();
+    const rt = make();
+    rt.rememberThread("t-1", "demo-bot", { firstTurnPending: false });
+    const resume = await rt.prepareClientRequest("thread/resume", { threadId: "t-1" });
+    expect(resume!.params.config).toEqual({ sandbox_workspace_write: { writable_roots: [reports], network_access: true } });
+    const turn = await rt.prepareClientRequest("turn/start", { threadId: "t-1", input: [] });
+    expect(turn!.params.sandboxPolicy).toEqual(WWN());
+  });
+
+  it("compares network access strictly in both directions", async () => {
+    netOn();
+    const ok = await onThreadOf(await fire(make(), WED))({ threadId: "t-7", method: "thread/start", result: { sandbox: WWN() } });
+    expect(ok).toEqual({ ok: true });
+    const off = await onThreadOf(await fire(make(), WED))({ threadId: "t-8", method: "thread/start", result: { sandbox: WWP() } });
+    expect(off).toMatchObject({ ok: false, reason: "network_access_mismatch" });
+  });
+
+  it("dry run shows the network flag", async () => {
+    netOn();
+    const res = (await make().dryRun("demo-bot", "daily", WED)) as Record<string, any>;
+    expect(JSON.stringify(res)).toContain("\"network_access\":true");
+  });
+});

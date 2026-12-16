@@ -121,6 +121,27 @@ describe("validateBotDir: structural errors", () => {
     expect(errorsOf(validate(dir))).toContain("writable_roots_require_workspace_write");
   });
 
+  it("defaults network to false and accepts network=true on a workspace-write bot", () => {
+    const off = validate(makeBot({ dirName: "demo-bot" }));
+    expect(off.ok && off.bot.network).toBe(false);
+    rmSync(join(root, "demo-bot"), { recursive: true, force: true });
+    const on = validate(makeBot({ patch: (b) => (b.network = true) }));
+    expect(on.ok && on.bot.network).toBe(true);
+  });
+
+  it("rejects a non-boolean network and network on a read-only bot", () => {
+    expect(errorsOf(validate(makeBot({ patch: (b) => (b.network = "yes") })))).toContain("invalid_network");
+    rmSync(join(root, "demo-bot"), { recursive: true, force: true });
+    const dir = makeBot({
+      patch: (b) => {
+        b.sandbox = "read-only";
+        delete b.writableRoots;
+        b.network = true;
+      },
+    });
+    expect(errorsOf(validate(dir))).toContain("network_requires_workspace_write");
+  });
+
   it("rejects an unknown personaDelivery and effort", () => {
     const dir = makeBot({
       patch: (b) => {

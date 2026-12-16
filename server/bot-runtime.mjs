@@ -50,8 +50,17 @@ export function sandboxMismatch(expected, reported) {
     const got = new Set((Array.isArray(reported.writableRoots) ? reported.writableRoots : []).map(String));
     if (got.size !== want.size || [...want].some((r) => !got.has(r))) return "writable_roots_mismatch";
   }
-  if (reported.networkAccess === true && expected.networkAccess !== true) return "network_access_mismatch";
+  // Strict both ways: a network bot whose thread came back offline is as wrong as an offline bot that got network.
+  if ((reported.networkAccess === true) !== (expected.networkAccess === true)) return "network_access_mismatch";
   return null;
+}
+
+/** The `sandbox_workspace_write` config a bot needs, or null when there is nothing to restate. */
+function workspaceWriteConfig(bot) {
+  if (bot?.sandbox !== "workspace-write") return null;
+  const roots = Array.isArray(bot.writableRoots) ? bot.writableRoots : [];
+  if (!roots.length && bot.network !== true) return null;
+  return { writable_roots: [...roots], ...(bot.network === true ? { network_access: true } : {}) };
 }
 const REASON_TEXT = {
   market_closed: "休市",
@@ -261,10 +270,8 @@ export class BotRuntime {
   }
 
   async buildLaunch(bot) {
-    const config =
-      bot.sandbox === "workspace-write" && bot.writableRoots.length
-        ? { sandbox_workspace_write: { writable_roots: [...bot.writableRoots] } }
-        : null;
+    const ww = workspaceWriteConfig(bot);
+    const config = ww ? { sandbox_workspace_write: ww } : null;
     const effort = await this.resolveEffort(bot.effort);
     return {
       threadStart: { developerInstructions: bot.persona, ...(config ? { config } : {}) },
@@ -418,7 +425,7 @@ export class BotRuntime {
         policy: {
           type: "workspaceWrite",
           writableRoots: [...bot.writableRoots],
-          networkAccess: false,
+          networkAccess: bot.network === true,
           excludeTmpdirEnvVar: false,
           excludeSlashTmp: false,
         },
@@ -482,9 +489,8 @@ export class BotRuntime {
     const clientConfig = params.config && typeof params.config === "object" && !Array.isArray(params.config) ? params.config : {};
     const config = { ...clientConfig };
     for (const k of Object.keys(config)) if (CLIENT_POLICY_CONFIG_KEY.test(k)) delete config[k];
-    if (expected.mode === "workspace-write" && bot.writableRoots.length) {
-      config.sandbox_workspace_write = { writable_roots: [...bot.writableRoots] };
-    }
+    const ww = expected.mode === "workspace-write" ? workspaceWriteConfig(bot) : null;
+    if (ww) config.sandbox_workspace_write = ww;
     if (Object.keys(config).length) next.config = config;
     else delete next.config;
     if (bot) next.developerInstructions = bot.persona;
