@@ -131,6 +131,16 @@ describe("AutomationNav (T6)", () => {
     expect(urls()).not.toContain("/api/gateway/bots");
   });
 
+  it("announces each bot's status to screen readers as a description, keeping the link name the bot name (T11 review)", async () => {
+    renderNav("/automation/bots");
+    const a = await screen.findByRole("link", { name: "示例甲" });
+    expect(a).toHaveAccessibleDescription("最近一次运行未通过");
+    expect(screen.getByRole("link", { name: "示例乙" })).toHaveAccessibleDescription("有未读会话");
+    expect(screen.getByRole("link", { name: "示例丙" })).toHaveAccessibleDescription("定时运行已启用");
+    expect(screen.getByRole("link", { name: "broken" })).toHaveAccessibleDescription("定义校验失败");
+    expect(screen.getByRole("link", { name: "全部配置" })).not.toHaveAttribute("aria-describedby");
+  });
+
   it("highlights 全部配置 on every config tab", async () => {
     renderNav("/automation/channels");
     expect(screen.getByRole("link", { name: "全部配置" })).toHaveAttribute("aria-current", "page");

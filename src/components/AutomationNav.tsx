@@ -66,6 +66,7 @@ export function AutomationNav({ collapsed }: { collapsed: boolean }) {
   const panelId = useId();
   const listId = useId();
   const popId = useId();
+  const descBase = useId();
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const popRef = useRef<HTMLDivElement>(null);
@@ -85,14 +86,17 @@ export function AutomationNav({ collapsed }: { collapsed: boolean }) {
   const activeBotId = route?.kind === "bot" ? route.botId : null;
   const count = index ? items.length : null;
 
-  const botRow = (item: BotNavItem, indent: string) => {
+  const botRow = (item: BotNavItem, indent: string, i: number) => {
     const st = item.status ? STATUS[item.status] : null;
     const active = activeBotId === item.id;
+    // Index-based id: bot ids may contain spaces, which aria-describedby would split.
+    const descId = st ? `${descBase}-st-${i}` : undefined;
     return (
       <li key={item.id}>
         <Link
           to={item.href}
           aria-current={active ? "page" : undefined}
+          aria-describedby={descId}
           title={st ? `${item.name} · ${st.label}` : item.name}
           className={cn(CHILD, indent, childTone(active))}
         >
@@ -103,13 +107,18 @@ export function AutomationNav({ collapsed }: { collapsed: boolean }) {
           />
           <span className={cn("truncate", item.invalid && "font-mono text-[12px]")}>{item.name}</span>
         </Link>
+        {st && (
+          <span id={descId} className="sr-only">
+            {st.label}
+          </span>
+        )}
       </li>
     );
   };
 
   const botList = (id: string, indent: string) => (
     <ul id={id} className="max-h-64 space-y-0.5 overflow-y-auto">
-      {index && items.map((item) => botRow(item, indent))}
+      {index && items.map((item, i) => botRow(item, indent, i))}
       {index && items.length === 0 && !error && (
         <li className={cn("py-1.5 text-[12px] text-text-tertiary", indent)}>还没有机器人</li>
       )}
