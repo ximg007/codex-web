@@ -43,7 +43,7 @@
 - `developerInstructions` 在协议层生效：rollout 里是一条 role=developer 的消息，冷启动 resume 后随历史保留。
 - 是否遵守取决于模型：`gpt-6-luna` 遵守；默认的 `aws-quick/smart` 忽略 developer 消息（同进程、冷启动都不通过）；同一条规则写在首轮用户消息里，`aws-quick/smart` 遵守。
 - 决策：双通道。thread/start 始终带 developerInstructions，同时在线程第一轮 turn/start 的输入前加「会话规则」块（persona.md 全文）。bot.json 的 `personaDelivery` 默认 `developer+firstTurn`；只有所选模型已实测遵守 developer 消息时，才允许设为 `developer`。
-- 遗留：首轮前缀在冷启动 resume 后是否仍被遵守，到 T12 真跑时验证。
+- 已验证（T12，2026-12-16，app-server 0.178.0，模型 gemini-web/gemini-4-hydrogen）：网关重启后对 travel-expert 已有线程 thread/resume + turn/start，在不执行任何命令的前提下准确复述人设中的三条硬性约束和默认保存目录；回报 cwd 为 bot cwd，沙箱校验通过，无审批、无错误。双通道方案定稿。
 
 **S2 写入范围**
 - 同进程内：thread/start 的 `config.sandbox_workspace_write.writable_roots` 和 turn/start 的 `sandboxPolicy` 都能放行 allowed、拒绝 denied（磁盘已确认）。
@@ -55,6 +55,12 @@
 **S3 推理档位与 MCP 状态**
 - 各模型支持的档位不同：gpt-6-luna 最高 max，GLM、Gemini、aws-quick 系列有 ultra。bot.json 里写 `effort: "highest"`，按 low < medium < high < xhigh < max < ultra 取当前模型 supportedReasoningEfforts 中最高的一档；拿不到列表就不传，用模型默认值。实际使用的档位记入事件。max 和 ultra 的高低没有官方说明，按名称排序，作为已知假设写进 docs/bots.md。
 - MCP：mcpServerStatus/list 的 runtimeStatus 全为 null，authStatus 也不代表连接状态。依赖检查的条件改为：服务器在列表中、tools 数量大于 0、没有 toolsError。本机工具数：mx-ds-mcp 12、chrome-devtools 37、playwright 25、computer-use 10、github 46、tavily 5。
+
+**S4 T12 真跑中的新发现**
+- 代码缺陷（已修，commit 9fa0214，TDD）：daemon 回报的 `sandbox.writableRoots` 不含 cwd，严格集合比对误报 `writable_roots_mismatch`。改为 `sandboxMismatch(expected, reported, {cwd, reportedCwd})`：仅当回报 cwd 等于 bot cwd 时把 cwd 视为隐含可写根；cwd 不同判 `cwd_mismatch`；未回报 cwd 时仍严格比对。thread/resume、fork、turn/start 及 TriggerEngine 复用线程 resume 时均固定传 bot cwd。
+- 环境根因（仓库外，已修）：`~/.local/share/codex/config.toml` 中 `[features] runtime_agent_instances = true`（开发中特性）使所有新启动的 codex 进程报 `runtime registration rejected (403 RuntimeActorInvalid)`，回合全部失败。已改为 false，原文件已备份。这是 T14 重启生产网关的前提。
+- 并发偶发：6 个 bot 并发时 life-guide 一次因模型插件读模型列表 ENOTFOUND 失败（网络与代理实测正常），单独重跑通过；engineering-lead 并发时 7 分钟未完成，单独重跑 28 秒完成。不属于 bot 配置问题。
+- 网关重启后上游模式可能从 managed-daemon 变为 spawned-fallback（版本不变），T14 部署后需确认回合能完成。
 
 ## 3. 文件结构
 
@@ -146,17 +152,19 @@ docs/bots.md                             # 定义格式说明
 - 人设里「云电脑已登录 X」统一改为：使用用户 Mac 上已登录的 Chrome（通过 chrome-devtools）；遇到登录、验证码、支付页立即停下，请用户手动完成后再继续。
 - bot.json、事件、通知里不出现任何凭据。registry 校验时，凡是含疑似凭据的内容一律拒绝（正则复用 verify-export.py 的）。
 
-## 6. 7 个 bot 的配置草案（导出后定稿）
+## 6. 7 个 bot 的配置（2026-12-16 定稿，以仓库外 bots/*/bot.json 为准）
 
-| bot | cwd | 沙箱 / 可写目录 | 自动化 | 验收 | 依赖与缺口 |
-|---|---|---|---|---|---|
-| stock-picker | ~/Projects/ashare-screener | workspace-write：项目 + 报告目录（按导出的技能确定） | 康波价值股收盘买点提醒：schedule 照原样，Asia/Shanghai，cn-a 交易日，迟到不超过 2 小时 | 报告含 as_of 和模型后端（以导出内容为准） | mx-ds-mcp；缺 TradingAgents-CN，完整 Graph 暂不可用，人设已要求如实说明，不得用 SignalProcessor 冒充 |
-| travel-expert | ~/Desktop/旅行攻略 | workspace-write：该目录 | 无 | 按需：HTML 和 PDF 都存在，价格带查询时间 | 模板和小红书采集等导出；PDF 用 Chrome 的 headless --print-to-pdf；小红书由用户本人在本地 Chrome 登录 |
-| aws-credits | bots/aws-credits/work | read-only；控制台每步操作都要审批 | 无 | 人工：以活动页状态为准，EC2 已 terminated | computer-use / chrome-devtools；不创建 Bedrock 长期密钥 |
-| xianyu-pricing | bots/xianyu-pricing/work | read-only | 无 | 人工：每个价格都带抓取日期 | playwright 访问公开页；bot 不登录 |
-| crm-pm | ~/Documents/Obsidian Vault | 可写：10-知识库、20-工作台、_运营；50-原始资料、90-归档 不可写（取决于 S2） | 无 | 写回知识库时 _运营/操作日志.md 顶部有新记录；docx 能用 pandoc 读回 | crm、crm-html 技能等导出；pandoc 已安装 |
-| life-guide | bots/life-guide/books | read-only | 无 | 人工：每条建议都有书名和章节出处 | 六本书 git clone 到 books/，按 SOURCES.json 固定 commit |
-| engineering-lead | 待定 | read-only | 导出后确定（工作日节奏） | 待定 | 本地没有 Cloud Agents，改为 codex 线程 + github MCP；导出后评估是否值得迁移 |
+所有 bot：personaDelivery `developer+firstTurn`，effort `highest`，approvalPolicy `on-request`。
+
+| bot | cwd | 沙箱 / 可写目录 | 自动化 | 验收 | 依赖与缺口 | T12 结果 |
+|---|---|---|---|---|---|---|
+| stock-picker | ~/Projects/ashare-screener | workspace-write：项目 + ~/Documents/Research-Archive；预算 30 分钟 / 60 万 token / 20 轮 | 康波价值股收盘买点提醒：`40 15 * * 1-5` Asia/Shanghai，cn-a 交易日，迟到 ≤ 2 小时，NO_SIGNAL 静默；默认 enabled:false，由用户在 UI 启用 | 消息含「研究辅助，不构成投资建议」 | ashare-research、tradingagents 技能；TradingAgents-CN 依赖 MongoDB/Redis 未跑通，人设要求如实说明 | 真跑 completed，448 秒，botVerified pass；盘中自动取最近完整交易日为 as_of；约 51.4 万 token，接近上限（见 §9） |
+| travel-expert | ~/Desktop/旅行攻略 | workspace-write：仅 cwd | 无 | 按需：HTML 和 PDF 都存在，价格带查询时间 | 攻略、小红书技能；小红书需 `uv sync` 并由用户本人在 Chrome 登录 | 人设与技能名正确，未写文件；冷启动续接后人设仍生效 |
+| aws-credits | bots/aws-credits/work | read-only；控制台每步操作需审批 | 无 | 人工：以活动页状态为准 | chrome-devtools MCP；不创建 Bedrock 长期密钥 | 读取 STATUS.md 并三行总结，正确 |
+| xianyu-pricing | bots/xianyu-pricing/work | read-only | 无 | 人工：每个价格带抓取日期并标注要价≠成交价 | 访问公开页；bot 不登录 | 规则复述完整，未访问网页 |
+| crm-pm | ~/Documents/Obsidian Vault/20-工作台 | workspace-write：10-知识库、20-工作台、_运营；50-原始资料、90-归档不可写（S2 证实可按目录限制） | 无 | 写回时 _运营/操作日志.md 顶部有新记录；docx 能用 pandoc 读回 | crm-prd、crm-prototype 技能；pandoc 已安装 | 按知识来源规则定位到角色码表笔记并列出角色，未写文件 |
+| life-guide | bots/life-guide/books | read-only | 无 | 人工：每条建议有书名和文件路径 | 六本书按 SOURCES.json 固定 commit（约 330MB） | 并发时偶发失败（见 S4），重跑通过，出处含书名和文件路径 |
+| engineering-lead | ~/Projects | read-only | 无 | 人工：只读汇报 | github MCP（本地无 Cloud Agents） | 并发时超时，重跑 28 秒通过，列出目录并给出关注理由 |
 
 ## 7. 任务（TDD，每一步 2–5 分钟）
 
@@ -180,6 +188,7 @@ docs/bots.md                             # 定义格式说明
 - **T10 审阅导出内容**：每个技能、每个自动化里的 Grokbot 专有项都写进 adaptations.json（原文、新文、原因）。
 - **T11 落地**：在仓库外写好 7 个 bot 目录，把技能装到 ~/.codex/skills/grokbot-*，为 life-guide 克隆六本书。
 - **T12 逐个 bot 验证**：先预演，再真跑一次，按 §6 的验收标准核对。
+  - 结果（2026-12-16）：7 个 bot 均通过（见 §6 末列）；6 个对话 bot 只读测试期间各工作目录无文件改动；冷启动续接验证通过（见 §2 S1）。发现并修复 cwd 校验缺陷（9fa0214）和 config.toml 环境根因（见 §2 S4）。
 - **T13 代码审查**：走 requesting-code-review，修完所有 Critical 和 Important 问题。
 - **T14 合并与部署**：合并到 main，执行 `npm run build && launchctl kickstart -k gui/$(id -u)/com.adisonlau.codex-web`，检查 /healthz 和 Bots 页面。康波自动化由你在 UI 上手动启用。
 - **T15 收尾**：清理 /tmp/grokbot-extract、/tmp/grokbot-probes、/tmp/grokbot-baseline.log、~/.local/share/codex-web/probes，然后提醒你可以卸载 Grokbot。
@@ -201,3 +210,6 @@ docs/bots.md                             # 定义格式说明
 - 次年休市表还没发布：按 fail-closed 跳过并通知你更新。交易所一般在国务院公布次年放假安排后发布休市安排。
 - 导出不完整，或 bot 只能写云端：已知缺口登记在案，不阻塞 T1–T9。
 - mx-ds-mcp 是否就是人设里说的东财行情：由 S3 通过工具列表确认。
+- 康波单次运行约 51.4 万 token，预算 60 万，余量不足 15%：T13 评估调高预算或精简技能读取。
+- 2027 年休市安排尚未发布：发布前，康波从 2027-01-01 起会因 calendar_missing 被跳过；发布后按原文录入 server/data/cn-a-market-closures.json。
+- 全局 config.toml 的开发中特性开关可能被工具自动改回：若再次出现 403 RuntimeActorInvalid，先查 `runtime_agent_instances`。
