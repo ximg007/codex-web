@@ -609,6 +609,16 @@ export interface BotDependencies {
   missing: string[];
 }
 
+/** Newest verification or skip of one bot automation; null when it never ran or skipped. */
+export interface BotLastResult {
+  status: "pass" | "fail" | "review" | "skipped";
+  reason: string | null;
+  at: number;
+  runId: string | null;
+  threadId: string | null;
+  quiet: boolean;
+}
+
 export interface BotAutomationSummary {
   key: string;
   name: string;
@@ -620,6 +630,7 @@ export interface BotAutomationSummary {
   enabled: boolean;
   nextRunAt: number | null;
   lastRunAt: number | null;
+  lastResult?: BotLastResult | null;
 }
 
 export interface BotSummary {
@@ -666,6 +677,37 @@ export interface BotThreadResponse {
   path: string;
 }
 
+export interface BotIndexAutomation {
+  key: string;
+  name: string;
+  triggerId: string;
+  enabled: boolean;
+  nextRunAt: number | null;
+  lastRunAt: number | null;
+  lastResult: BotLastResult | null;
+}
+
+export interface BotIndexEntry {
+  id: string;
+  name: string;
+  automations: BotIndexAutomation[];
+}
+
+/** Cheap navigation index (no engine calls on the server). */
+export interface BotIndexResponse {
+  rootExists: boolean;
+  bots: BotIndexEntry[];
+  errors: Array<{ id: string; errors: string[] }>;
+  threadCounts: Record<string, number>;
+}
+
+export interface BotThreadEntry {
+  threadId: string;
+  botId: string;
+  createdAt: number | null;
+  blocked: boolean;
+}
+
 export interface BotDryRunPlan {
   cwd?: string;
   sandbox?: string;
@@ -707,6 +749,18 @@ export function fetchBots(signal?: AbortSignal) {
 
 export function reloadBots() {
   return requestJson<BotReloadResponse>("/api/gateway/bots/reload", { method: "POST" });
+}
+
+export function fetchBotIndex(signal?: AbortSignal) {
+  return requestJson<BotIndexResponse>("/api/gateway/bots/index", { signal });
+}
+
+export function fetchAllBotThreads(signal?: AbortSignal) {
+  return requestJson<{ threads: BotThreadEntry[] }>("/api/gateway/bots/threads", { signal });
+}
+
+export function fetchBotThreads(botId: string, signal?: AbortSignal) {
+  return requestJson<{ botId: string; threads: BotThreadEntry[] }>(`${botPath(botId)}/threads`, { signal });
 }
 
 export function startBotThread(botId: string) {
