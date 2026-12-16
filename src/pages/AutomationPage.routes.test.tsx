@@ -4,6 +4,12 @@ import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import AutomationPage from "./AutomationPage";
 
+vi.mock("@/contexts/CodexContext", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/contexts/CodexContext")>()),
+  useCodexActions: () => ({ client: { readThread: vi.fn() } }),
+  useCodexThreads: () => ({ unreadThreadIds: new Set<string>() }),
+}));
+
 // Fictional bot only.
 const BOTS = {
   rootExists: true,
@@ -48,6 +54,9 @@ describe("AutomationPage routes (T5)", () => {
       if (url === "/api/gateway/channels") return json({ channels: [] });
       if (url === "/api/gateway/approvals") return json({ items: [] });
       if (url.startsWith("/api/gateway/queue")) return json({ items: [] });
+      if (url === "/api/gateway/bots/index")
+        return json({ rootExists: true, bots: [{ id: "demo-bot", name: "示例 bot", automations: [] }], errors: [], threadCounts: {} });
+      if (url === "/api/gateway/bots/demo-bot/threads") return json({ botId: "demo-bot", threads: [] });
       if (url === "/api/gateway/bots") return json(BOTS);
       return json({});
     });
@@ -95,5 +104,12 @@ describe("AutomationPage routes (T5)", () => {
     expect(await screen.findByRole("link", { name: "示例 bot" })).toHaveAttribute("href", "/automation/bots/demo-bot");
     expect(screen.queryByRole("link", { name: "触发器与蓝图" })).toBeNull();
     expect(urls()).not.toContain("/api/gateway/triggers");
+  });
+
+  it("/automation/bots/:id renders the bot detail page", async () => {
+    renderAt("/automation/bots/demo-bot");
+    expect(await screen.findByRole("heading", { level: 1, name: "示例 bot" })).toBeInTheDocument();
+    expect(await screen.findByText("还没有会话")).toBeInTheDocument();
+    expect(screen.getByTestId("loc")).toHaveTextContent("/automation/bots/demo-bot");
   });
 });

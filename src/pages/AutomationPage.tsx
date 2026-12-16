@@ -38,6 +38,7 @@ import {
 } from "@/lib/gateway-api";
 import { AutomationTriggerWizard } from "@/components/AutomationTriggerWizard";
 import { BotsPanel } from "@/components/BotsPanel";
+import BotDetailPage from "@/pages/BotDetailPage";
 import { automationRoute, type ConfigTab } from "@/lib/bot-nav";
 import { cn } from "@/lib/utils";
 
@@ -77,8 +78,8 @@ export default function AutomationPage() {
   // The URL is the single source of truth: /automation/{triggers|channels|queue} or /automation/bots.
   const { pathname } = useLocation();
   const route = automationRoute(pathname);
-  const view: "config" | "bots" | "redirect" =
-    route?.kind === "config" ? "config" : route?.kind === "bots" || route?.kind === "bot" ? "bots" : "redirect";
+  const view: "config" | "bots" | "bot" | "redirect" =
+    route?.kind === "config" ? "config" : route?.kind === "bots" ? "bots" : route?.kind === "bot" ? "bot" : "redirect";
   const activeTab: AutomationTab = route?.kind === "config" ? route.tab : "triggers";
   const [botsRefreshKey, setBotsRefreshKey] = useState(0);
   const [loading, setLoading] = useState(false);
@@ -274,6 +275,7 @@ export default function AutomationPage() {
   };
 
   if (view === "redirect") return <Navigate to="/automation/triggers" replace />;
+  if (route?.kind === "bot") return <BotDetailPage key={route.botId} botId={route.botId} />;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
