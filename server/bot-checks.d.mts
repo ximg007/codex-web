@@ -52,3 +52,21 @@ export function checkDependencies(input: {
   skillsRoot?: string | null;
   mcpServers?: McpServerLike[] | null;
 }): { ok: boolean; missing: string[] };
+
+export type BotDeliverable =
+  | { kind: "file"; dir: string; glob?: string; mustContain?: string[] }
+  | { kind: "message"; mustContain?: string[] }
+  | { kind: "manual" };
+
+export interface DeliverableResult {
+  status: "pass" | "fail" | "skipped";
+  reasons: string[];
+  file: string | null;
+}
+
+export function checkDeliverable(input: {
+  deliverable?: BotDeliverable | { kind: string; dir?: unknown } | null;
+  startedAtMs: number;
+  lastAgentMessage?: string | null;
+  homeDir?: string;
+}): DeliverableResult;

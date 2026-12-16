@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -111,4 +111,76 @@ export function checkDependencies({
     if (!server || server.toolsError || toolCount(server.tools) === 0) missing.push(`mcp:${name}`);
   }
   return { ok: missing.length === 0, missing };
+}
+
+const MAX_SCAN_BYTES = 2_000_000;
+// Some filesystems store mtime with 1-2 s resolution; a file written right after the run started must still count.
+const MTIME_SLACK_MS = 2_000;
+const REGEX_SYNTAX = "^$\\.+()[]{}|/";
+
+function globToRegExp(glob) {
+  let src = "";
+  for (const ch of String(glob || "*")) {
+    if (ch === "*") src += "[^/]*";
+    else if (ch === "?") src += "[^/]";
+    else if (REGEX_SYNTAX.includes(ch)) src += "\\" + ch;
+    else src += ch;
+  }
+  return new RegExp(`^${src}$`);
+}
+
+function missingTexts(text, mustContain) {
+  return (Array.isArray(mustContain) ? mustContain : []).filter((s) => !text.includes(s)).map((s) => `missing_text:${s}`);
+}
+
+/**
+ * Verifies what a bot run produced. `file` looks only at the top level of `dir`, picks the newest file
+ * matching `glob` written since the run started, and requires every `mustContain` string in it.
+ */
+export function checkDeliverable({ deliverable = null, startedAtMs, lastAgentMessage = null, homeDir = homedir() }) {
+  if (!deliverable) return { status: "skipped", reasons: ["no_contract"], file: null };
+  if (deliverable.kind === "manual") return { status: "skipped", reasons: ["manual_review"], file: null };
+  if (deliverable.kind === "message") {
+    const text = typeof lastAgentMessage === "string" ? lastAgentMessage : "";
+    if (!text.trim()) return { status: "fail", reasons: ["no_message"], file: null };
+    const reasons = missingTexts(text, deliverable.mustContain);
+    return { status: reasons.length ? "fail" : "pass", reasons, file: null };
+  }
+  if (deliverable.kind !== "file" || typeof deliverable.dir !== "string" || !deliverable.dir.trim()) {
+    return { status: "fail", reasons: ["invalid_contract"], file: null };
+  }
+
+  const dir = expandHome(deliverable.dir.trim(), homeDir);
+  let names;
+  try {
+    if (!statSync(dir).isDirectory()) throw new Error("not a directory");
+    names = readdirSync(dir);
+  } catch {
+    return { status: "fail", reasons: [`dir_missing:${dir}`], file: null };
+  }
+
+  const re = globToRegExp(deliverable.glob);
+  let newest = null;
+  for (const name of names) {
+    if (!re.test(name)) continue;
+    const full = join(dir, name);
+    let st;
+    try {
+      st = statSync(full);
+    } catch {
+      continue;
+    }
+    if (!st.isFile() || st.mtimeMs < startedAtMs - MTIME_SLACK_MS) continue;
+    if (!newest || st.mtimeMs > newest.mtimeMs) newest = { full, mtimeMs: st.mtimeMs };
+  }
+  if (!newest) return { status: "fail", reasons: ["no_new_file"], file: null };
+
+  let text;
+  try {
+    text = readFileSync(newest.full).subarray(0, MAX_SCAN_BYTES).toString("utf8");
+  } catch {
+    return { status: "fail", reasons: ["file_unreadable"], file: newest.full };
+  }
+  const reasons = missingTexts(text, deliverable.mustContain);
+  return { status: reasons.length ? "fail" : "pass", reasons, file: newest.full };
 }
