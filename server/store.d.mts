@@ -152,6 +152,7 @@ export class GatewayStore {
   loadThreadCwds(limit?: number): Map<string, string>;
   getSetting<T = unknown>(key: string, fallback?: T): T;
   setSetting(key: string, value: unknown, updatedAt?: number): void;
+  deleteSetting(key: string): boolean;
 }
 
 export interface TurnCheckpointRecord {

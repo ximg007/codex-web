@@ -96,6 +96,8 @@ export function verifyWebhookSignature(secret, rawBody, signatureHeader) {
   return timingSafeEqual(expectedBuf, actualBuf);
 }
 
+const asPlainObject = (v) => (v && typeof v === "object" && !Array.isArray(v) ? v : {});
+
 function renderPromptTemplate(template, context) {
   return String(template || "")
     .replaceAll("{{timestamp}}", new Date(context.firedAt).toISOString())
@@ -117,6 +119,7 @@ export class TriggerEngine {
     admitTurn = null,
     defaultModel = null,
     resolveModel = null,
+    prepareFire = null,
   }) {
     this.engine = engine;
     this.store = store;
@@ -126,6 +129,9 @@ export class TriggerEngine {
     this.defaultModel = typeof defaultModel === "string" && defaultModel.trim() ? defaultModel.trim() : null;
     // (model) => model to start with; lets the gateway swap in a stand-in while the catalog does not list it.
     this.resolveModel = typeof resolveModel === "function" ? resolveModel : null;
+    // ({trigger, eventPayload, firedAt}) => null | {skip, reason, detail} | {threadStart, threadResume, turnStart, inputPrefix, meta}.
+    // Extras are merged under the trigger's own cwd/sandbox/approvalPolicy/threadId/prompt, never over them.
+    this.prepareFire = typeof prepareFire === "function" ? prepareFire : null;
     this.tickIntervalMs = tickIntervalMs;
     this.timer = null;
     this.fsWatchers = new Map();
@@ -272,23 +278,87 @@ export class TriggerEngine {
     this.inFlightTriggers.add(triggerId);
     const firedAt = Date.now();
     try {
+      let prepared = null;
+      if (this.prepareFire) {
+        try {
+          prepared = (await this.prepareFire({ trigger, eventPayload, firedAt })) ?? null;
+        } catch (err) {
+          prepared = { skip: true, reason: "prepare_failed", detail: { message: String(err?.message ?? err) } };
+        }
+        if (prepared?.skip) {
+          const reason = typeof prepared.reason === "string" && prepared.reason ? prepared.reason : "prepare_skipped";
+          const detail = asPlainObject(prepared.detail);
+          if (typeof this.onEvent === "function") {
+            this.onEvent({
+              threadId: null,
+              runId: null,
+              kind: "gateway/triggerSkipped",
+              payload: { triggerId, triggerName: trigger.name, reason, detail },
+            });
+          }
+          return { skipped: true, reason, triggerId, detail };
+        }
+      }
+      const sandbox = trigger.sandboxProfile || "read-only";
+      const threadStartExtra = asPlainObject(prepared?.threadStart);
+      const threadResumeExtra = asPlainObject(prepared?.threadResume);
+      const turnStartExtra = asPlainObject(prepared?.turnStart);
+      const inputPrefix = Array.isArray(prepared?.inputPrefix) ? prepared.inputPrefix : [];
+      const meta = prepared?.meta;
+
       let threadId = trigger.targetThreadId;
+      let threadMethod = "thread/start";
+      let threadResult = null;
       if (trigger.threadStrategy === "reuse_thread" && threadId) {
-        await this.engine.request("thread/resume", { threadId, excludeTurns: true });
+        // A bare resume of a cold thread falls back to the global default sandbox, so restate it every time.
+        threadMethod = "thread/resume";
+        threadResult = await this.engine.request("thread/resume", {
+          ...threadResumeExtra,
+          threadId,
+          excludeTurns: true,
+          sandbox,
+          approvalPolicy: "on-request",
+        });
       } else {
         const model = this.defaultModel ? (this.resolveModel?.(this.defaultModel) ?? this.defaultModel) : null;
         const started = await this.engine.request("thread/start", {
+          ...threadStartExtra,
           ...(trigger.cwd ? { cwd: trigger.cwd } : {}),
-          ...(model ? { model } : {}),
-          sandbox: trigger.sandboxProfile || "read-only",
+          ...(model && !("model" in threadStartExtra) ? { model } : {}),
+          sandbox,
           approvalPolicy: "on-request",
         });
+        threadResult = started;
         threadId = started?.thread?.id || started?.threadId || started?.id;
         if (!threadId) {
           throw new Error("thread/start did not return a threadId");
         }
         if (trigger.threadStrategy === "reuse_thread") {
           this.store.updateTrigger(triggerId, { targetThreadId: threadId });
+        }
+      }
+
+      // The hook sees the thread before its first turn: it can map it and refuse a sandbox it did not ask for.
+      // A failed or throwing check skips the fire (fail-closed); the thread exists but gets no turn.
+      if (typeof prepared?.onThread === "function") {
+        let check;
+        try {
+          check = (await prepared.onThread({ threadId, method: threadMethod, result: threadResult })) ?? { ok: true };
+        } catch (err) {
+          check = { ok: false, reason: "thread_check_failed", detail: { message: String(err?.message ?? err) } };
+        }
+        if (check?.ok === false) {
+          const reason = typeof check.reason === "string" && check.reason ? check.reason : "thread_check_failed";
+          const detail = { ...asPlainObject(check.detail), threadId };
+          if (typeof this.onEvent === "function") {
+            this.onEvent({
+              threadId,
+              runId: null,
+              kind: "gateway/triggerSkipped",
+              payload: { triggerId, triggerName: trigger.name, reason, detail },
+            });
+          }
+          return { skipped: true, reason, triggerId, threadId, detail };
         }
       }
 
@@ -313,8 +383,9 @@ export class TriggerEngine {
         captureCheckpoint: false,
         ifActive: "create",
         turnParams: {
+          ...turnStartExtra,
           threadId,
-          input: [{ type: "text", text: promptText }],
+          input: [...inputPrefix, { type: "text", text: promptText }],
         },
       });
       const run = admitted.run;
@@ -333,11 +404,12 @@ export class TriggerEngine {
             threadId,
             turnId,
             budget,
+            ...(meta !== undefined ? { meta } : {}),
           },
         });
       }
 
-      return { fired: true, triggerId, threadId, runId: run.runId, turnId };
+      return { fired: true, triggerId, threadId, runId: run.runId, turnId, ...(meta !== undefined ? { meta } : {}) };
     } finally {
       this.inFlightTriggers.delete(triggerId);
     }

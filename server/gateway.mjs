@@ -6,6 +6,9 @@ import { TriggerEngine, verifyWebhookSignature } from "./trigger-engine.mjs";
 import { McpControlServer } from "./mcp-control-server.mjs";
 import { EpisodeExtractor, EvolutionDistiller } from "./evolution-engine.mjs";
 import { ChannelHub } from "./channel-hub.mjs";
+import { BotRuntime, defaultBotSkillsRoot, isBotGuardedMethod } from "./bot-runtime.mjs";
+import { resolveBotsDir } from "./bot-registry.mjs";
+import { botTriggerId, parseBotTriggerId } from "./bot-sync.mjs";
 import { MAX_STT_AUDIO_BYTES, SttService } from "./stt-service.mjs";
 import { CheckpointService } from "./checkpoint-service.mjs";
 import { PromptSuggestService } from "./prompt-suggest-service.mjs";
@@ -81,6 +84,9 @@ export class CodexGateway {
     usageLogPath,
     magpieSyncService,
     enableMagpieSync = false,
+    botsDir,
+    botCalendarsDir,
+    botSkillsRoot,
   }) {
     this.engine = engine;
     this.store = store;
@@ -183,6 +189,20 @@ export class CodexGateway {
         });
       },
     });
+    // Bot definitions live outside the repository; `botSkillsRoot` is unrelated to the distiller's `skillsRoot`.
+    this.botRuntime = new BotRuntime({
+      store,
+      getEngine: () => this.engine,
+      botsDir: botsDir || resolveBotsDir(env),
+      ...(botCalendarsDir ? { calendarsDir: botCalendarsDir } : {}),
+      skillsRoot: botSkillsRoot || defaultBotSkillsRoot(env),
+      getModel: () => this.effectiveNewThreadModel(),
+      emit: (kind, { threadId = null, runId = null, payload }) => {
+        const event = this.store.appendEvent({ source: "gateway", kind, threadId, runId, payload });
+        this.broadcastGatewayEvent(event);
+      },
+      notify: (payload) => this.channelHub.notifyBotEvent(payload),
+    });
     this.triggerEngine = new TriggerEngine({
       engine,
       store,
@@ -191,6 +211,7 @@ export class CodexGateway {
       admitTurn: (input) => this.admitTurn(input),
       defaultModel: this.defaultNewThreadModel,
       resolveModel: (model) => this.magpieSync?.getEffectiveModel?.(model) ?? model,
+      prepareFire: (ctx) => this.botRuntime.prepareFire(ctx),
       onEvent: (ev) => {
         const event = this.store.appendEvent({
           threadId: ev.threadId,
@@ -200,6 +221,15 @@ export class CodexGateway {
           payload: ev.payload,
         });
         this.broadcastGatewayEvent(event);
+        if (ev.kind === "gateway/triggerFired") {
+          try {
+            this.botRuntime.onTriggerFired(ev.payload);
+          } catch {
+            // bookkeeping only; never break a fired trigger
+          }
+        } else if (ev.kind === "gateway/triggerSkipped") {
+          void this.botRuntime.onTriggerSkipped(ev.payload).catch(() => {});
+        }
       },
     });
     this.mcpServer = new McpControlServer({
@@ -222,6 +252,11 @@ export class CodexGateway {
     if (this.enableMagpieSync) this.magpieSync.start();
     this.bindEngineListeners(this.engine);
     await this.engine.start();
+    try {
+      this.botRuntime.reload();
+    } catch (err) {
+      console.warn("[bots] reload failed:", err instanceof Error ? err.message : err);
+    }
     this.triggerEngine.start();
   }
 
@@ -619,7 +654,12 @@ export class CodexGateway {
         });
         if (activeRun.triggerId) {
           const latestRun = this.store.getRun(activeRun.runId) || activeRun;
-          void this.channelHub.notifyRunCompleted(latestRun, episode);
+          if (parseBotTriggerId(latestRun.triggerId)) {
+            // Bot runs get a verified notification instead of the generic one.
+            void this.botRuntime.onRunCompleted(latestRun).catch(() => {});
+          } else {
+            void this.channelHub.notifyRunCompleted(latestRun, episode);
+          }
         }
       }
       void this.drainQueueForThread(threadId);
@@ -723,6 +763,10 @@ export class CodexGateway {
   async enqueueSubmission({ threadId, idempotencyKey, payload, mode = "queue" }) {
     if (!threadId || typeof threadId !== "string") {
       throw new Error("threadId is required");
+    }
+    // Steering a blocked bot thread is refused outright; queued input waits for a good resume instead (M-6, M-1).
+    if (mode === "steer" && this.botRuntime.isThreadBlocked(threadId)) {
+      throw new Error("bot_thread_blocked: resume the thread to re-verify its sandbox");
     }
     const capabilities = this.engine.getCapabilities();
     const activeRun = this.store.getActiveRunForThread(threadId);
@@ -869,6 +913,17 @@ export class CodexGateway {
   async drainQueueForThread(threadId) {
     if (!threadId || this.drainingThreads.has(threadId)) return;
     if (this.store.getActiveRunForThread(threadId)) return;
+    // A blocked bot thread keeps its queue: nothing is claimed until a resume re-verifies the sandbox (M-1).
+    if (this.botRuntime.isThreadBlocked(threadId)) {
+      const held = this.store.appendEvent({
+        threadId,
+        source: "gateway",
+        kind: "gateway/queueHeld",
+        payload: { threadId, reason: "bot_thread_blocked" },
+      });
+      this.broadcastGatewayEvent(held);
+      return;
+    }
 
     this.drainingThreads.add(threadId);
     try {
@@ -876,17 +931,26 @@ export class CodexGateway {
       if (!next) return;
 
       const queuedPayload = next.payload || {};
+      let turnParams = { threadId, ...queuedPayload };
+      let botPrep = null;
       let prepared;
       try {
+        // Bot threads get the same guard as the client path (blocked check, sandboxPolicy, effort, first-turn
+        // rules). It runs before prepareTurn so a blocked thread never creates a run.
+        const knownModel =
+          (typeof queuedPayload.model === "string" && queuedPayload.model.trim()) || this.threadModels.get(threadId) || null;
+        botPrep = await this.botRuntime.prepareClientRequest("turn/start", turnParams, { model: knownModel });
+        if (botPrep) turnParams = botPrep.params;
         prepared = await this.prepareTurn({
           threadId,
           model: queuedPayload.model ?? null,
-          cwd: queuedPayload.cwd,
+          cwd: turnParams.cwd,
           budget: this.opsService.getActiveBudgetForRun(),
           captureCheckpoint: true,
           ifActive: "create",
         });
       } catch (err) {
+        if (botPrep) this.botRuntime.releaseFirstTurn(botPrep);
         const message = err instanceof Error ? err.message : String(err);
         this.store.markQueuedSubmission(next.id, "failed", message);
         const event = this.store.appendEvent({
@@ -900,11 +964,13 @@ export class CodexGateway {
       }
       const run = prepared.run;
       try {
-        const turnParams = { threadId, ...queuedPayload };
         const mappedTurnParams = this.applyLogicalFastTier("turn/start", turnParams);
         if (turnParams.cwd) this.rememberThreadCwd(threadId, turnParams.cwd);
         if (turnParams.model) this.rememberThreadModel(threadId, turnParams.model);
         const result = await this.engine.request("turn/start", mappedTurnParams);
+        // turn/start verification only marks the first turn delivered; a bookkeeping error must not fail a turn
+        // that already started upstream (run and queue item would disagree with the engine).
+        if (botPrep) await this.botRuntime.verifyClientResult("turn/start", botPrep, result).catch(() => {});
         const turnId = extractTurnId(result);
         this.commitTurn({ run, checkpoint: prepared.checkpoint, turnId });
         this.store.markQueuedSubmission(next.id, "dispatched");
@@ -918,6 +984,7 @@ export class CodexGateway {
         this.broadcastGatewayEvent(event);
         this.broadcastWsNotification("gateway/queueDispatched", { id: next.id, threadId, turnId });
       } catch (err) {
+        if (botPrep) this.botRuntime.releaseFirstTurn(botPrep);
         const message = err instanceof Error ? err.message : String(err);
         if (run?.runId) {
           this.store.updateRun(run.runId, {
@@ -1011,6 +1078,9 @@ export class CodexGateway {
       case "gateway/triggers/fire":
         return this.triggerEngine.fireTrigger(params?.triggerId, params?.event || {});
       case "gateway/triggers/delete": {
+        if (parseBotTriggerId(params?.triggerId)) {
+          throw new Error("bot_trigger_definition_readonly: remove the automation from bot.json and reload bot definitions");
+        }
         const deleted = this.store.deleteTrigger(params?.triggerId);
         this.triggerEngine.reconcileAll();
         return { deleted };
@@ -1139,6 +1209,16 @@ export class CodexGateway {
       }
     }
     params = this.applyLogicalFastTier(method, params);
+    // Bot threads: restate sandbox/persona on resume and fork, force sandboxPolicy/effort and the first-turn rules
+    // on turn/start. A blocked bot thread throws here, before any run is created.
+    let botPrep = null;
+    if (isBotGuardedMethod(method)) {
+      const botThreadId = extractThreadId(params);
+      const knownModel =
+        (typeof params?.model === "string" && params.model.trim()) || (botThreadId ? this.threadModels.get(botThreadId) : null) || null;
+      botPrep = await this.botRuntime.prepareClientRequest(method, params, { model: knownModel });
+      if (botPrep) params = botPrep.params;
+    }
     let trackedRun = null;
     let preTurnCkpt = null;
     if (method === "thread/start" || method === "thread/resume" || method === "thread/fork") {
@@ -1162,12 +1242,29 @@ export class CodexGateway {
         budget: this.opsService.getActiveBudgetForRun(),
         captureCheckpoint: true,
         ifActive: "reuse",
+      }).catch((err) => {
+        if (botPrep) this.botRuntime.releaseFirstTurn(botPrep);
+        throw err;
       });
       trackedRun = prepared.run;
       preTurnCkpt = prepared.checkpoint;
     }
 
-    const result = await this.forwardClientRequest(method, params);
+    let result;
+    try {
+      result = await this.forwardClientRequest(method, params);
+    } catch (err) {
+      if (botPrep) this.botRuntime.releaseFirstTurn(botPrep);
+      throw err;
+    }
+    if (botPrep) {
+      const check = await this.botRuntime.verifyClientResult(method, botPrep, result);
+      if (!check.ok) throw new Error(`bot_sandbox_mismatch: ${check.reason}`);
+      // A good resume unblocks the thread: send what was held in its queue (M-1).
+      if (method === "thread/resume") void this.drainQueueForThread(botPrep.threadId);
+    }
+    // Only a delete the engine confirmed drops the bot mapping; archive keeps it (M-4).
+    if (method === "thread/delete") this.botRuntime.forgetThread(extractThreadId(params));
     if (result && typeof result === "object") {
       const resThreadId = extractThreadId(result) || extractThreadId(params);
       const resCwd = result.cwd || result.thread?.cwd || params?.cwd;
@@ -1747,6 +1844,53 @@ export class CodexGateway {
         sendJson(deleted ? 200 : 404, { deleted });
         return true;
       }
+      if (req.method === "GET" && pathname === "/api/gateway/bots") {
+        sendJson(200, await this.botRuntime.listBots());
+        return true;
+      }
+      if (req.method === "POST" && pathname === "/api/gateway/bots/reload") {
+        sendJson(200, this.botRuntime.reload());
+        return true;
+      }
+      const botThreadMatch = pathname.match(/^\/api\/gateway\/bots\/([^/]+)\/threads$/);
+      if (req.method === "POST" && botThreadMatch) {
+        const out = await this.botRuntime.startThread(decodeURIComponent(botThreadMatch[1]));
+        if (out) sendJson(201, out);
+        else sendJson(404, { error: "bot_not_found" });
+        return true;
+      }
+      const botRunMatch = pathname.match(/^\/api\/gateway\/bots\/([^/]+)\/run$/);
+      if (req.method === "POST" && botRunMatch) {
+        const botId = decodeURIComponent(botRunMatch[1]);
+        const body = await this.readJsonBody(req);
+        const automationKey = typeof body?.automationKey === "string" ? body.automationKey.trim() : "";
+        if (!automationKey) {
+          sendJson(400, { error: "automationKey_required" });
+          return true;
+        }
+        const bot = this.botRuntime.bots.get(botId);
+        if (!bot) {
+          sendJson(404, { error: "bot_not_found" });
+          return true;
+        }
+        if (!bot.automations.some((a) => a.key === automationKey)) {
+          sendJson(404, { error: "automation_not_found" });
+          return true;
+        }
+        if (body.dryRun === true) {
+          sendJson(200, await this.botRuntime.dryRun(botId, automationKey));
+          return true;
+        }
+        const triggerId = botTriggerId(botId, automationKey);
+        if (!this.store.getTrigger(triggerId)) this.botRuntime.reload();
+        if (!this.store.getTrigger(triggerId)) {
+          sendJson(404, { error: "trigger_not_found" });
+          return true;
+        }
+        // Manual run: no scheduledFor, so the lateness guard does not apply.
+        sendJson(200, await this.triggerEngine.fireTrigger(triggerId, {}));
+        return true;
+      }
       if (req.method === "GET" && pathname === "/api/gateway/triggers") {
         sendJson(200, { triggers: this.store.listTriggers() });
         return true;
@@ -1771,12 +1915,25 @@ export class CodexGateway {
         const triggerId = decodeURIComponent(triggerItemMatch[1]);
         if (req.method === "PATCH") {
           const body = await this.readJsonBody(req);
+          // Bot triggers mirror bot.json: only the user's enabled switch is writable here.
+          if (parseBotTriggerId(triggerId)) {
+            const fields = Object.keys(body && typeof body === "object" ? body : {}).filter((k) => k !== "enabled");
+            if (fields.length) {
+              sendJson(409, { error: "bot_trigger_definition_readonly", fields, hint: "edit bot.json and reload bot definitions" });
+              return true;
+            }
+          }
           const updated = this.store.updateTrigger(triggerId, body);
           this.triggerEngine.reconcileAll();
           sendJson(updated ? 200 : 404, { trigger: updated });
           return true;
         }
         if (req.method === "DELETE") {
+          // Deleting a bot trigger would silently reset the user's enabled switch on the next reload (M-9).
+          if (parseBotTriggerId(triggerId)) {
+            sendJson(409, { error: "bot_trigger_definition_readonly", hint: "remove the automation from bot.json and reload bot definitions" });
+            return true;
+          }
           const deleted = this.store.deleteTrigger(triggerId);
           this.triggerEngine.reconcileAll();
           sendJson(deleted ? 200 : 404, { deleted });

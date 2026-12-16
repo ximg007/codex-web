@@ -1520,4 +1520,10 @@ export class GatewayStore {
       )
       .run(key, JSON.stringify(value), updatedAt);
   }
+
+  deleteSetting(key) {
+    if (typeof key !== "string" || !key) return false;
+    const info = this.prepareCached("DELETE FROM gateway_settings WHERE key = ?").run(key);
+    return Number(info?.changes ?? 0) > 0;
+  }
 }

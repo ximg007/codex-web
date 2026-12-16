@@ -16,5 +16,7 @@ export default defineConfig({
     environment: "jsdom",
     globals: true,
     setupFiles: ["./src/test/setup-storage.ts"],
+    // Keep every gateway test away from the real bot definitions in ~/.local/share/codex-web/bots.
+    env: { CODEX_WEB_BOTS_DIR: resolve(__dirname, "server/fixtures/bots-none-for-tests") },
   },
 });

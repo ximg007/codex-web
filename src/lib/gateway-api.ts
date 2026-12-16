@@ -601,3 +601,124 @@ export function injectMemoryPage(input: {
     { method: "POST", body: input },
   );
 }
+
+// ---- Bots (migrated from Grokbot; definitions live outside the repository) ----
+
+export interface BotDependencies {
+  ok: boolean;
+  missing: string[];
+}
+
+export interface BotAutomationSummary {
+  key: string;
+  name: string;
+  cron: string;
+  timezone: string;
+  guards: Record<string, unknown> | null;
+  deliverable: Record<string, unknown> | null;
+  triggerId: string;
+  enabled: boolean;
+  nextRunAt: number | null;
+  lastRunAt: number | null;
+}
+
+export interface BotSummary {
+  id: string;
+  name: string;
+  cwd: string;
+  sandbox: string;
+  writableRoots: string[];
+  effort: string;
+  personaDelivery: string;
+  personaChars: number;
+  source: { personaSha256: string };
+  requires: { paths: string[]; skills: string[]; mcp: string[] };
+  budget: Record<string, unknown> | null;
+  dependencies: BotDependencies;
+  automations: BotAutomationSummary[];
+}
+
+export interface BotLoadErrorItem {
+  id: string;
+  dir: string;
+  errors: string[];
+}
+
+export interface BotsResponse {
+  rootExists: boolean;
+  botsDir: string;
+  bots: BotSummary[];
+  errors: BotLoadErrorItem[];
+  calendars: Array<{ market: string; years: string[] }>;
+  warnings?: string[];
+}
+
+export interface BotReloadResponse {
+  rootExists: boolean;
+  bots: string[];
+  errors: BotLoadErrorItem[];
+  sync?: Record<string, unknown> | null;
+}
+
+export interface BotThreadResponse {
+  threadId: string;
+  botId: string;
+  path: string;
+}
+
+export interface BotDryRunPlan {
+  cwd?: string;
+  sandbox?: string;
+  approvalPolicy?: string;
+  config?: Record<string, unknown> | null;
+  effort?: string | null;
+  personaDelivery?: string;
+  personaChars?: number;
+  inputPrefixChars?: number;
+  prompt?: string;
+  deliverable?: Record<string, unknown> | null;
+  budget?: Record<string, unknown> | null;
+}
+
+export interface BotDryRunResponse {
+  ok: boolean;
+  reason?: string;
+  triggerId?: string;
+  wouldSkip?: boolean;
+  skipReason?: string | null;
+  skipDetail?: Record<string, unknown> | null;
+  plan?: BotDryRunPlan;
+}
+
+export interface BotRunResponse {
+  skipped?: boolean;
+  reason?: string;
+  triggerId?: string;
+  runId?: string;
+  threadId?: string;
+  [key: string]: unknown;
+}
+
+const botPath = (botId: string) => `/api/gateway/bots/${encodeURIComponent(botId)}`;
+
+export function fetchBots(signal?: AbortSignal) {
+  return requestJson<BotsResponse>("/api/gateway/bots", { signal });
+}
+
+export function reloadBots() {
+  return requestJson<BotReloadResponse>("/api/gateway/bots/reload", { method: "POST" });
+}
+
+export function startBotThread(botId: string) {
+  return requestJson<BotThreadResponse>(`${botPath(botId)}/threads`, { method: "POST" });
+}
+
+/** Plan only: guards are evaluated, nothing is started. */
+export function dryRunBotAutomation(botId: string, automationKey: string) {
+  return requestJson<BotDryRunResponse>(`${botPath(botId)}/run`, { method: "POST", body: { automationKey, dryRun: true } });
+}
+
+/** Fires the bot trigger now; dependency and trading-day guards still apply, lateness does not. */
+export function runBotAutomation(botId: string, automationKey: string) {
+  return requestJson<BotRunResponse>(`${botPath(botId)}/run`, { method: "POST", body: { automationKey } });
+}
