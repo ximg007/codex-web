@@ -15,6 +15,7 @@ export class ChannelHub {
     requestId: string | number,
   ): { requestId: string; channelId: string; expiresAt: number } | null;
   notifyApprovalRequired(approvalRecord: PendingApprovalRecord): Promise<Array<Record<string, unknown>>>;
+  notifyBotEvent(payload: Record<string, unknown>): Promise<Array<Record<string, unknown>>>;
   notifyRunCompleted(
     run: RunRecord,
     episode: Record<string, unknown> | null,

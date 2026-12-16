@@ -15,6 +15,7 @@ import type { OpsService } from "./ops-service.d.mts";
 import type { ConfigIntentService } from "./config-intent-service.d.mts";
 import type { AiMemoryBridge } from "./ai-memory-bridge.d.mts";
 import type { ModelQuotaGuard } from "./model-quota-guard.d.mts";
+import type { BotRuntime } from "./bot-runtime.mjs";
 
 export const DEFAULT_NEW_THREAD_MODEL: string;
 export function resolveDefaultNewThreadModel(env?: NodeJS.ProcessEnv): string;
@@ -38,6 +39,7 @@ export class CodexGateway {
   triggerEngine: TriggerEngine;
   mcpServer: McpControlServer;
   channelHub: ChannelHub;
+  botRuntime: BotRuntime;
   opsService: OpsService;
   configIntentService: ConfigIntentService;
   aiMemoryBridge: AiMemoryBridge;
@@ -63,6 +65,9 @@ export class CodexGateway {
     aiMemoryBridge?: AiMemoryBridge;
     modelQuotaGuard?: ModelQuotaGuard;
     usageLogPath?: string;
+    botsDir?: string;
+    botCalendarsDir?: string;
+    botSkillsRoot?: string;
   });
   start(): Promise<void>;
   stop(): Promise<void>;

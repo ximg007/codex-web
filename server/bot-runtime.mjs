@@ -13,7 +13,16 @@ import { botTriggerId, parseBotTriggerId, syncBotTriggers } from "./bot-sync.mjs
  */
 
 export const EFFORT_ORDER = Object.freeze(["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);
-const DEFAULT_CALENDARS_DIR = fileURLToPath(new URL("./data/", import.meta.url));
+/** server/data/ next to this module; falls back to <cwd>/server/data where import.meta.url is not a file: URL (jsdom tests). */
+export function defaultCalendarsDir() {
+  try {
+    const url = new URL("./data/", import.meta.url);
+    if (url.protocol === "file:") return fileURLToPath(url);
+  } catch {
+    // fall through
+  }
+  return join(process.cwd(), "server", "data");
+}
 const THREAD_KEY_PREFIX = "bots.thread.";
 const SILENT_SKIPS = new Set(["market_closed"]);
 const REASON_TEXT = {
@@ -110,7 +119,7 @@ export class BotRuntime {
     store,
     getEngine,
     botsDir = resolveBotsDir(),
-    calendarsDir = DEFAULT_CALENDARS_DIR,
+    calendarsDir = defaultCalendarsDir(),
     skillsRoot = defaultBotSkillsRoot(),
     homeDir = homedir(),
     localTimeZone = null,

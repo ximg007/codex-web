@@ -1,0 +1,319 @@
+// @vitest-environment node
+import { describe, it, expect, afterEach } from "vitest";
+import { createServer } from "node:http";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { GatewayStore } from "../../server/store.mjs";
+import { CodexGateway } from "../../server/gateway.mjs";
+import { buildCapabilityManifest } from "../../server/contract-spec.mjs";
+import type { AgentEnginePort, EngineStatusSnapshot } from "../../server/types.d.mts";
+
+// Fictional fixture only; real bot definitions live outside the repository.
+const FIXTURE = fileURLToPath(new URL("../../server/fixtures/bots/demo-bot", import.meta.url));
+const PERSONA = readFileSync(join(FIXTURE, "persona.md"), "utf8");
+const LOCAL_TZ = new Intl.DateTimeFormat().resolvedOptions().timeZone;
+const TRIGGER_ID = "bot:demo-bot:daily";
+
+type Req = { method: string; params: Record<string, any> };
+
+class MockBotEngine implements AgentEnginePort {
+  requests: Req[] = [];
+  modelId = "mock-model";
+  private notifHandlers = new Set<(m: string, p: unknown) => void>();
+  private reqHandlers = new Set<(id: string | number, m: string, p: unknown) => void>();
+  private statusHandlers = new Set<(s: EngineStatusSnapshot) => void>();
+  private capabilities = buildCapabilityManifest({ appServerVersion: "0.177.3", cliVersion: "0.177.1", userAgent: "mock/0.177.3" });
+  private threadSeq = 1;
+  private turnSeq = 1;
+  async start() {}
+  async stop() {}
+  getInitResult() {
+    return { userAgent: "mock/0.177.3" };
+  }
+  getCapabilities() {
+    return this.capabilities;
+  }
+  getStatus(): EngineStatusSnapshot {
+    return {
+      state: "ready",
+      runtime: {
+        mode: "managed-daemon",
+        endpoint: "ws+unix:///tmp/mock.sock:/",
+        binaryPath: "/mock/codex",
+        cliVersion: "0.177.1",
+        appServerVersion: "0.177.3",
+        versionSkew: true,
+        socketPath: "/tmp/mock.sock",
+      },
+      initResult: this.getInitResult(),
+      capabilities: this.capabilities,
+      reconnectAttempts: 0,
+      lastError: null,
+    };
+  }
+  async request(method: string, params?: unknown) {
+    this.requests.push({ method, params: (params ?? {}) as Record<string, any> });
+    if (method === "thread/start") return { thread: { id: `bot-thread-${this.threadSeq++}` } };
+    if (method === "turn/start") return { turn: { id: `bot-turn-${this.turnSeq++}` } };
+    if (method === "model/list") {
+      return {
+        data: [
+          {
+            id: this.modelId,
+            model: this.modelId,
+            isDefault: true,
+            supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "max" }, { reasoningEffort: "high" }],
+          },
+        ],
+      };
+    }
+    if (method === "mcpServerStatus/list") return { data: [{ name: "tavily", tools: { search: {} } }], nextCursor: null };
+    return { ok: true };
+  }
+  notify() {}
+  respondToServerRequest() {}
+  onNotification(handler: (m: string, p: unknown) => void): () => void {
+    this.notifHandlers.add(handler);
+    return () => {
+      this.notifHandlers.delete(handler);
+    };
+  }
+  onServerRequest(handler: (id: string | number, m: string, p: unknown) => void): () => void {
+    this.reqHandlers.add(handler);
+    return () => {
+      this.reqHandlers.delete(handler);
+    };
+  }
+  onStatusChange(handler: (s: EngineStatusSnapshot) => void): () => void {
+    this.statusHandlers.add(handler);
+    return () => {
+      this.statusHandlers.delete(handler);
+    };
+  }
+  emitNotification(method: string, params: unknown) {
+    for (const h of this.notifHandlers) h(method, params);
+  }
+  methods() {
+    return this.requests.map((r) => r.method);
+  }
+}
+
+const cleanups: Array<() => Promise<void> | void> = [];
+afterEach(async () => {
+  while (cleanups.length > 0) {
+    const fn = cleanups.pop();
+    if (fn) await fn();
+  }
+});
+
+function makeBotTree(root: string, { skill = true } = {}) {
+  const work = join(root, "work");
+  const reports = join(work, "reports");
+  mkdirSync(reports, { recursive: true });
+  const skillsRoot = join(root, "skills");
+  mkdirSync(skillsRoot, { recursive: true });
+  if (skill) {
+    mkdirSync(join(skillsRoot, "grokbot-demo"), { recursive: true });
+    writeFileSync(join(skillsRoot, "grokbot-demo", "SKILL.md"), "# demo\n");
+  }
+  const botsDir = join(root, "bots");
+  const botDir = join(botsDir, "demo-bot");
+  cpSync(FIXTURE, botDir, { recursive: true });
+  const p = join(botDir, "bot.json");
+  const b = JSON.parse(readFileSync(p, "utf8"));
+  b.cwd = work;
+  b.writableRoots = [reports];
+  b.requires = { paths: [work], skills: ["grokbot-demo"], mcp: ["tavily"] };
+  b.automations[0].timezone = LOCAL_TZ;
+  b.automations[0].guards = { maxLatenessMs: 7_200_000 };
+  b.automations[0].deliverable = { kind: "file", dir: reports, glob: "*.md", mustContain: ["as_of"] };
+  writeFileSync(p, JSON.stringify(b, null, 2));
+  const calendarsDir = join(root, "cal");
+  mkdirSync(calendarsDir, { recursive: true });
+  return { work, reports, skillsRoot, botsDir, calendarsDir };
+}
+
+async function startBotHarness(opts: { skill?: boolean } = {}) {
+  const root = mkdtempSync(join(tmpdir(), "codex-gw-bots-"));
+  const tree = makeBotTree(root, opts);
+  const store = new GatewayStore(join(root, "gateway.db"));
+  const engine = new MockBotEngine();
+  const sent: Array<{ url: string; body: Record<string, any> }> = [];
+  const fetchImpl = (async (url: unknown, init?: { body?: unknown }) => {
+    sent.push({ url: String(url), body: JSON.parse(String(init?.body ?? "{}")) });
+    return new Response("{}", { status: 200 });
+  }) as unknown as typeof globalThis.fetch;
+  store.upsertChannel({ channelId: "bot-test", name: "Bot test", kind: "webhook", config: { url: "https://notify.invalid/hook" }, enabled: true });
+  const gateway = new CodexGateway({
+    engine,
+    store,
+    enableDesktopNotifications: false,
+    triggerTickIntervalMs: 60_000,
+    fetchImpl,
+    botsDir: tree.botsDir,
+    botCalendarsDir: tree.calendarsDir,
+    botSkillsRoot: tree.skillsRoot,
+  });
+  engine.modelId = gateway.effectiveNewThreadModel();
+  await gateway.start();
+  const httpServer = createServer(async (req, res) => {
+    const handled = await gateway.handleHttpRequest(req, res);
+    if (!handled) {
+      res.writeHead(404);
+      res.end();
+    }
+  });
+  await new Promise<void>((resolve) => httpServer.listen(0, "127.0.0.1", () => resolve()));
+  const addr = httpServer.address();
+  const port = typeof addr === "object" && addr ? addr.port : 0;
+  cleanups.push(async () => {
+    await gateway.stop();
+    await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+    rmSync(root, { recursive: true, force: true });
+  });
+  const api = async (method: string, path: string, body?: unknown) => {
+    const res = await fetch(`http://127.0.0.1:${port}${path}`, {
+      method,
+      headers: { "Content-Type": "application/json" },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    const text = await res.text();
+    return { status: res.status, text, body: text ? JSON.parse(text) : null };
+  };
+  return { gateway, engine, store, sent, api, ...tree };
+}
+
+async function waitFor(predicate: () => boolean, timeoutMs = 2000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await new Promise((r) => setTimeout(r, 15));
+  }
+  throw new Error("Timed out waiting for condition");
+}
+
+const eventsOf = (store: InstanceType<typeof GatewayStore>, kind: string) => store.listEventsLatest({ kind, limit: 50 });
+const personaLine = PERSONA.split("\n").map((l) => l.trim()).find((l) => l.length >= 8) ?? PERSONA.trim();
+
+describe("gateway bot wiring", () => {
+  it("loads definitions on start, syncs a disabled trigger, and lists bots without persona text", async () => {
+    const { store, api } = await startBotHarness();
+    expect(store.getTrigger(TRIGGER_ID)).toMatchObject({ triggerId: TRIGGER_ID, enabled: false });
+    const res = await api("GET", "/api/gateway/bots");
+    expect(res.status).toBe(200);
+    expect(res.body.rootExists).toBe(true);
+    expect(res.body.bots).toHaveLength(1);
+    const bot = res.body.bots[0];
+    expect(bot).toMatchObject({ id: "demo-bot", name: "示例 bot", sandbox: "workspace-write" });
+    expect(bot.personaChars).toBeGreaterThan(0);
+    expect(bot.dependencies).toMatchObject({ ok: true, missing: [] });
+    expect(bot.automations[0]).toMatchObject({ key: "daily", triggerId: TRIGGER_ID, enabled: false });
+    expect(res.text).not.toContain(personaLine);
+  });
+
+  it("reload endpoint re-reads definitions", async () => {
+    const { api } = await startBotHarness();
+    const res = await api("POST", "/api/gateway/bots/reload");
+    expect(res.status).toBe(200);
+    expect(res.body.bots).toEqual(["demo-bot"]);
+    expect(res.body.errors).toEqual([]);
+  });
+
+  it("starts an interactive bot thread with persona, sandbox and writable roots", async () => {
+    const { gateway, engine, api, work, reports } = await startBotHarness();
+    const res = await api("POST", "/api/gateway/bots/demo-bot/threads");
+    expect(res.status).toBe(201);
+    const threadId = res.body.threadId as string;
+    expect(res.body).toMatchObject({ botId: "demo-bot", path: `/chat?thread=${threadId}` });
+    const start = engine.requests.find((r) => r.method === "thread/start");
+    expect(start?.params).toMatchObject({
+      cwd: work,
+      sandbox: "workspace-write",
+      approvalPolicy: "on-request",
+      developerInstructions: gateway.botRuntime.bots.get("demo-bot")?.persona,
+      config: { sandbox_workspace_write: { writable_roots: [reports] } },
+    });
+    expect(gateway.botRuntime.getThreadState(threadId)).toMatchObject({ botId: "demo-bot", firstTurnPending: true });
+    const missing = await api("POST", "/api/gateway/bots/nope/threads");
+    expect(missing.status).toBe(404);
+  });
+
+  it("dry run returns the plan without starting a thread or turn", async () => {
+    const { engine, api } = await startBotHarness();
+    const res = await api("POST", "/api/gateway/bots/demo-bot/run", { automationKey: "daily", dryRun: true });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ ok: true, triggerId: TRIGGER_ID, wouldSkip: false });
+    expect(res.body.plan).toMatchObject({ sandbox: "workspace-write", approvalPolicy: "on-request", effort: "max" });
+    expect(engine.methods()).not.toContain("thread/start");
+    expect(engine.methods()).not.toContain("turn/start");
+  });
+
+  it("rejects runs for a missing automation key or unknown automation", async () => {
+    const { api } = await startBotHarness();
+    expect((await api("POST", "/api/gateway/bots/demo-bot/run", {})).status).toBe(400);
+    expect((await api("POST", "/api/gateway/bots/demo-bot/run", { automationKey: "nope" })).status).toBe(404);
+    expect((await api("POST", "/api/gateway/bots/nope/run", { automationKey: "daily" })).status).toBe(404);
+  });
+
+  it("manual run fires with persona prefix and effort, then verifies the deliverable and notifies once", async () => {
+    const { gateway, engine, store, sent, api, reports } = await startBotHarness();
+    const res = await api("POST", "/api/gateway/bots/demo-bot/run", { automationKey: "daily" });
+    expect(res.status).toBe(200);
+    expect(res.body.skipped).toBeFalsy();
+    const turn = engine.requests.find((r) => r.method === "turn/start");
+    expect(turn).toBeDefined();
+    const input = turn!.params.input as Array<{ type: string; text: string }>;
+    expect(input.length).toBeGreaterThanOrEqual(2);
+    expect(input[0].text).toContain("【会话规则】");
+    expect(turn!.params.effort).toBe("max");
+    const threadId = turn!.params.threadId as string;
+    expect(gateway.botRuntime.getThreadBot(threadId)).toBe("demo-bot");
+    expect(gateway.botRuntime.getThreadState(threadId)?.firstTurnPending).toBe(false);
+
+    writeFileSync(join(reports, "2026-12-16.md"), "# 日报\nas_of: 2026-12-16 15:35\n");
+    engine.emitNotification("turn/completed", { threadId, turn: { id: "bot-turn-1", status: "completed" } });
+    await waitFor(() => eventsOf(store, "gateway/botVerified").length === 1);
+    expect(eventsOf(store, "gateway/botVerified")[0].payload).toMatchObject({ botId: "demo-bot", status: "pass" });
+    await waitFor(() => sent.some((s) => s.body.title === "通过 · 示例 bot · 示例日报"));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(sent.filter((s) => String(s.body.title).startsWith("Autonomous Run Finished"))).toHaveLength(0);
+  });
+
+  it("skips with an event and a notification when a dependency is missing", async () => {
+    const { engine, store, sent, api } = await startBotHarness({ skill: false });
+    const res = await api("POST", "/api/gateway/bots/demo-bot/run", { automationKey: "daily" });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ skipped: true, reason: "dependency_missing" });
+    expect(engine.methods()).not.toContain("thread/start");
+    await waitFor(() => eventsOf(store, "gateway/botSkipped").length === 1);
+    await waitFor(() => sent.some((s) => s.body.title === "跳过 · 示例 bot · 示例日报"));
+  });
+
+  it("non-bot triggers keep the generic completion notification", async () => {
+    const { gateway, engine, store, sent } = await startBotHarness();
+    const t = gateway.triggerEngine.createTrigger({ name: "Plain", kind: "cron", spec: { cron: "0 9 * * *" }, promptTemplate: "hi" });
+    await gateway.triggerEngine.fireTrigger(String(t.triggerId), {});
+    const turn = engine.requests.find((r) => r.method === "turn/start");
+    const threadId = turn!.params.threadId as string;
+    engine.emitNotification("turn/completed", { threadId, turn: { id: "bot-turn-1", status: "completed" } });
+    await waitFor(() => sent.some((s) => String(s.body.title).startsWith("Autonomous Run Finished")));
+    expect(eventsOf(store, "gateway/botVerified")).toHaveLength(0);
+  });
+
+  it("defaults the bots directory from CODEX_WEB_BOTS_DIR", () => {
+    const root = mkdtempSync(join(tmpdir(), "codex-gw-bots-env-"));
+    const store = new GatewayStore(join(root, "gateway.db"));
+    cleanups.push(() => {
+      store.close();
+      rmSync(root, { recursive: true, force: true });
+    });
+    const gateway = new CodexGateway({
+      engine: new MockBotEngine(),
+      store,
+      env: { ...process.env, CODEX_WEB_BOTS_DIR: join(root, "bots") },
+    });
+    expect(gateway.botRuntime.botsDir).toBe(join(root, "bots"));
+  });
+});

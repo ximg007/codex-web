@@ -6,6 +6,9 @@ import { TriggerEngine, verifyWebhookSignature } from "./trigger-engine.mjs";
 import { McpControlServer } from "./mcp-control-server.mjs";
 import { EpisodeExtractor, EvolutionDistiller } from "./evolution-engine.mjs";
 import { ChannelHub } from "./channel-hub.mjs";
+import { BotRuntime, defaultBotSkillsRoot } from "./bot-runtime.mjs";
+import { resolveBotsDir } from "./bot-registry.mjs";
+import { botTriggerId, parseBotTriggerId } from "./bot-sync.mjs";
 import { MAX_STT_AUDIO_BYTES, SttService } from "./stt-service.mjs";
 import { CheckpointService } from "./checkpoint-service.mjs";
 import { PromptSuggestService } from "./prompt-suggest-service.mjs";
@@ -81,6 +84,9 @@ export class CodexGateway {
     usageLogPath,
     magpieSyncService,
     enableMagpieSync = false,
+    botsDir,
+    botCalendarsDir,
+    botSkillsRoot,
   }) {
     this.engine = engine;
     this.store = store;
@@ -183,6 +189,20 @@ export class CodexGateway {
         });
       },
     });
+    // Bot definitions live outside the repository; `botSkillsRoot` is unrelated to the distiller's `skillsRoot`.
+    this.botRuntime = new BotRuntime({
+      store,
+      getEngine: () => this.engine,
+      botsDir: botsDir || resolveBotsDir(env),
+      ...(botCalendarsDir ? { calendarsDir: botCalendarsDir } : {}),
+      skillsRoot: botSkillsRoot || defaultBotSkillsRoot(env),
+      getModel: () => this.effectiveNewThreadModel(),
+      emit: (kind, { threadId = null, runId = null, payload }) => {
+        const event = this.store.appendEvent({ source: "gateway", kind, threadId, runId, payload });
+        this.broadcastGatewayEvent(event);
+      },
+      notify: (payload) => this.channelHub.notifyBotEvent(payload),
+    });
     this.triggerEngine = new TriggerEngine({
       engine,
       store,
@@ -191,6 +211,7 @@ export class CodexGateway {
       admitTurn: (input) => this.admitTurn(input),
       defaultModel: this.defaultNewThreadModel,
       resolveModel: (model) => this.magpieSync?.getEffectiveModel?.(model) ?? model,
+      prepareFire: (ctx) => this.botRuntime.prepareFire(ctx),
       onEvent: (ev) => {
         const event = this.store.appendEvent({
           threadId: ev.threadId,
@@ -200,6 +221,15 @@ export class CodexGateway {
           payload: ev.payload,
         });
         this.broadcastGatewayEvent(event);
+        if (ev.kind === "gateway/triggerFired") {
+          try {
+            this.botRuntime.onTriggerFired(ev.payload);
+          } catch {
+            // bookkeeping only; never break a fired trigger
+          }
+        } else if (ev.kind === "gateway/triggerSkipped") {
+          void this.botRuntime.onTriggerSkipped(ev.payload).catch(() => {});
+        }
       },
     });
     this.mcpServer = new McpControlServer({
@@ -222,6 +252,11 @@ export class CodexGateway {
     if (this.enableMagpieSync) this.magpieSync.start();
     this.bindEngineListeners(this.engine);
     await this.engine.start();
+    try {
+      this.botRuntime.reload();
+    } catch (err) {
+      console.warn("[bots] reload failed:", err instanceof Error ? err.message : err);
+    }
     this.triggerEngine.start();
   }
 
@@ -617,7 +652,12 @@ export class CodexGateway {
         });
         if (activeRun.triggerId) {
           const latestRun = this.store.getRun(activeRun.runId) || activeRun;
-          void this.channelHub.notifyRunCompleted(latestRun, episode);
+          if (parseBotTriggerId(latestRun.triggerId)) {
+            // Bot runs get a verified notification instead of the generic one.
+            void this.botRuntime.onRunCompleted(latestRun).catch(() => {});
+          } else {
+            void this.channelHub.notifyRunCompleted(latestRun, episode);
+          }
         }
       }
       void this.drainQueueForThread(threadId);
@@ -1739,6 +1779,53 @@ export class CodexGateway {
       if (req.method === "DELETE" && policyDeleteMatch) {
         const deleted = this.store.deletePolicyRule(decodeURIComponent(policyDeleteMatch[1]));
         sendJson(deleted ? 200 : 404, { deleted });
+        return true;
+      }
+      if (req.method === "GET" && pathname === "/api/gateway/bots") {
+        sendJson(200, await this.botRuntime.listBots());
+        return true;
+      }
+      if (req.method === "POST" && pathname === "/api/gateway/bots/reload") {
+        sendJson(200, this.botRuntime.reload());
+        return true;
+      }
+      const botThreadMatch = pathname.match(/^\/api\/gateway\/bots\/([^/]+)\/threads$/);
+      if (req.method === "POST" && botThreadMatch) {
+        const out = await this.botRuntime.startThread(decodeURIComponent(botThreadMatch[1]));
+        if (out) sendJson(201, out);
+        else sendJson(404, { error: "bot_not_found" });
+        return true;
+      }
+      const botRunMatch = pathname.match(/^\/api\/gateway\/bots\/([^/]+)\/run$/);
+      if (req.method === "POST" && botRunMatch) {
+        const botId = decodeURIComponent(botRunMatch[1]);
+        const body = await this.readJsonBody(req);
+        const automationKey = typeof body?.automationKey === "string" ? body.automationKey.trim() : "";
+        if (!automationKey) {
+          sendJson(400, { error: "automationKey_required" });
+          return true;
+        }
+        const bot = this.botRuntime.bots.get(botId);
+        if (!bot) {
+          sendJson(404, { error: "bot_not_found" });
+          return true;
+        }
+        if (!bot.automations.some((a) => a.key === automationKey)) {
+          sendJson(404, { error: "automation_not_found" });
+          return true;
+        }
+        if (body.dryRun === true) {
+          sendJson(200, await this.botRuntime.dryRun(botId, automationKey));
+          return true;
+        }
+        const triggerId = botTriggerId(botId, automationKey);
+        if (!this.store.getTrigger(triggerId)) this.botRuntime.reload();
+        if (!this.store.getTrigger(triggerId)) {
+          sendJson(404, { error: "trigger_not_found" });
+          return true;
+        }
+        // Manual run: no scheduledFor, so the lateness guard does not apply.
+        sendJson(200, await this.triggerEngine.fireTrigger(triggerId, {}));
         return true;
       }
       if (req.method === "GET" && pathname === "/api/gateway/triggers") {

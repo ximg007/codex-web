@@ -5,6 +5,7 @@ import type { BotSyncResult } from "./bot-sync.mjs";
 import type { PrepareFireContext, PrepareFireResult } from "./trigger-engine.mjs";
 
 export declare const EFFORT_ORDER: readonly string[];
+export function defaultCalendarsDir(): string;
 export function defaultBotSkillsRoot(env?: Record<string, string | undefined>): string;
 export function loadMarketCalendars(dir: string): Record<string, MarketCalendar>;
 export function pickHighestEffort(supported: unknown): string | null;

@@ -145,6 +145,25 @@ export class ChannelHub {
     return results;
   }
 
+  /** Fan a bot skip/verification notice ({ title, message, ... }) out to every enabled channel. */
+  async notifyBotEvent(payload) {
+    const channels = this.store.listChannels({ enabledOnly: true });
+    const results = [];
+    for (const channel of channels) {
+      try {
+        const outcome = await this.dispatchToChannel(channel, payload);
+        results.push({ channelId: channel.channelId, ...outcome });
+      } catch (err) {
+        results.push({
+          channelId: channel.channelId,
+          delivered: false,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+    return results;
+  }
+
   async notifyRunCompleted(run, episode) {
     const channels = this.store.listChannels({ enabledOnly: true });
     const results = [];
