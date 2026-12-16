@@ -847,3 +847,95 @@ describe("T13 review fixes (runtime)", () => {
     expect(modelLists(engine) - before).toBe(2);
   });
 });
+
+describe("bot index / thread list / latest results (T2)", () => {
+  type EventSource = Parameters<GatewayStore["appendEvent"]>[0]["source"];
+  const verified = (triggerId: string, payload: Record<string, unknown>, createdAt: number, source: EventSource = "gateway") =>
+    store.appendEvent({
+      source,
+      kind: "gateway/botVerified",
+      threadId: (payload.threadId as string) ?? null,
+      runId: (payload.runId as string) ?? null,
+      payload: { triggerId, ...payload },
+      createdAt,
+    });
+  const skipped = (triggerId: string, reason: string, createdAt: number) =>
+    store.appendEvent({ source: "gateway", kind: "gateway/botSkipped", payload: { triggerId, reason, detail: {} }, createdAt });
+
+  it("lists bot threads from the mapping, filtered by bot, newest first, ignoring invalid rows", () => {
+    const rt = make();
+    rt.rememberThread("t-old", "demo-bot", { createdAt: WED - 1000 });
+    rt.rememberThread("t-new", "demo-bot", { createdAt: WED });
+    rt.rememberThread("t-other", "other-bot", { createdAt: WED });
+    store.setSetting("bots.thread.t-nodate", { botId: "demo-bot", firstTurnPending: false, createdAt: "bad" });
+    rt.updateThreadState("t-old", { blocked: { reason: "sandbox_mismatch", at: WED } });
+    store.setSetting("bots.thread.t-bad", { nope: 1 });
+    store.setSetting("bots.thread.t-str", "x");
+    store.setSetting("bots.threadless", { botId: "demo-bot" });
+    expect(rt.listBotThreads("demo-bot")).toEqual([
+      { threadId: "t-new", botId: "demo-bot", createdAt: WED, blocked: false },
+      { threadId: "t-old", botId: "demo-bot", createdAt: WED - 1000, blocked: true },
+      { threadId: "t-nodate", botId: "demo-bot", createdAt: null, blocked: false },
+    ]);
+    expect(rt.listBotThreads().map((t) => t.threadId)).toEqual(["t-new", "t-other", "t-old", "t-nodate"]);
+    expect(rt.listBotThreads("ghost")).toEqual([]);
+  });
+
+  it("takes the newest gateway verified/skipped event per automation", () => {
+    const rt = make();
+    verified(ID, { status: "pass", reasons: [], runId: "r1", threadId: "t1" }, WED - 2000);
+    skipped(ID, "dependency_missing", WED - 1000);
+    verified("bot:other:x", { status: "fail", reasons: ["no_file", "late"], runId: "r2", threadId: "t2" }, WED - 500);
+    verified("bot:quiet:y", { status: "pass", reasons: [], quiet: true, runId: "r3", threadId: "t3" }, WED - 400);
+    // not from the gateway, unknown status, or no trigger id: ignored
+    verified(ID, { status: "pass", reasons: [], runId: "r9", threadId: "t9" }, WED, "upstream");
+    verified(ID, { status: "weird", reasons: [] }, WED);
+    store.appendEvent({ source: "gateway", kind: "gateway/botVerified", payload: { status: "pass" }, createdAt: WED });
+    const res = rt.latestResults();
+    expect(res.get(ID)).toEqual({ status: "skipped", reason: "dependency_missing", at: WED - 1000, runId: null, threadId: null, quiet: false });
+    expect(res.get("bot:other:x")).toEqual({ status: "fail", reason: "no_file", at: WED - 500, runId: "r2", threadId: "t2", quiet: false });
+    expect(res.get("bot:quiet:y")).toEqual({ status: "pass", reason: null, at: WED - 400, runId: "r3", threadId: "t3", quiet: true });
+    expect(res.size).toBe(3);
+  });
+
+  it("builds a fast index without engine calls", () => {
+    const rt = make();
+    engine.requests = [];
+    expect(rt.listBotIndex()).toEqual({
+      rootExists: true,
+      bots: [
+        {
+          id: "demo-bot",
+          name: "示例 bot",
+          automations: [
+            { key: "daily", name: "示例日报", triggerId: ID, enabled: false, nextRunAt: null, lastRunAt: null, lastResult: null },
+          ],
+        },
+      ],
+      errors: [],
+      threadCounts: { "demo-bot": 0 },
+    });
+    rt.rememberThread("t-a", "demo-bot");
+    rt.rememberThread("t-b", "ghost");
+    verified(ID, { status: "review", reasons: ["manual"], runId: "r1", threadId: "t-a" }, WED);
+    const idx = rt.listBotIndex();
+    expect(idx.threadCounts).toEqual({ "demo-bot": 1, ghost: 1 });
+    expect(idx.bots[0].automations[0].lastResult).toMatchObject({ status: "review", reason: "manual", runId: "r1" });
+    expect(engine.requests).toEqual([]);
+  });
+
+  it("lists broken bots in the index errors by id", () => {
+    mkdirSync(join(root, "bots", "broken"));
+    writeFileSync(join(root, "bots", "broken", "bot.json"), "{");
+    const idx = make().listBotIndex();
+    expect(idx.errors.map((e) => e.id)).toEqual(["broken"]);
+    expect(idx.bots.map((b) => b.id)).toEqual(["demo-bot"]);
+  });
+
+  it("adds lastResult to listBots automations", async () => {
+    const rt = make();
+    skipped(ID, "late", WED);
+    const list = await rt.listBots();
+    expect(list.bots[0].automations[0].lastResult).toEqual({ status: "skipped", reason: "late", at: WED, runId: null, threadId: null, quiet: false });
+  });
+});
